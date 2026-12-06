@@ -1,43 +1,78 @@
-# Codex Mode Switcher
+# FTC Switcher
 
 <p align="center">
-  <b>One-click ChatGPT Multi-Account & Custom API Gateway Switcher for OpenAI Codex Desktop on Windows</b><br/>
+  <b>Unified Windows Desktop Companion for OpenAI Codex &amp; Google Antigravity Multi-Account Switching, Quota Failover, and Isolated Multi-Instance Launching</b><br/>
   <a href="README.md">简体中文</a> · English
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" alt="Codex Mode Switcher Preview" width="428" />
+  <img src="docs/preview.png" alt="FTC Switcher Main Panel Preview" width="760" />
+</p>
+
+<p align="center">
+  <img src="docs/preview-add-account.png" alt="Add Antigravity Account Dialog Preview" width="520" />
 </p>
 
 ---
 
-**Codex Mode Switcher** is a lightweight, zero-dependency Windows desktop companion built on `.NET 10` WinForms. It lets you switch seamlessly between **ChatGPT Subscription Accounts (Plus / Pro / Team, with multi-account support)** and **Custom API Gateways** (`[model_providers.*]`) in **OpenAI Codex Desktop**—without losing login sessions, leaking tokens to gateways, or breaking existing chat threads.
+**FTC Switcher** (evolved from `codex-mode-switcher`) is a zero-dependency `.NET 10` WinForms desktop companion for Windows that unifies:
 
-## Key Problems Solved
-
-1. **Zero Gateway Token Leakage in Account Mode**: Automatically terminates background `cc-switch` watchers and stashes `[model_providers.*]` blocks out of `~/.codex/config.toml` into a local vault while in ChatGPT Account mode (restoring them verbatim when switching back), ensuring existing threads cannot silently hit custom gateway endpoints.
-2. **Seamless Cross-Account / Cross-Gateway Thread Continuation**: Automatically strips org-key-bound `encrypted_content` payloads (`reasoning`, `compacted.replacement_history`) while preserving 100% of chat messages, tool calls, UI events, and `thread_history_*.sqlite` pagination offsets—eliminating `The encrypted content for item rs_... could not be verified`.
-3. **Unlocks Previous Threads Across Accounts**: Clears `creator_user_id` / `creator_account_id` locks in `state_*.sqlite` via Windows built-in `winsqlite3.dll` and resets `account_scoped` so every historical thread remains accessible across all accounts and gateways.
-4. **144Hz Event-Driven Overlay & Multi-Account Vault**: Uses Win32 `SetWinEventHook` + `WS_EX_NOACTIVATE` for zero-lag window attachment without stealing focus (coexisting cleanly alongside `CodexTokenOverlay`), plus a built-in multi-account OAuth vault so you never have to repeat browser sign-ins.
-5. **Real-Time 5-Hour Quota Detection & Automatic Failover**: Continuously tracks the active ChatGPT account's 5-hour and weekly rate-limit windows (via instant `.jsonl` `rate_limits` rollout watcher + authoritative `codex app-server` `account/rateLimits/read` JSON-RPC probes), displaying `ChatGPT · 5h XX%` right on the title-bar pill. When the 5-hour quota hits `0%`, it automatically switches to the saved ChatGPT account with the highest remaining 5h quota—or seamlessly falls back to a healthy custom API gateway if all accounts are exhausted.
+- **OpenAI Codex Desktop**: Lossless one-click switching between **multiple ChatGPT subscription accounts** and **custom API gateways** (`[model_providers.*]`), with physical gateway isolation, cross-account thread unlocking, encrypted reasoning sanitization, and 5-hour quota auto-failover.
+- **Google Antigravity (Antigravity 2.0 &amp; Antigravity IDE)**: Identical **144Hz title-bar floating capsule**, multi-account OAuth vault, **zero-downtime hot-switching** (restarting only the background `language_server` child process while keeping the main window open), live 5h/weekly quota probing, and automatic failover to the highest-remaining-quota account.
+- **3-Mode Add Account Modal**:
+  - **OAuth 授权**: Local loopback OAuth 2.0 browser flow (Standard &amp; Enterprise GCP / Vertex AI) with manual callback URL / code fallback.
+  - **Token / JSON**: Batch paste &amp; deduplication for `[{"email":"xxx","refresh_token":"1//..."}]`, single/nested export JSON, or raw `1//...` refresh tokens, with collapsible examples and drag-and-drop file loading.
+  - **导入 (Import)**: One-click scan of Windows Credential Manager (`gemini:antigravity`), `~/.gemini` token files, `state.vscdb`, and `~/.antigravity_tools/accounts/`, or custom `.vscdb` / `.json` file import.
+- **App Multi-Instance (应用多开)**: Launch isolated side-by-side windows for Codex (per-account or per-gateway with isolated `--user-data-dir` + `CODEX_HOME`), Antigravity (isolated `--user-data-dir` + `GEMINI_HOME` + `state.vscdb` + `app_storage.json`), or any custom Windows `.exe`.
+- **Antigravity → Gemini Quota Relay**: When all Antigravity accounts hit 0% quota, automatically extract the latest Antigravity conversation transcript + Git status with automatic secret redaction into `HANDOFF.md`, and hand off task execution to **Gemini CLI** (independent OAuth/free quota), **Gemini Web + built-in zero-dependency local HTTP MCP server** (`127.0.0.1:8787/mcp` + optional Cloudflare Tunnel), or **Gemini API**, plus one-click **Takeback** back to Antigravity.
 
 ## CLI Usage
 
 ```powershell
-CodexModeSwitcher.exe --status
-CodexModeSwitcher.exe --check-quota-failover --restart-desktop
-CodexModeSwitcher.exe --toggle --restart-desktop
-CodexModeSwitcher.exe --switch chatgpt --restart-desktop
-CodexModeSwitcher.exe --switch company-gw --restart-desktop
-CodexModeSwitcher.exe --repair-sessions --restart-desktop
-CodexModeSwitcher.exe --import-auth "C:\path\to\auth.json"
+# Codex
+FtcSwitcher.exe --status
+FtcSwitcher.exe --toggle --restart-desktop
+FtcSwitcher.exe --switch chatgpt --restart-desktop
+FtcSwitcher.exe --switch company-gw --restart-desktop
+FtcSwitcher.exe --check-quota-failover --restart-desktop
+FtcSwitcher.exe --repair-sessions --restart-desktop
+FtcSwitcher.exe --import-auth "C:\path\to\auth.json"
+
+# Antigravity
+FtcSwitcher.exe --ag-status
+FtcSwitcher.exe --ag-import-token "C:\path\to\accounts.json"
+FtcSwitcher.exe --ag-import-local
+FtcSwitcher.exe --ag-switch user@gmail.com --hot-switch
+FtcSwitcher.exe --ag-switch-next --hot-switch
+FtcSwitcher.exe --ag-check-quota-failover --hot-switch
+
+# Multi-Instance
+FtcSwitcher.exe --multi-list
+FtcSwitcher.exe --multi-launch <instance-id>
+FtcSwitcher.exe --multi-stop <instance-id>
+
+# Antigravity -> Gemini Quota Relay
+FtcSwitcher.exe --gemini-relay-pack "C:\path\to\project"
+FtcSwitcher.exe --gemini-relay-cli "C:\path\to\project" --approval-mode auto_edit
+FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
+```
+
+## Optional: Local Google OAuth Client Config
+
+To keep this open-source repository completely free of hardcoded OAuth credentials, Token/JSON import, local credential/DB import, Antigravity switching, Codex switching, and Multi-Instance work out of the box. To enable in-app browser OAuth authorization and proactive token refresh, create `%LOCALAPPDATA%\FtcSwitcher\oauth-clients.json` (or set `FTC_AG_OAUTH_CLIENT_ID` / `FTC_AG_OAUTH_CLIENT_SECRET`):
+
+```json
+{
+  "standardClientId": "<your-google-oauth-client-id>",
+  "standardClientSecret": "<your-google-oauth-client-secret>"
+}
 ```
 
 ## Build & Test
 
 ```powershell
-dotnet build CodexModeSwitcher.sln -c Release
-dotnet run --project tests\CodexModeSwitcher.Tests -c Release --no-build
+dotnet build FtcSwitcher.sln -c Release
+dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
 ```
 

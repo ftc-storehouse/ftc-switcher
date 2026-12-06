@@ -1,4 +1,4 @@
-namespace CodexModeSwitcher;
+namespace FtcSwitcher;
 
 internal sealed record SwitcherStatusReport(
     CodexConfigSnapshot Config,

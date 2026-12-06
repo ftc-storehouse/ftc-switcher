@@ -5,5 +5,7 @@ artifacts/
 *.user
 local-settings.json
 src/CodexModeSwitcher/EmbeddedAuth.json
+src/FtcSwitcher/EmbeddedAuth.json
+oauth-clients.json
 *auth*.json
 

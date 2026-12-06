@@ -3,15 +3,16 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>CodexModeSwitcher</AssemblyName>
-    <RootNamespace>CodexModeSwitcher</RootNamespace>
-    <Version>0.2.2</Version>
+    <AssemblyName>FtcSwitcher</AssemblyName>
+    <RootNamespace>FtcSwitcher</RootNamespace>
+    <Version>1.0.0</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/ftc-storehouse/codex-mode-switcher</RepositoryUrl>
-    <Description>Desktop mode &amp; multi-account switcher for OpenAI Codex on Windows (ChatGPT Account vs Custom API Gateway).</Description>
+    <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>
+    <Description>Unified Windows desktop multi-account &amp; gateway switcher for OpenAI Codex and Google Antigravity.</Description>
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract Condition="'$(RuntimeIdentifier)' != ''">true</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
@@ -21,7 +22,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="CodexModeSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
-    <InternalsVisibleTo Include="CodexModeSwitcher.Tests" />
+    <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
+    <InternalsVisibleTo Include="FtcSwitcher.Tests" />
   </ItemGroup>
 </Project>

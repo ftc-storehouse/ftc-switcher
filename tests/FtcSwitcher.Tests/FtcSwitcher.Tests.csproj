@@ -5,12 +5,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>CodexModeSwitcher.Tests</AssemblyName>
-    <RootNamespace>CodexModeSwitcher.Tests</RootNamespace>
+    <AssemblyName>FtcSwitcher.Tests</AssemblyName>
+    <RootNamespace>FtcSwitcher.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\CodexModeSwitcher\CodexModeSwitcher.csproj" />
+    <ProjectReference Include="..\..\src\FtcSwitcher\FtcSwitcher.csproj" />
   </ItemGroup>
 </Project>

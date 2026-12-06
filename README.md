@@ -1,135 +1,146 @@
-# Codex Mode Switcher
+# FTC Switcher
 
 <p align="center">
-  <b>专为 Windows 版 OpenAI Codex 桌面端打造的多账号 & 自定义 API 网关一键切换工具</b><br/>
+  <b>专为 Windows 打造的 OpenAI Codex &amp; Google Antigravity（反重力）多账号一键切换、额度故障转移与隔离多开桌面伴侣</b><br/>
   简体中文 · <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" alt="Codex Mode Switcher 界面预览" width="428" />
+  <img src="docs/preview.png" alt="FTC Switcher 主面板预览" width="760" />
+</p>
+
+<p align="center">
+  <img src="docs/preview-add-account.png" alt="添加反重力账号弹窗预览" width="520" />
 </p>
 
 ---
 
-**Codex Mode Switcher** 是一个基于 `.NET 10` 原生 WinForms 编写的零第三方依赖桌面伴侣工具，用于在 **ChatGPT 官方登录账号（支持多账号）** 与 **自定义 API 网关（如公司内网网关、LiteLLM / NewAPI 等代理）** 之间实现**真正干净、无损、旧对话不断裂**的一键切换。
+**FTC Switcher**（由 `codex-mode-switcher` 全面升级）是一个基于 `.NET 10` 原生 WinForms 编写的**零第三方 NuGet 依赖**桌面伴侣工具，同时支持：
+
+- **OpenAI Codex 桌面端**：在 **多个 ChatGPT 官方订阅账号** 与 **多个自定义 API 网关** 之间无损一键切换（自动隔离网关额度、解除跨账号会话锁、无损清洗加密推理块、5h 额度归零自动故障转移）。
+- **Google Antigravity（反重力 2.0 &amp; Antigravity IDE）**：与 Codex 完全一致的 **144Hz 窗口标题栏悬浮胶囊**、多账号凭证保险箱、**无感热切号**（不关主窗口，原地重启后台 `language_server` 挂载新凭据）、实时 5h / 周额度探测与 **0% 自动切换到最高剩余额度账号**。
+- **三模式「添加账号」弹窗**：支持 **Google OAuth 2.0 浏览器授权**、**Token / JSON 批量粘贴导入**（支持 `[{"email":"xxx","refresh_token":"1//..."}]`、嵌套导出 JSON 或纯 `1//...` 批量提取去重）以及 **本机一键扫描 / `.vscdb` / `.json` 文件导入**。
+- **应用多开（独立隔离环境）**：一键为不同 Codex 账号/网关、不同反重力账号或任意 Windows 桌面应用创建独立的 `--user-data-dir` 与凭据隔离目录（`CODEX_HOME` / `GEMINI_HOME` + `state.vscdb`），实现多账号并排同时运行、互不串号。
+- **反重力 → Gemini 额度接力（反重力耗尽无缝续跑）**：当反重力账号额度归零且无备用账号可切时，自动提取反重力最近会话记录（`transcript.jsonl`）与项目 Git 变更并脱敏写入 `HANDOFF.md`，支持通过 **Gemini CLI**（独立免费/个人 OAuth 额度继续改代码跑命令）、**Gemini 网页版 + 内置零依赖本地 HTTP MCP 桥 (`127.0.0.1:8787/mcp`)**（可配合 `cloudflared` 隧道让 Gemini 网页端直接读写本地目录）或 **Gemini API** 接力继续执行，并支持一键**交回反重力**。
 
 > [!NOTE]
-> 本项目为非官方开源工具，仅在本地读写 `~/.codex` 与 `%LOCALAPPDATA%\CodexModeSwitcher` 配置文件，不包含任何遥测或数据上传逻辑。
-
----
-
-## 为什么需要它？（直击四大真实痛点）
-
-在日常混合使用 **ChatGPT Plus / Pro / Team 订阅账号** 与 **第三方/内网 API 网关** 时，直接改 `config.toml` 或使用常规切换器通常会踩到以下四个深坑，本工具在底层逐一做了根治：
-
-1. **痛点一：切回官方账号后，旧对话仍在暗中消耗 API 网关额度**
-   - **原因**：Codex 会在本地数据库 `state_*.sqlite` 和 `.jsonl` 会话头记录每条对话创建时的 `model_provider`；同时若后台运行着 `cc-switch`（默认关闭按钮仅最小化到托盘），还会自动把会话改写回代理网关。只要 `config.toml` 里还留着 `[model_providers.*]`，继续在旧对话发消息依然会打向网关接口。
-   - **解决**：切到官方账号时，自动终止后台 `cc-switch` 进程，并将 `[model_providers.*]` 与代理专用根配置物理剥离暂存到独立保险箱（切回网关时原样恢复），确保官方模式下 **100% 零网关请求**。
-2. **痛点二：换号或切模式后，历史对话报 `The encrypted content for item rs_... could not be verified`**
-   - **原因**：OpenAI Responses API 使用当前账号/组织专属密钥加密推理块（`reasoning.encrypted_content` 与压缩历史 `compacted.replacement_history`），跨账号或跨网关续聊时新账号无法解密旧密文而直接报错拒绝。
-   - **解决**：桌面端重启间隙自动并行扫描并无损剥离跨账号密文块，**100% 保留聊天正文、工具调用记录与界面展示消息**，并自动对齐 `thread_history_*.sqlite` 分页偏移，旧对话无缝接着聊。
-3. **痛点三：切换 ChatGPT 账号后，原本的历史聊天被隐藏或锁定不让用**
-   - **原因**：Codex 会在 `state_*.sqlite` 写入 `creator_user_id` / `creator_account_id` 并在会话头标记 `account_scoped: true`。
-   - **解决**：通过系统内置 `winsqlite3.dll` 毫秒级自动解除账号归属锁，所有历史对话在任意账号与网关间自由共享。
-4. **痛点四：传统 `codex logout` 切换每次都要重新走浏览器扫码/网页登录**
-   - **解决**：内置多账号凭证保险箱（`vault/accounts/`），只需首次通过浏览器授权一次，后续在 **多个 ChatGPT 账号 ⇄ 多个 API 网关** 之间来回切换均秒级生效、免重复登录。
-5. **痛点五：ChatGPT 账号 5 小时额度用光才被动报错中断工作**
-   - **解决**：双通道自动监测当前账号 **5 小时窗口剩余额度与周额度**（`FileSystemWatcher` 毫秒级监听 `.jsonl` 每轮 `rate_limits` 事件 + `codex app-server` 官方 JSON-RPC `account/rateLimits/read` 实时核验）；当检测到 5h 额度降至 `0%`（或触发限额拦截）时，**全自动切换到保险箱中剩余 5h 额度最高的其他 ChatGPT 账号**；若所有已存账号均无额度，则**自动无缝回退到可用的自定义 API 网关**并通知切换结果。
+> 本项目为非官方开源工具，仅在本地管理 `~/.codex`、`~/.gemini`、Windows 凭据库、`%APPDATA%\Antigravity` 及 `%LOCALAPPDATA%\FtcSwitcher`（首次运行自动无损迁移旧版 `%LOCALAPPDATA%\CodexModeSwitcher` 数据），不包含任何遥测或数据上传逻辑。
 
 ---
 
 ## 核心特性
 
-- **双桌面交互入口**：
-  - **窗口标题栏无焦点悬浮胶囊**：仅当 Codex 桌面端位于前台时显示，采用 `WS_EX_NOACTIVATE` 不抢输入框焦点；默认位置自动避让右上角的 `CodexTokenOverlay` 状态条，支持直接按住拖拽调整位置或右键隐藏。
-  - **系统托盘常驻面板**：左键单击弹出可视化卡片，右键菜单支持快速翻转模式与开机自启。
-- **多账号 & 多网关管理 + 5h 额度自动故障转移**：
-  - **ChatGPT 登录账号卡片**：实时展示当前账号 `5h 剩余 XX% (HH:mm 重置) · 周剩余 YY%`，标题栏胶囊同步显示 `ChatGPT · 5h XX%`（低于 `10%` 或耗尽时指示灯自动变黄预警）；右侧 **「切换账号 ▾」** 菜单支持一键切换账号、**「🔄 检测全部已存账号 5h 额度」**、浏览器授权新增账号或导入外部 `auth.json`。
-  - **5 小时额度归零自动切换**：勾选 **「5小时额度为 0 时自动切换可用账号或网关」**（默认开启）后，一旦当前账号 5h 额度归零，自动按 **「有额度的其他保存账号（取剩余最高者） → 可用自定义 API 网关」** 顺序完成切换、清洗跨账号会话并重启桌面端。
-  - **自定义网关卡片**：自动识别 `config.toml` 中所有 `[model_providers.<id>]`，支持 **「换网关 ↻」** 循环切换，并实时检测环境变量密钥与网关 HTTP 连通延迟；分模式独立记忆各自使用的 `model`。
-- **行级无损 TOML 编辑**：仅精准修改顶层键值与网关块，100% 原样保留注释、Windows 单引号路径（`'\\?\C:\...'`）、`[plugins.*]` 与 `[mcp_servers.*]`。
-- **144Hz 原生丝滑体验**：采用 Win32 `SetWinEventHook` 事件驱动替代高频轮询，拖动 Codex 窗口时胶囊零延迟贴合跟随、空闲 CPU 占用趋近 `0%`；面板采用热区（`HoverZone`）状态机与 DPI 字体缓存，高回报率鼠标滑过零冗余重绘。
+### 1. 反重力（Antigravity 2.0 &amp; IDE）多账号一键切换
+- **全链路多端凭据原子同步**：
+  - 写入 Windows 凭据管理器 `gemini:antigravity`（Antigravity 2.0 原生桌面端与 `agy` CLI 首要凭据源）；
+  - 同步写入 `~/.gemini/jetski-standalone-oauth-token`、`~/.gemini/antigravity/antigravity-oauth-token` 与 `~/.gemini/oauth_creds.json`；
+  - 自动对齐 Electron `app_storage.json` 协议确认标志，**消除切号后反复弹出 Terms of Service 确认页**；
+  - 针对 Antigravity IDE / Classic，通过系统内置 `winsqlite3.dll` 与零依赖 Protobuf 编解码器原子更新 `state.vscdb`（`antigravityUnifiedStateSync.oauthToken`、`userStatus`、`cloudcode.userState`、`enterprisePreferences`），并自动备份 `.ftc.bak`。
+- **无感热切号（默认开启）**：优先仅重启后台 `language_server` 子进程并在杀进程后二次断言凭据，**保持反重力主窗口与未保存会话不关闭**；若热切不可用则自动降级为干净重启。
+- **实时额度监测 &amp; 0% 自动切号**：调用 `loadCodeAssist`、`retrieveUserQuotaSummary` 与 `fetchAvailableModels` 实时识别套餐档位（`ULTRA` / `PRO` / `PLUS` / `FREE`）及 5h / 周剩余百分比（兼容 proto3 省略零值字段）；额度耗尽或受限时自动切换到剩余额度最高的备用账号。
+- **三模式「添加账号」弹窗**：
+  - **OAuth 授权**：内置随机本地端口回调服务（无需管理员权限），支持个人账号 / 企业 GCP (Vertex AI) 切换及手动粘贴回调 URL / `code` 兜底；
+  - **Token / JSON**：支持粘贴 `[{"email":"xxx","refresh_token":"1//..."}]`、单对象、Antigravity Tools 导出 JSON 或直接粘贴多条 `1//...` Refresh Token，自动正则提取、去重并逐条拉取用户信息与实时额度；支持折叠 `▶ 示例` 与拖放文件；
+  - **导入**：一键扫描本机 Windows 凭据库、`~/.gemini`、`state.vscdb` 及 `~/.antigravity_tools/accounts/`，或手动选择 `.vscdb` / `.json` 文件导入。
 
-```mermaid
-flowchart LR
-    UI["标题栏悬浮胶囊 / 托盘面板 / CLI"] --> Coord["SwitchCoordinator 切换编排"]
-    Coord --> Toml["CodexConfigService\n无损更新 config.toml\n剥离/恢复网关配置段"]
-    Coord --> Vault["CodexAuthVault\n多账号凭证保险箱\n网关连通性与密钥探测"]
-    Coord --> Desktop["CodexDesktopController\n退出后台 cc-switch\n解锁会话 & 清洗跨账号加密块\n安全重启 OpenAI.Codex"]
-```
+### 2. OpenAI Codex 桌面端模式与多账号切换（100% 完整保留）
+- **零网关额度泄露**：切回官方账号时自动退出后台 `cc-switch`，并将 `[model_providers.*]` 与代理专用根配置物理剥离暂存到独立保险箱。
+- **无损续聊旧对话**：自动解除 `state_*.sqlite` 账号归属锁，并并行剥离跨账号加密推理块（`reasoning.encrypted_content` / `compacted.replacement_history`），同步对齐 `thread_history_*.sqlite` 分页偏移。
+- **5h 额度实时监听与自动故障转移**：双通道监测 5h / 周额度，归零时按「剩余最高 ChatGPT 账号 → 可用自定义 API 网关」自动切换。
 
----
+### 3. 应用多开（独立隔离实例）
+- 在主面板切到 **「应用多开」** 标签或从系统托盘打开 **「应用多开管理器」**：
+  - **多开反重力**：每个实例独享 `--user-data-dir`、`GEMINI_HOME`、`app_storage.json` 与 `state.vscdb`，支持绑定不同 Google 账号同时并排打开多个反重力窗口；
+  - **多开 Codex**：每个实例独享 `--user-data-dir` 与 `CODEX_HOME`，可同时运行「ChatGPT 账号窗口 + 自定义 API 网关窗口」或多账号并行窗口；
+  - **自定义应用多开**：支持选择任意 Windows `.exe` 应用按独立数据目录多开，并支持置顶窗口、单实例停止、打开隔离目录与一键清理。
 
-## 下载与安装
+### 4. 反重力 → Gemini 额度接力（耗尽续跑）
+借鉴开源社区接力方案（`dual-desktop-relay`、`gemini-web-local-mcp`、`ai-relay-studio`、`Agent-Handoff-for-Antigravity`），彻底打通反重力额度与 Gemini 独立额度：
+- **自动会话提取与敏感信息脱敏**：读取 `~/.gemini/antigravity/brain/*/transcript.jsonl` 提取最近目标与进度，结合工作区 `git status / diff --stat` 生成结构化 `HANDOFF.md`（自动将 API Key / PAT / Refresh Token / 私钥替换为 `[REDACTED_SECRET]`）。
+- **三通道接力继续执行任务**：
+  1. **Gemini CLI 接力**：一键在项目目录启动 `gemini --approval-mode auto_edit -i`（或后台无头模式 `-p`），直接使用 Gemini CLI 的独立免费/个人 OAuth 额度继续改代码与跑测试；
+  2. **Gemini 网页版接力 + 本地 HTTP MCP 桥**：零外部依赖原生 C# 实现 Streamable-HTTP MCP 服务（`127.0.0.1:8787/mcp`，严格沙箱限制在已挂载工作目录内，支持读写/替换/搜索/执行命令），可一键拉起 `cloudflared` 公网 HTTPS 隧道接入 Gemini 网页版「自定义应用 / MCP」；
+  3. **Gemini API 直连 + 交回反重力（Takeback）**：支持用 `GEMINI_API_KEY` 直接接力推演并写入回执，等反重力 5h 额度恢复后一键复制收工回执贴回反重力无缝续接。
 
-可直接从 [GitHub Releases](../../releases) 下载最新打包版本：
-
-| 版本 | 文件名 | 体积 | 说明 |
-| --- | --- | --- | --- |
-| **Windows x64 轻量单文件版** | `CodexModeSwitcher-win-x64-lite.zip` | ~350 KB | 推荐已安装 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) 的用户使用 |
-| **Windows x64 独立单文件版** | `CodexModeSwitcher-win-x64-standalone.zip` | ~45 MB | 内置运行时，解压即用，无需安装 .NET |
-
-### 快速上手
-
-1. 解压后双击运行 `CodexModeSwitcher.exe`。
-2. 打开 **Codex 桌面端**，标题栏将出现当前模式胶囊（如 `● 账号 · ChatGPT` 或 `● API · company-gw`），单击胶囊或右下角托盘图标即可呼出切换面板。
-3. **首次添加官方账号**：点击面板左下角 **「浏览器登录账号」**（或 **「切换账号 ▾」 → 「🌐 浏览器登录新账号」**），在浏览器完成一次授权，程序将自动捕获凭证入库并重启桌面端生效。
-4. **添加更多账号**：随时再次点击 **「切换账号 ▾」 → 「🌐 浏览器登录新账号」** 登录第二个 ChatGPT 账号，之后即可在下拉列表中一键秒切。
+### 5. 双窗口 144Hz 悬浮胶囊与 Windows 11 原生清晰排版
+- 使用 Win32 `SetWinEventHook` + `WS_EX_NOACTIVATE` 事件驱动：
+  - 前台为 **Codex** 窗口时，标题栏自动贴合显示 `● ChatGPT · 5h 68% ▾`（或 `● API · company-gw ▾`）；
+  - 前台为 **Antigravity** 窗口时，标题栏自动贴合显示 `● 反重力 · 5h 86% ▾`；
+  - 两个应用的胶囊拖拽位置独立记忆，点击胶囊直接打开对应应用标签页。
 
 ---
 
 ## 命令行用法（CLI）
 
-同一个 `CodexModeSwitcher.exe` 同时支持无界面命令行调用，方便绑定全局快捷键、Stream Deck 或自动化脚本：
-
 ```powershell
-# 查看当前模式、5h 剩余额度、已存账号数量及网关健康状态 (JSON)
-CodexModeSwitcher.exe --status
+# --- Codex 命令 ---
+FtcSwitcher.exe --status
+FtcSwitcher.exe --toggle --restart-desktop
+FtcSwitcher.exe --switch chatgpt --restart-desktop
+FtcSwitcher.exe --switch company-gw --restart-desktop
+FtcSwitcher.exe --check-quota-failover --restart-desktop
+FtcSwitcher.exe --repair-sessions --restart-desktop
+FtcSwitcher.exe --import-auth "C:\path\to\auth.json"
 
-# 检测当前账号 5h 额度，若为 0% 则自动切换到有额度的其他账号或可用网关
-CodexModeSwitcher.exe --check-quota-failover --restart-desktop
+# --- 反重力 (Antigravity) 命令 ---
+FtcSwitcher.exe --ag-status
+FtcSwitcher.exe --ag-import-token "C:\path\to\accounts.json"
+FtcSwitcher.exe --ag-import-token "[{\"email\":\"user@gmail.com\",\"refresh_token\":\"1//...\"}]"
+FtcSwitcher.exe --ag-import-local
+FtcSwitcher.exe --ag-switch user@gmail.com --hot-switch
+FtcSwitcher.exe --ag-switch-next --hot-switch
+FtcSwitcher.exe --ag-check-quota-failover --hot-switch
 
-# 在 ChatGPT 官方账号 与 默认网关 之间一键翻转并重启桌面端
-CodexModeSwitcher.exe --toggle --restart-desktop
+# --- 应用多开命令 ---
+FtcSwitcher.exe --multi-list
+FtcSwitcher.exe --multi-launch <instance-id>
+FtcSwitcher.exe --multi-stop <instance-id>
 
-# 指定切换到 ChatGPT 官方账号模式（自动退出 cc-switch、隔离网关并解锁旧会话）
-CodexModeSwitcher.exe --switch chatgpt --restart-desktop
-
-# 指定切换到某个自定义网关 ID（如 company-gw / custom）
-CodexModeSwitcher.exe --switch company-gw --restart-desktop
-
-# 单独一键修复所有历史会话的跨账号锁定与 encrypted_content 报错
-CodexModeSwitcher.exe --repair-sessions --restart-desktop
-
-# 从外部导入 auth.json 到多账号保险箱
-CodexModeSwitcher.exe --import-auth "C:\path\to\auth.json"
+# --- 反重力 → Gemini 额度接力命令 ---
+FtcSwitcher.exe --gemini-relay-pack "C:\path\to\project"
+FtcSwitcher.exe --gemini-relay-cli "C:\path\to\project" --approval-mode auto_edit
+FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
 ```
 
 ---
 
 ## 从源码构建与测试
 
-环境要求：Windows 10 / 11 + [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（零外部 NuGet 依赖，完全支持离线编译）。
+环境要求：Windows 10 / 11 + [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（零外部 NuGet 依赖，支持完全离线编译）。
 
 ```powershell
 # 1. 编译解决方案
-dotnet build CodexModeSwitcher.sln -c Release
+dotnet build FtcSwitcher.sln -c Release
 
-# 2. 运行全部 29 项隔离沙箱单元与集成测试（不会触碰本机真实 ~/.codex）
-dotnet run --project tests\CodexModeSwitcher.Tests -c Release --no-build
+# 2. 运行全部 40 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
+dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
-# 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\CodexModeSwitcher
+# 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
 ```
 
 ## 数据存储目录说明
 
-- Codex 配置与会话目录：`%USERPROFILE%\.codex`（支持环境变量 `CODEX_HOME` 覆盖）
-- 切换器配置与保险箱目录：`%LOCALAPPDATA%\CodexModeSwitcher\`
-  - `settings.json`：界面偏好、胶囊位置偏移及分模式记忆模型
-  - `vault\accounts\*.json`：已保存的多账号 OAuth 凭证槽位
-  - `vault\gateway-stash.json`：官方账号模式下暂存的 `[model_providers.*]` 配置块
-  - `backups\config.toml.last.bak`：最近一次修改前的 `config.toml` 自动备份
+- 主数据目录：`%LOCALAPPDATA%\FtcSwitcher\`（首次启动自动迁移旧版 `CodexModeSwitcher` 数据）
+  - `settings.json`：界面偏好、Codex/反重力独立胶囊位置及分模式记忆模型
+  - `oauth-clients.json`：（可选）本地 Google OAuth 客户端配置，用于启用反重力「浏览器 OAuth 授权」与主动在线令牌刷新
+  - `vault\accounts\*.json`：已保存的 Codex ChatGPT 多账号凭证
+  - `vault\gateway-stash.json`：Codex 官方账号模式下暂存的 `[model_providers.*]` 配置段
+  - `vault\antigravity\accounts\*.json`：已保存的反重力多账号凭证与额度缓存
+  - `instances\`：应用多开注册表（`instances.json`）及各实例独立隔离目录
+
+### 可选：配置本地 OAuth 客户端（源码零硬编码密钥）
+
+为了保持开源仓库干净、不在源码中硬编码任何 OAuth 客户端密钥，Token / JSON 批量导入、本机凭据扫描导入、反重力切号（由客户端自动刷新 `refresh_token`）、Codex 切换与应用多开均**开箱即用**。如需使用「OAuth 授权」页签或主动在线刷新令牌，可创建 `%LOCALAPPDATA%\FtcSwitcher\oauth-clients.json`（或设置环境变量 `FTC_AG_OAUTH_CLIENT_ID` / `FTC_AG_OAUTH_CLIENT_SECRET`）：
+
+```json
+{
+  "standardClientId": "<your-google-oauth-client-id>",
+  "standardClientSecret": "<your-google-oauth-client-secret>",
+  "gcpClientId": "<optional-gcp-client-id>",
+  "gcpClientSecret": "<optional-gcp-client-secret>"
+}
+```
 
 ## License
 

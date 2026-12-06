@@ -2,7 +2,9 @@
     [ValidateSet("win-x64", "win-arm64")]
     [string]$RuntimeIdentifier = "win-x64",
     [switch]$SelfContained,
+    [switch]$FrameworkDependent,
     [switch]$NoInstall,
+    [switch]$Offline,
     [string]$DotnetPath = "dotnet"
 )
 
@@ -10,40 +12,79 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $repoRoot "src\CodexModeSwitcher\CodexModeSwitcher.csproj"
+$project = Join-Path $repoRoot "src\FtcSwitcher\FtcSwitcher.csproj"
 $outDir = Join-Path $repoRoot ("artifacts\" + $RuntimeIdentifier)
-$installDir = Join-Path $env:LOCALAPPDATA "Programs\CodexModeSwitcher"
+$installDir = Join-Path $env:LOCALAPPDATA "Programs\FtcSwitcher"
 
 if (Test-Path -LiteralPath $outDir) {
     Remove-Item -LiteralPath $outDir -Recurse -Force
 }
 
-$sc = if ($SelfContained) { "true" } else { "false" }
+$useSelfContained = $SelfContained.IsPresent
+if (-not $useSelfContained -and -not $FrameworkDependent.IsPresent) {
+    # Check whether the machine's global dotnet installation has .NET 10 Desktop Runtime.
+    $hasGlobalNet10Desktop = $false
+    $sysDotnet = Join-Path $env:ProgramFiles "dotnet\dotnet.exe"
+    if (Test-Path -LiteralPath $sysDotnet) {
+        try {
+            $runtimes = & $sysDotnet --list-runtimes 2>$null
+            if ($runtimes -match "Microsoft\.WindowsDesktop\.App\s+10\.") {
+                $hasGlobalNet10Desktop = $true
+            }
+        } catch {}
+    }
+
+    if (-not $hasGlobalNet10Desktop) {
+        Write-Host "未检测到系统全局 .NET 10 Desktop Runtime，自动启用独立单文件发布 (-SelfContained) 以确保双击可直接运行。"
+        $useSelfContained = $true
+    }
+}
+
+$sc = if ($useSelfContained) { "true" } else { "false" }
 $localNuget = Join-Path $env:USERPROFILE ".nuget\packages"
-& $DotnetPath publish $project -c Release -r $RuntimeIdentifier --self-contained $sc -o $outDir `
-    --source $localNuget `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=$sc `
-    -p:EnableCompressionInSingleFile=$sc `
-    -p:DebugType=None `
-    -p:DebugSymbols=false
+$env:DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = "1"
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+if ($DotnetPath -ne "dotnet" -and (Test-Path -LiteralPath $DotnetPath)) {
+    $env:DOTNET_ROOT = Split-Path -Parent (Resolve-Path -LiteralPath $DotnetPath).Path
+}
+
+$publishArgs = @(
+    "publish", $project,
+    "-c", "Release",
+    "-r", $RuntimeIdentifier,
+    "--self-contained", $sc,
+    "-o", $outDir,
+    "-m:1", "-nr:false",
+    "-p:UseSharedCompilation=false",
+    "-p:NuGetAudit=false",
+    "-p:PublishSingleFile=true",
+    "-p:IncludeNativeLibrariesForSelfExtract=$sc",
+    "-p:EnableCompressionInSingleFile=$sc",
+    "-p:DebugType=None",
+    "-p:DebugSymbols=false"
+)
+if ($Offline) {
+    $publishArgs += @("--source", $localNuget)
+}
+
+& $DotnetPath @publishArgs
 if ($LASTEXITCODE -ne 0) { throw "发布构建失败。" }
 
-$exe = Join-Path $outDir "CodexModeSwitcher.exe"
+$exe = Join-Path $outDir "FtcSwitcher.exe"
 $size = (Get-Item -LiteralPath $exe).Length
 Write-Host "已生成：$exe ($size bytes)"
 
 if ($NoInstall) { return }
 
 # Stop any running instance and wait for Windows to release the single-file handle.
-Get-Process -Name "CodexModeSwitcher" -ErrorAction SilentlyContinue | ForEach-Object {
+Get-Process -Name "FtcSwitcher", "CodexModeSwitcher" -ErrorAction SilentlyContinue | ForEach-Object {
     try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {}
 }
-Wait-Process -Name "CodexModeSwitcher" -Timeout 5 -ErrorAction SilentlyContinue
+Wait-Process -Name "FtcSwitcher", "CodexModeSwitcher" -Timeout 5 -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-$destExe = Join-Path $installDir "CodexModeSwitcher.exe"
+$destExe = Join-Path $installDir "FtcSwitcher.exe"
 for ($attempt = 1; $attempt -le 5; $attempt++) {
     try {
         Copy-Item -LiteralPath $exe -Destination $destExe -Force

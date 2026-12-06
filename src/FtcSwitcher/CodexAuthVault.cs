@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace CodexModeSwitcher;
+namespace FtcSwitcher;
 
 internal sealed record SavedChatGptAccount(
     string AccountKey,
@@ -48,7 +48,7 @@ internal sealed record VaultRestoreResult(
 
 internal static class CodexAuthVault
 {
-    private const string EmbeddedAuthResourceName = "CodexModeSwitcher.EmbeddedAuth.json";
+    private const string EmbeddedAuthResourceName = "FtcSwitcher.EmbeddedAuth.json";
     private static readonly HttpClient SharedHttp = CreateHttpClient();
 
     private static HttpClient CreateHttpClient()
