@@ -12,6 +12,8 @@ internal static class AntigravitySqliteHelper
     private const int SqliteOpenReadOnly = 0x00000001;
     private const int SqliteOpenReadWrite = 0x00000002;
     private const int SqliteOpenCreate = 0x00000004;
+    private const int SqliteOpenUri = 0x00000040;
+    private const int SqliteOpenNoMutex = 0x00008000;
     private const int SqliteOk = 0;
     private const int SqliteRow = 100;
     private const int SqliteDone = 101;
@@ -31,6 +33,12 @@ internal static class AntigravitySqliteHelper
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int sqlite3_step(IntPtr stmt);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern long sqlite3_column_int64(IntPtr stmt, int iCol);
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr sqlite3_column_blob(IntPtr stmt, int iCol);
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr sqlite3_column_text(IntPtr stmt, int iCol);
@@ -104,6 +112,151 @@ internal static class AntigravitySqliteHelper
             if (stmt != IntPtr.Zero) try { sqlite3_finalize(stmt); } catch { }
             if (db != IntPtr.Zero) try { sqlite3_close(db); } catch { }
         }
+    }
+
+    /// <summary>
+    /// Strictly read-only extraction of Antigravity conversation telemetry rows (`steps` where `step_type = 15`
+    /// and `gen_metadata`), never writing or holding write locks on live Antigravity databases.
+    /// </summary>
+    public static bool TryReadConversationTelemetryBlobs(
+        string dbPath,
+        out List<(int StepIdx, byte[] MetadataBlob)> plannerSteps,
+        out List<byte[]> genMetadataBlobs,
+        bool readGenMetadata = true)
+    {
+        plannerSteps = [];
+        genMetadataBlobs = [];
+        if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
+        {
+            return false;
+        }
+
+        if (TryReadConversationTelemetryBlobsCore(dbPath, immutable: false, plannerSteps, genMetadataBlobs, readGenMetadata))
+        {
+            return true;
+        }
+
+        plannerSteps.Clear();
+        genMetadataBlobs.Clear();
+        return TryReadConversationTelemetryBlobsCore(dbPath, immutable: true, plannerSteps, genMetadataBlobs, readGenMetadata);
+    }
+
+    private static bool TryReadConversationTelemetryBlobsCore(
+        string dbPath,
+        bool immutable,
+        List<(int StepIdx, byte[] MetadataBlob)> plannerSteps,
+        List<byte[]> genMetadataBlobs,
+        bool readGenMetadata)
+    {
+        var db = IntPtr.Zero;
+        try
+        {
+            int flags = SqliteOpenReadOnly | SqliteOpenNoMutex;
+            string openTarget = dbPath;
+            if (immutable)
+            {
+                flags |= SqliteOpenUri;
+                var normalized = Path.GetFullPath(dbPath).Replace('\\', '/');
+                openTarget = $"file:///{Uri.EscapeDataString(normalized).Replace("%2F", "/").Replace("%3A", ":")}?mode=ro&immutable=1";
+            }
+
+            if (sqlite3_open_v2(ToUtf8Null(openTarget), out db, flags, IntPtr.Zero) != SqliteOk || db == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            sqlite3_busy_timeout(db, 1500);
+            ExecSimple(db, "PRAGMA query_only = ON;");
+
+            var stepStmt = IntPtr.Zero;
+            try
+            {
+                var sql = ToUtf8Null("SELECT idx, metadata FROM steps WHERE step_type = 15;");
+                if (sqlite3_prepare_v2(db, sql, -1, out stepStmt, out _) != SqliteOk || stepStmt == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                while (true)
+                {
+                    var rc = sqlite3_step(stepStmt);
+                    if (rc == SqliteRow)
+                    {
+                        var idx = (int)Math.Max(0, sqlite3_column_int64(stepStmt, 0));
+                        var blob = ReadBlobColumn(stepStmt, 1);
+                        if (blob.Length > 0)
+                        {
+                            plannerSteps.Add((idx, blob));
+                        }
+                    }
+                    else if (rc == SqliteDone)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+            }
+            finally
+            {
+                if (stepStmt != IntPtr.Zero) try { sqlite3_finalize(stepStmt); } catch { }
+            }
+
+            if (readGenMetadata && plannerSteps.Count > 0)
+            {
+                var genStmt = IntPtr.Zero;
+                try
+                {
+                    var sql = ToUtf8Null("SELECT data FROM gen_metadata;");
+                    if (sqlite3_prepare_v2(db, sql, -1, out genStmt, out _) == SqliteOk && genStmt != IntPtr.Zero)
+                    {
+                        while (sqlite3_step(genStmt) == SqliteRow)
+                        {
+                            var blob = ReadBlobColumn(genStmt, 0);
+                            if (blob.Length > 0)
+                            {
+                                genMetadataBlobs.Add(blob);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    if (genStmt != IntPtr.Zero) try { sqlite3_finalize(genStmt); } catch { }
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (db != IntPtr.Zero) try { sqlite3_close(db); } catch { }
+        }
+    }
+
+    private static byte[] ReadBlobColumn(IntPtr stmt, int colIndex)
+    {
+        var len = sqlite3_column_bytes(stmt, colIndex);
+        if (len <= 0)
+        {
+            return [];
+        }
+
+        var ptr = sqlite3_column_blob(stmt, colIndex);
+        if (ptr == IntPtr.Zero)
+        {
+            return [];
+        }
+
+        var buf = new byte[len];
+        Marshal.Copy(ptr, buf, 0, len);
+        return buf;
     }
 
     public static bool TryExecuteBatch(

@@ -13,7 +13,8 @@ internal sealed record AntigravityImportCandidate(
     string? IdToken = null,
     string? ProjectId = null,
     string? OAuthClientKey = null,
-    bool? IsGcpTos = null);
+    bool? IsGcpTos = null,
+    string? GrantedScopes = null);
 
 internal sealed class AntigravityAccountRecord
 {
@@ -27,15 +28,25 @@ internal sealed class AntigravityAccountRecord
     public string? ProjectId { get; set; }
     public string? SubscriptionTier { get; set; }
     public bool IsGcpTos { get; set; }
+    public bool IsGcpTosProbed { get; set; }
     public string? OAuthClientKey { get; set; }
+    public string? GrantedScopes { get; set; }
     public bool IsForbidden { get; set; }
     public string? ForbiddenReason { get; set; }
     public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime? LastUsedAtUtc { get; set; }
 
+    // Match Cockpit's 900-second (15-min) proactive refresh skew.
     public bool IsAccessTokenFresh =>
         !string.IsNullOrWhiteSpace(AccessToken)
-        && ExpiryTimestampSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300;
+        && ExpiryTimestampSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + AntigravityOAuthService.TokenRefreshSkewSeconds;
+
+    public bool HasUsableAccessTokenNow =>
+        !string.IsNullOrWhiteSpace(AccessToken)
+        && ExpiryTimestampSeconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30;
+
+    public bool LacksAiCodeScope =>
+        AntigravityOAuthService.ScopeLacksAiCode(GrantedScopes);
 
     public string DisplayLabel
     {
@@ -84,6 +95,19 @@ internal static class AntigravityVault
         @"1//[A-Za-z0-9_\-\.]{20,}",
         RegexOptions.Compiled);
 
+    public static string? NormalizeProjectId(string? projectId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId))
+        {
+            return null;
+        }
+
+        var trimmed = projectId.Trim();
+        return string.Equals(trimmed, "aicode-consumers", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : trimmed;
+    }
+
     public static string GetAccountsDir(string? appDataRootOverride = null) =>
         Path.Combine(SwitcherSettings.GetAppDataRoot(appDataRootOverride), "vault", "antigravity", "accounts");
 
@@ -105,6 +129,8 @@ internal static class AntigravityVault
         {
             record.AccountKey = ComputeAccountKey(record.Email, record.RefreshToken);
         }
+
+        record.ProjectId = NormalizeProjectId(record.ProjectId);
 
         var dir = GetAccountsDir(appDataRootOverride);
         Directory.CreateDirectory(dir);
@@ -266,9 +292,43 @@ internal static class AntigravityVault
             return results;
         }
 
-        // 1. Try structured JSON parsing first (array, single object, or wrapper object with `accounts`).
-        if ((trimmed.StartsWith('[') && trimmed.EndsWith(']'))
-            || (trimmed.StartsWith('{') && trimmed.EndsWith('}')))
+        // 1. Try Cockpit delimited account lines: email----password----2fa----1//token or email----password----aux----2fa----1//token
+        if (trimmed.Contains("----", StringComparison.Ordinal)
+            && !trimmed.StartsWith('{')
+            && !trimmed.StartsWith('['))
+        {
+            foreach (var rawLine in trimmed.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (!line.Contains("----", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var parts = line.Split("----", StringSplitOptions.None).Select(p => p.Trim()).ToArray();
+                if (parts.Length is < 4 or > 5)
+                {
+                    continue;
+                }
+
+                var emailPart = parts[0];
+                var tokenPart = parts[^1];
+                if (!tokenPart.StartsWith("1//", StringComparison.Ordinal) || !seenTokens.Add(tokenPart))
+                {
+                    continue;
+                }
+
+                var validEmail = emailPart.Contains('@', StringComparison.Ordinal) && emailPart.Contains('.', StringComparison.Ordinal)
+                    ? emailPart
+                    : null;
+                results.Add(new AntigravityImportCandidate(tokenPart, Email: validEmail));
+            }
+        }
+
+        // 2. Try structured JSON parsing (array, single object, or wrapper object with `accounts`).
+        if (results.Count == 0
+            && ((trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+                || (trimmed.StartsWith('{') && trimmed.EndsWith('}'))))
         {
             try
             {
@@ -281,7 +341,7 @@ internal static class AntigravityVault
             }
         }
 
-        // 2. Fallback / supplement: regex extraction of any `1//...` Google OAuth refresh tokens.
+        // 3. Fallback / supplement: regex extraction of any `1//...` Google OAuth refresh tokens.
         if (results.Count == 0)
         {
             foreach (Match match in RefreshTokenRegex.Matches(trimmed))
@@ -362,12 +422,17 @@ internal static class AntigravityVault
             ?? ReadString(element, "access_token");
         var idToken = ReadString(element, "id_token")
             ?? ReadString(tokenObj, "id_token");
-        var projectId = ReadString(tokenObj, "project_id")
+        var projectId = NormalizeProjectId(
+            ReadString(tokenObj, "project_id")
             ?? ReadString(tokenObj, "projectId")
             ?? ReadString(element, "project_id")
-            ?? ReadString(element, "projectId");
+            ?? ReadString(element, "projectId"));
         var clientKey = ReadString(tokenObj, "oauth_client_key")
             ?? ReadString(element, "oauth_client_key");
+        var grantedScopes = ReadString(tokenObj, "granted_scopes")
+            ?? ReadString(tokenObj, "scope")
+            ?? ReadString(element, "granted_scopes")
+            ?? ReadString(element, "scope");
         bool? isGcpTos = ReadBool(tokenObj, "is_gcp_tos") ?? ReadBool(element, "is_gcp_tos");
         long? expiry = ReadInt64(tokenObj, "expiry_timestamp")
             ?? ReadInt64(tokenObj, "expires_at")
@@ -384,9 +449,10 @@ internal static class AntigravityVault
             AccessToken: string.IsNullOrWhiteSpace(accessToken) ? null : accessToken.Trim(),
             ExpiryTimestampSeconds: expiry,
             IdToken: string.IsNullOrWhiteSpace(idToken) ? null : idToken.Trim(),
-            ProjectId: string.IsNullOrWhiteSpace(projectId) ? null : projectId.Trim(),
+            ProjectId: projectId,
             OAuthClientKey: string.IsNullOrWhiteSpace(clientKey) ? null : clientKey.Trim(),
-            IsGcpTos: isGcpTos));
+            IsGcpTos: isGcpTos,
+            GrantedScopes: string.IsNullOrWhiteSpace(grantedScopes) ? null : grantedScopes.Trim()));
     }
 
     private static AntigravityAccountRecord? TryLoadFromPath(string path)

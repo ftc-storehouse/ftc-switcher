@@ -58,6 +58,7 @@ internal sealed class MultiInstanceManagerForm : Form
         BackColor = _palette.Surface;
         ForeColor = _palette.TextPrimary;
         ClientSize = new Size(720, 480);
+        Icon = TrayIconFactory.GetAppWindowIcon();
 
         BuildUi();
         ReloadList();

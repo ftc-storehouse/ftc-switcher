@@ -83,6 +83,7 @@ internal sealed class GeminiRelayForm : Form
         ForeColor = _palette.TextPrimary;
         Text = "FTC Switcher · 反重力 → Gemini 额度接力台";
         ClientSize = new Size(780, 650);
+        Icon = TrayIconFactory.GetAppWindowIcon();
 
         BuildUi();
         _mcpServer.LogEmitted += OnMcpLog;

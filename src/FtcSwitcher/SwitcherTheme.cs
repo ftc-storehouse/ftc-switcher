@@ -243,11 +243,41 @@ internal static class GraphicsPaths
 
 internal static class TrayIconFactory
 {
+    private const string EmbeddedIconResourceName = "FtcSwitcher.Assets.FtcSwitcher.ico";
     private static readonly ConcurrentDictionary<(SwitcherAppTarget App, CodexModeKind Mode, bool Healthy), Icon> CachedIcons = new();
+    private static readonly object AppIconGate = new();
+    private static Icon? _cachedAppWindowIcon;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    public static Icon GetAppWindowIcon()
+    {
+        lock (AppIconGate)
+        {
+            if (_cachedAppWindowIcon is not null)
+            {
+                return _cachedAppWindowIcon;
+            }
+
+            try
+            {
+                using var stream = typeof(TrayIconFactory).Assembly.GetManifestResourceStream(EmbeddedIconResourceName);
+                if (stream is not null)
+                {
+                    _cachedAppWindowIcon = new Icon(stream);
+                    return _cachedAppWindowIcon;
+                }
+            }
+            catch
+            {
+            }
+
+            _cachedAppWindowIcon = BuildIcon(SwitcherAppTarget.Antigravity, CodexModeKind.ChatGptAccount, healthy: true);
+            return _cachedAppWindowIcon;
+        }
+    }
 
     public static Icon GetCachedModeIcon(CodexModeKind mode, bool healthy) =>
         GetCachedAppIcon(SwitcherAppTarget.Codex, mode, healthy);
@@ -263,54 +293,117 @@ internal static class TrayIconFactory
         }
 
         CachedIcons.Clear();
+        lock (AppIconGate)
+        {
+            try { _cachedAppWindowIcon?.Dispose(); } catch { }
+            _cachedAppWindowIcon = null;
+        }
     }
 
     private static Icon BuildIcon(SwitcherAppTarget app, CodexModeKind mode, bool healthy)
     {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
+        // Render 4x supersampled (128 -> 32) dual-orbital swap arrows + AI spark matching FtcSwitcher.ico
+        const int hi = 128;
+        using var hiBmp = new Bitmap(hi, hi, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(hiBmp))
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
 
-            Color fill;
-            string glyph;
+            Color topStart, topEnd, botStart, botEnd, rimStart, rimEnd;
             if (app == SwitcherAppTarget.Antigravity)
             {
-                fill = Color.FromArgb(14, 165, 233);
-                glyph = "G";
+                // Antigravity active: electric sky-cyan / cobalt primary + subtle teal partner
+                topStart = Color.FromArgb(255, 56, 206, 255);
+                topEnd = Color.FromArgb(255, 37, 99, 235);
+                botStart = Color.FromArgb(255, 52, 211, 153);
+                botEnd = Color.FromArgb(255, 14, 165, 233);
+                rimStart = Color.FromArgb(185, 56, 189, 248);
+                rimEnd = Color.FromArgb(160, 52, 211, 153);
             }
             else if (mode == CodexModeKind.CustomGateway)
             {
-                fill = Color.FromArgb(59, 130, 246);
-                glyph = "A";
+                // Codex Gateway active: cobalt / indigo dual arrows
+                topStart = Color.FromArgb(255, 96, 165, 250);
+                topEnd = Color.FromArgb(255, 59, 130, 246);
+                botStart = Color.FromArgb(255, 129, 140, 248);
+                botEnd = Color.FromArgb(255, 37, 99, 235);
+                rimStart = Color.FromArgb(185, 96, 165, 250);
+                rimEnd = Color.FromArgb(165, 129, 140, 248);
             }
             else
             {
-                fill = Color.FromArgb(16, 185, 129);
-                glyph = "C";
+                // Codex ChatGPT Account active: mint-emerald / teal primary
+                topStart = Color.FromArgb(255, 74, 232, 168);
+                topEnd = Color.FromArgb(255, 16, 185, 129);
+                botStart = Color.FromArgb(255, 45, 212, 191);
+                botEnd = Color.FromArgb(255, 13, 148, 136);
+                rimStart = Color.FromArgb(185, 52, 211, 153);
+                rimEnd = Color.FromArgb(160, 45, 212, 191);
             }
 
-            using var bgPath = GraphicsPaths.RoundedRect(new Rectangle(2, 2, 28, 28), 8);
-            using var bgBrush = new SolidBrush(fill);
-            g.FillPath(bgBrush, bgPath);
+            var sqRect = new Rectangle(4, 4, hi - 8, hi - 8);
+            using var sqPath = GraphicsPaths.RoundedRect(sqRect, 28);
+            using (var bgBrush = new LinearGradientBrush(
+                new Point(sqRect.Left, sqRect.Top),
+                new Point(sqRect.Right, sqRect.Bottom),
+                Color.FromArgb(255, 9, 16, 32),
+                Color.FromArgb(255, 16, 28, 52)))
+            {
+                g.FillPath(bgBrush, sqPath);
+            }
 
-            using var font = new Font("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel);
-            TextRenderer.DrawText(
-                g,
-                glyph,
-                font,
-                new Rectangle(2, 2, 28, 28),
-                Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            const float cx = hi * 0.5f;
+            const float cy = hi * 0.5f;
+            const float orbitR = 35.5f;
+            const float strokeW = 14.5f;
+
+            DrawTrayOrbitalArrow(g, cx, cy, orbitR, strokeW, 196f, 132f, topStart, topEnd);
+            DrawTrayOrbitalArrow(g, cx, cy, orbitR, strokeW, 16f, 132f, botStart, botEnd);
+
+            // Central crisp 4-point AI spark
+            const float sparkR = 19f;
+            const float innerR = 5.6f;
+            using (var star = new GraphicsPath())
+            {
+                star.AddBezier(new PointF(cx, cy - sparkR), new PointF(cx, cy - innerR), new PointF(cx + innerR, cy), new PointF(cx + sparkR, cy));
+                star.AddBezier(new PointF(cx + sparkR, cy), new PointF(cx + innerR, cy), new PointF(cx, cy + innerR), new PointF(cx, cy + sparkR));
+                star.AddBezier(new PointF(cx, cy + sparkR), new PointF(cx, cy + innerR), new PointF(cx - innerR, cy), new PointF(cx - sparkR, cy));
+                star.AddBezier(new PointF(cx - sparkR, cy), new PointF(cx - innerR, cy), new PointF(cx, cy - innerR), new PointF(cx, cy - sparkR));
+                star.CloseFigure();
+                using var starBrush = new SolidBrush(Color.White);
+                g.FillPath(starBrush, star);
+            }
+
+            using (var rimBrush = new LinearGradientBrush(
+                new Point(sqRect.Left, sqRect.Top),
+                new Point(sqRect.Right, sqRect.Bottom),
+                rimStart,
+                rimEnd))
+            using (var rimPen = new Pen(rimBrush, 3.2f))
+            {
+                g.DrawPath(rimPen, sqPath);
+            }
 
             if (!healthy)
             {
-                using var warnBg = new SolidBrush(Color.FromArgb(24, 24, 28));
-                using var warnDot = new SolidBrush(Color.FromArgb(245, 158, 11));
-                g.FillEllipse(warnBg, 20, 20, 11, 11);
-                g.FillEllipse(warnDot, 22, 22, 7, 7);
+                using var warnBg = new SolidBrush(Color.FromArgb(255, 15, 23, 42));
+                using var warnDot = new SolidBrush(Color.FromArgb(255, 245, 158, 11));
+                g.FillEllipse(warnBg, 80, 80, 44, 44);
+                g.FillEllipse(warnDot, 88, 88, 28, 28);
             }
+        }
+
+        using var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var fg = Graphics.FromImage(bmp))
+        {
+            fg.SmoothingMode = SmoothingMode.HighQuality;
+            fg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            fg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            fg.Clear(Color.Transparent);
+            fg.DrawImage(hiBmp, new Rectangle(0, 0, 32, 32), new Rectangle(0, 0, hi, hi), GraphicsUnit.Pixel);
         }
 
         var hIcon = bmp.GetHicon();
@@ -323,5 +416,61 @@ internal static class TrayIconFactory
         {
             DestroyIcon(hIcon);
         }
+    }
+
+    private static void DrawTrayOrbitalArrow(
+        Graphics g,
+        float cx,
+        float cy,
+        float radius,
+        float strokeW,
+        float startDeg,
+        float sweepDeg,
+        Color cStart,
+        Color cEnd)
+    {
+        var arcRect = new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2);
+        var startRad = startDeg * MathF.PI / 180f;
+        var endRad = (startDeg + sweepDeg) * MathF.PI / 180f;
+        var pStart = new PointF(cx + radius * MathF.Cos(startRad), cy + radius * MathF.Sin(startRad));
+        var pEnd = new PointF(cx + radius * MathF.Cos(endRad), cy + radius * MathF.Sin(endRad));
+
+        float dx = pEnd.X - pStart.X;
+        float dy = pEnd.Y - pStart.Y;
+        float dLen = MathF.Sqrt(dx * dx + dy * dy);
+        float ux = dx / MathF.Max(1f, dLen);
+        float uy = dy / MathF.Max(1f, dLen);
+
+        using var grad = new LinearGradientBrush(
+            new PointF(pStart.X - ux * strokeW * 1.4f, pStart.Y - uy * strokeW * 1.4f),
+            new PointF(pEnd.X + ux * strokeW * 1.4f, pEnd.Y + uy * strokeW * 1.4f),
+            cStart,
+            cEnd)
+        {
+            WrapMode = WrapMode.TileFlipXY
+        };
+
+        using (var pen = new Pen(grad, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Flat })
+        {
+            g.DrawArc(pen, arcRect, startDeg, sweepDeg - 10f);
+        }
+
+        float tx = -MathF.Sin(endRad);
+        float ty = MathF.Cos(endRad);
+        float nx = MathF.Cos(endRad);
+        float ny = MathF.Sin(endRad);
+
+        float headLen = strokeW * 1.62f;
+        float wingSpan = strokeW * 1.06f;
+        var tip = new PointF(pEnd.X + tx * (headLen * 0.42f), pEnd.Y + ty * (headLen * 0.42f));
+        var outerWing = new PointF(pEnd.X - tx * (headLen * 0.60f) + nx * wingSpan, pEnd.Y - ty * (headLen * 0.60f) + ny * wingSpan);
+        var innerWing = new PointF(pEnd.X - tx * (headLen * 0.60f) - nx * wingSpan, pEnd.Y - ty * (headLen * 0.60f) - ny * wingSpan);
+        var notch = new PointF(pEnd.X - tx * (headLen * 0.34f), pEnd.Y - ty * (headLen * 0.34f));
+
+        using var headPath = new GraphicsPath();
+        headPath.AddPolygon([tip, outerWing, notch, innerWing]);
+        using var joinPen = new Pen(grad, 2.2f) { LineJoin = LineJoin.Round };
+        g.FillPath(grad, headPath);
+        g.DrawPath(joinPen, headPath);
     }
 }

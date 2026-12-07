@@ -35,7 +35,7 @@ internal sealed class SwitcherSettings
     public const int DefaultAntigravityTitleBarRightOffsetDip = 180;
     public const int DefaultAntigravityTitleBarVerticalOffsetDip = 0;
 
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = 3;
 
     // Codex preferences
     public bool AutoRestartDesktop { get; set; } = true;
@@ -53,7 +53,7 @@ internal sealed class SwitcherSettings
     public string? SelectedAntigravityAccountKey { get; set; }
     public DateTime? LastAntigravitySwitchUtc { get; set; }
     public bool AutoRestartAntigravity { get; set; } = true;
-    public bool PreferHotSwitchAntigravity { get; set; } = true;
+    public bool PreferHotSwitchAntigravity { get; set; } = false;
     public bool AutoFailoverAntigravityOnQuotaZero { get; set; } = true;
     public bool AutoOpenGeminiRelayOnQuotaZero { get; set; } = true;
     public bool ShowAntigravityBadge { get; set; } = true;
@@ -69,6 +69,7 @@ internal sealed class SwitcherSettings
 
     // Shared UI state
     public SwitcherAppTarget LastActiveAppTab { get; set; } = SwitcherAppTarget.Codex;
+    public TokenUsageRangePreset TokenUsageRange { get; set; } = TokenUsageRangePreset.Days30;
 
     public static string GetAppDataRoot(string? overrideRoot = null)
     {
@@ -171,6 +172,14 @@ internal sealed class SwitcherSettings
             if (string.IsNullOrWhiteSpace(loaded.PreferredGatewayProviderId))
             {
                 loaded.PreferredGatewayProviderId = "company-gw";
+            }
+
+            if (loaded.Version < 3)
+            {
+                // Migrate legacy hot-switch default to Cockpit-style close -> inject -> relaunch
+                // because Antigravity Desktop 2.0+ requires a clean restart to reload Electron/UI auth state.
+                loaded.PreferHotSwitchAntigravity = false;
+                loaded.Version = 3;
             }
 
             return loaded;

@@ -184,6 +184,48 @@ internal static class CodexAuthVault
         }
     }
 
+    public static bool TryExportSavedAccount(
+        string accountKey,
+        string destinationPath,
+        string codexHome,
+        string? appDataRootOverride,
+        out string message)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey) || accountKey.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            message = "找不到指定的 Codex 账号。";
+            return false;
+        }
+
+        try
+        {
+            var slotPath = Path.Combine(GetAccountsDir(appDataRootOverride), accountKey + ".json");
+            var destination = Path.GetFullPath(destinationPath);
+            var vaultDir = Path.GetFullPath(Path.GetDirectoryName(GetBackupAuthPath(appDataRootOverride))!);
+            if (destination.StartsWith(vaultDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(destination, Path.GetFullPath(GetAuthJsonPath(codexHome)), StringComparison.OrdinalIgnoreCase))
+            {
+                message = "请选择 Codex 凭据目录以外的文件，导出不能覆盖当前凭据或保险箱。";
+                return false;
+            }
+
+            if (!ParseAuthFile(slotPath).IsChatGptAuthenticated)
+            {
+                message = "该账号的登录凭据已移除或无法读取。";
+                return false;
+            }
+
+            AtomicCopyFile(slotPath, destination);
+            message = $"已导出 {Path.GetFileName(destination)}。";
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            message = $"导出 auth.json 失败：{ex.Message}";
+            return false;
+        }
+    }
+
     public static bool TrySelectSavedAccount(
         string accountKey,
         string codexHome,
@@ -754,8 +796,19 @@ internal static class CodexAuthVault
         }
 
         var temp = destinationPath + ".tmp." + Guid.NewGuid().ToString("N");
-        File.Copy(sourcePath, temp, overwrite: true);
-        File.Move(temp, destinationPath, overwrite: true);
+        try
+        {
+            File.Copy(sourcePath, temp);
+            File.Move(temp, destinationPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private sealed record ParsedAuthInfo(

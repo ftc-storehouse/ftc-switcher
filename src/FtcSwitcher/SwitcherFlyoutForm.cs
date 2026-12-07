@@ -28,6 +28,8 @@ internal sealed class SwitcherFlyoutForm : Form
         Card1Action,
         Card2,
         Card2Action,
+        UsageRangePill,
+        UsageStrip,
         CheckRow1,
         CheckRow2,
         FooterLeft,
@@ -38,9 +40,11 @@ internal sealed class SwitcherFlyoutForm : Form
     private FlyoutSectionTab _activeTab = FlyoutSectionTab.Codex;
     private SwitcherStatusReport? _codexStatus;
     private AntigravityStatusReport? _agStatus;
+    private TokenUsageRangePreset _usageRange = TokenUsageRangePreset.Days30;
+    private TokenUsageSummaryReport? _codexUsage;
+    private TokenUsageSummaryReport? _agUsage;
     private IReadOnlyList<MultiInstanceRuntimeView> _instances = [];
     private string? _selectedGatewayId;
-    private string? _selectedAgStandbyKey;
     private string? _bannerFeedback;
     private bool _isBusy;
     private bool _suppressAutoClose;
@@ -55,15 +59,19 @@ internal sealed class SwitcherFlyoutForm : Form
     private Rectangle _card1ActionRect;
     private Rectangle _card2Rect;
     private Rectangle _card2ActionRect;
+    private Rectangle _usageStripRect;
+    private Rectangle _usageDetailLinkRect;
+    private readonly (TokenUsageRangePreset Value, string Label, Rectangle Rect)[] _usageRangePills = new (TokenUsageRangePreset, string, Rectangle)[5];
     private Rectangle _check1Rect;
     private Rectangle _check2Rect;
     private Rectangle _footerLeftRect;
     private Rectangle _footerRightRect;
 
     private HoverZone _hoverZone = HoverZone.None;
+    private int _hoveredUsageRangeIndex = -1;
     private bool _codexAutoRestartChecked = true;
     private bool _codexAutoFailoverChecked = true;
-    private bool _agHotSwitchChecked = true;
+    private bool _agAutoRestartChecked = true;
     private bool _agAutoFailoverChecked = true;
 
     private int _cachedFontDpi;
@@ -72,6 +80,8 @@ internal sealed class SwitcherFlyoutForm : Form
     private Font? _bodyFont;
     private Font? _smallFont;
     private Font? _smallBoldFont;
+    private Font? _tinyFont;
+    private Font? _tinyBoldFont;
     private bool _dwmRoundedApplied;
 
     public SwitcherFlyoutForm()
@@ -85,6 +95,7 @@ internal sealed class SwitcherFlyoutForm : Form
         KeyPreview = true;
         BackColor = _palette.Surface;
         Size = new Size(436, 408);
+        Icon = TrayIconFactory.GetAppWindowIcon();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -109,6 +120,8 @@ internal sealed class SwitcherFlyoutForm : Form
     // Shared events
     public event EventHandler? RefreshRequested;
     public event EventHandler<FlyoutSectionTab>? ActiveTabChanged;
+    public event EventHandler<(TokenUsageSourceFilter Source, TokenUsageRangePreset Range)>? TokenUsageRequested;
+    public event EventHandler<TokenUsageRangePreset>? TokenUsageRangeChanged;
 
     // Codex events
     public event EventHandler<ModeSwitchRequestEventArgs>? SwitchRequested;
@@ -119,11 +132,11 @@ internal sealed class SwitcherFlyoutForm : Form
     public event EventHandler<bool>? AutoFailoverChanged;
 
     // Antigravity events
-    public event EventHandler<string>? AntigravitySwitchRequested;
     public event EventHandler<Rectangle>? AntigravityAccountMenuRequested;
     public event EventHandler? AntigravityAddAccountRequested;
+    public event EventHandler? AntigravityAuthorizeRequested;
     public event EventHandler? AntigravityRestartRequested;
-    public event EventHandler<bool>? AntigravityHotSwitchChanged;
+    public event EventHandler<bool>? AntigravityAutoRestartChanged;
     public event EventHandler<bool>? AntigravityAutoFailoverChanged;
     public event EventHandler? GeminiRelayRequested;
 
@@ -178,7 +191,9 @@ internal sealed class SwitcherFlyoutForm : Form
         bool isBusy,
         string? feedbackMessage = null,
         AntigravityStatusReport? antigravityStatus = null,
-        IReadOnlyList<MultiInstanceRuntimeView>? instances = null)
+        IReadOnlyList<MultiInstanceRuntimeView>? instances = null,
+        TokenUsageSummaryReport? codexUsage = null,
+        TokenUsageSummaryReport? agUsage = null)
     {
         _codexStatus = codexStatus;
         if (antigravityStatus is not null)
@@ -191,11 +206,30 @@ internal sealed class SwitcherFlyoutForm : Form
             _instances = instances;
         }
 
+        _usageRange = settings.TokenUsageRange;
+        if (codexUsage is not null)
+        {
+            _codexUsage = codexUsage;
+        }
+        else if (_codexUsage is not null && _codexUsage.Range != _usageRange)
+        {
+            _codexUsage = null;
+        }
+
+        if (agUsage is not null)
+        {
+            _agUsage = agUsage;
+        }
+        else if (_agUsage is not null && _agUsage.Range != _usageRange)
+        {
+            _agUsage = null;
+        }
+
         _palette = palette;
         _isBusy = isBusy;
         _codexAutoRestartChecked = settings.AutoRestartDesktop;
         _codexAutoFailoverChecked = settings.AutoFailoverOnQuotaZero;
-        _agHotSwitchChecked = settings.PreferHotSwitchAntigravity;
+        _agAutoRestartChecked = settings.AutoRestartAntigravity;
         _agAutoFailoverChecked = settings.AutoFailoverAntigravityOnQuotaZero;
 
         if (feedbackMessage is not null)
@@ -214,20 +248,6 @@ internal sealed class SwitcherFlyoutForm : Form
                 || !codexStatus.Config.CustomProviders.Any(p => p.Id.Equals(_selectedGatewayId, StringComparison.OrdinalIgnoreCase)))
             {
                 _selectedGatewayId = SwitchCoordinator.SelectDefaultGatewayId(codexStatus.Config, settings);
-            }
-        }
-
-        if (_agStatus is not null)
-        {
-            var standbys = GetAntigravityStandbyAccounts();
-            if (standbys.Count == 0)
-            {
-                _selectedAgStandbyKey = null;
-            }
-            else if (string.IsNullOrWhiteSpace(_selectedAgStandbyKey)
-                || !standbys.Any(s => s.AccountKey.Equals(_selectedAgStandbyKey, StringComparison.OrdinalIgnoreCase)))
-            {
-                _selectedAgStandbyKey = (_agStatus.GetBestStandbyAccount() ?? standbys[0]).AccountKey;
             }
         }
 
@@ -329,6 +349,8 @@ internal sealed class SwitcherFlyoutForm : Form
         _bodyFont = UiTypography.CreatePixelFont(12.5, bold: false, dpi);
         _smallFont = UiTypography.CreatePixelFont(12.0, bold: false, dpi);
         _smallBoldFont = UiTypography.CreatePixelFont(12.0, bold: true, dpi);
+        _tinyFont = UiTypography.CreatePixelFont(10.5, bold: false, dpi);
+        _tinyBoldFont = UiTypography.CreatePixelFont(10.5, bold: true, dpi);
     }
 
     private void DisposeCachedFonts()
@@ -338,11 +360,15 @@ internal sealed class SwitcherFlyoutForm : Form
         _bodyFont?.Dispose();
         _smallFont?.Dispose();
         _smallBoldFont?.Dispose();
+        _tinyFont?.Dispose();
+        _tinyBoldFont?.Dispose();
         _titleFont = null;
         _cardTitleFont = null;
         _bodyFont = null;
         _smallFont = null;
         _smallBoldFont = null;
+        _tinyFont = null;
+        _tinyBoldFont = null;
         _cachedFontDpi = 0;
     }
 
@@ -386,7 +412,6 @@ internal sealed class SwitcherFlyoutForm : Form
         var showCard2Action = _activeTab switch
         {
             FlyoutSectionTab.Codex => (_codexStatus?.Config.CustomProviders.Count ?? 0) > 1,
-            FlyoutSectionTab.Antigravity => true,
             FlyoutSectionTab.MultiInstance => true,
             _ => false
         };
@@ -397,12 +422,20 @@ internal sealed class SwitcherFlyoutForm : Form
 
         if (_activeTab == FlyoutSectionTab.MultiInstance)
         {
+            _usageStripRect = Rectangle.Empty;
+            _usageDetailLinkRect = Rectangle.Empty;
+            Array.Clear(_usageRangePills);
             _check1Rect = Rectangle.Empty;
             _check2Rect = Rectangle.Empty;
             y += ScalePx(2);
         }
         else
         {
+            var stripH = ScalePx(58);
+            _usageStripRect = new Rectangle(pad, y, w - (2 * pad), stripH);
+            LayoutUsageStripRangePills();
+            y += stripH + ScalePx(9);
+
             _check1Rect = new Rectangle(pad, y, w - (2 * pad), checkH);
             y += checkH + ScalePx(4);
 
@@ -449,6 +482,10 @@ internal sealed class SwitcherFlyoutForm : Form
             return HoverZone.Card2;
         }
 
+        if (!_usageStripRect.IsEmpty && _usageStripRect.Contains(pt))
+        {
+            return HitTestUsageRangePill(pt) >= 0 ? HoverZone.UsageRangePill : HoverZone.UsageStrip;
+        }
         if (!_check1Rect.IsEmpty && _check1Rect.Contains(pt)) return HoverZone.CheckRow1;
         if (!_check2Rect.IsEmpty && _check2Rect.Contains(pt)) return HoverZone.CheckRow2;
         if (_footerLeftRect.Contains(pt)) return HoverZone.FooterLeft;
@@ -456,16 +493,61 @@ internal sealed class SwitcherFlyoutForm : Form
         return HoverZone.None;
     }
 
+    private void LayoutUsageStripRangePills()
+    {
+        var pillDefs = new (TokenUsageRangePreset Value, string Label, int DipW)[]
+        {
+            (TokenUsageRangePreset.Today, "今天", 38),
+            (TokenUsageRangePreset.Days7, "7天", 34),
+            (TokenUsageRangePreset.Days30, "30天", 40),
+            (TokenUsageRangePreset.Month, "本月", 38),
+            (TokenUsageRangePreset.All, "全部", 38)
+        };
+        var px = _usageStripRect.Left + ScalePx(13);
+        var py = _usageStripRect.Top + ScalePx(6);
+        var ph = ScalePx(21);
+        var gap = ScalePx(4);
+        for (var i = 0; i < pillDefs.Length; i++)
+        {
+            var pw = ScalePx(pillDefs[i].DipW);
+            _usageRangePills[i] = (pillDefs[i].Value, pillDefs[i].Label, new Rectangle(px, py, pw, ph));
+            px += pw + gap;
+        }
+
+        var detailW = ScalePx(72);
+        _usageDetailLinkRect = new Rectangle(_usageStripRect.Right - detailW - ScalePx(10), py, detailW, ph);
+    }
+
+    private int HitTestUsageRangePill(Point pt)
+    {
+        if (_usageStripRect.IsEmpty)
+        {
+            return -1;
+        }
+
+        for (var i = 0; i < _usageRangePills.Length; i++)
+        {
+            if (!_usageRangePills[i].Rect.IsEmpty && _usageRangePills[i].Rect.Contains(pt))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         var nextZone = HitTestZone(e.Location);
-        if (nextZone == _hoverZone)
+        var nextRangeIdx = nextZone == HoverZone.UsageRangePill ? HitTestUsageRangePill(e.Location) : -1;
+        if (nextZone == _hoverZone && nextRangeIdx == _hoveredUsageRangeIndex)
         {
             return;
         }
 
         _hoverZone = nextZone;
+        _hoveredUsageRangeIndex = nextRangeIdx;
         Cursor = nextZone != HoverZone.None ? Cursors.Hand : Cursors.Default;
         Invalidate();
     }
@@ -473,9 +555,10 @@ internal sealed class SwitcherFlyoutForm : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverZone != HoverZone.None)
+        if (_hoverZone != HoverZone.None || _hoveredUsageRangeIndex != -1)
         {
             _hoverZone = HoverZone.None;
+            _hoveredUsageRangeIndex = -1;
             Cursor = Cursors.Default;
             Invalidate();
         }
@@ -496,6 +579,23 @@ internal sealed class SwitcherFlyoutForm : Form
 
         if (_isBusy)
         {
+            return;
+        }
+
+        if (zone == HoverZone.UsageRangePill)
+        {
+            var idx = HitTestUsageRangePill(e.Location);
+            if (idx >= 0 && idx < _usageRangePills.Length)
+            {
+                var nextRange = _usageRangePills[idx].Value;
+                if (nextRange != _usageRange)
+                {
+                    _usageRange = nextRange;
+                    Invalidate(_usageStripRect);
+                    TokenUsageRangeChanged?.Invoke(this, nextRange);
+                }
+            }
+
             return;
         }
 
@@ -542,6 +642,9 @@ internal sealed class SwitcherFlyoutForm : Form
             case HoverZone.Card2:
                 SwitchRequested?.Invoke(this, new ModeSwitchRequestEventArgs(CodexModeKind.CustomGateway, _selectedGatewayId));
                 break;
+            case HoverZone.UsageStrip:
+                TokenUsageRequested?.Invoke(this, (TokenUsageSourceFilter.Codex, _usageRange));
+                break;
             case HoverZone.CheckRow1:
                 _codexAutoRestartChecked = !_codexAutoRestartChecked;
                 AutoRestartChanged?.Invoke(this, _codexAutoRestartChecked);
@@ -569,43 +672,24 @@ internal sealed class SwitcherFlyoutForm : Form
                 AntigravityAccountMenuRequested?.Invoke(this, RectangleToScreen(_card1ActionRect));
                 break;
             case HoverZone.Card1:
-                if (_agStatus?.ActiveAccount is { } active)
+                if (_agStatus?.HasUsableLocalCredential != true)
                 {
-                    AntigravitySwitchRequested?.Invoke(this, active.AccountKey);
+                    AntigravityAuthorizeRequested?.Invoke(this, EventArgs.Empty);
                 }
                 else
                 {
-                    AntigravityAddAccountRequested?.Invoke(this, EventArgs.Empty);
-                }
-                break;
-            case HoverZone.Card2Action:
-                var standbys = GetAntigravityStandbyAccounts();
-                if (standbys.Count > 1)
-                {
-                    var idx = standbys.Select((a, index) => (a, index))
-                        .FirstOrDefault(x => x.a.AccountKey.Equals(_selectedAgStandbyKey, StringComparison.OrdinalIgnoreCase)).index;
-                    _selectedAgStandbyKey = standbys[(idx + 1) % standbys.Count].AccountKey;
-                    Invalidate();
-                }
-                else
-                {
-                    GeminiRelayRequested?.Invoke(this, EventArgs.Empty);
+                    AntigravityAccountMenuRequested?.Invoke(this, RectangleToScreen(_card1ActionRect));
                 }
                 break;
             case HoverZone.Card2:
-                var standby = GetSelectedAntigravityStandby();
-                if (standby is not null)
-                {
-                    AntigravitySwitchRequested?.Invoke(this, standby.AccountKey);
-                }
-                else
-                {
-                    GeminiRelayRequested?.Invoke(this, EventArgs.Empty);
-                }
+                GeminiRelayRequested?.Invoke(this, EventArgs.Empty);
+                break;
+            case HoverZone.UsageStrip:
+                TokenUsageRequested?.Invoke(this, (TokenUsageSourceFilter.Antigravity, _usageRange));
                 break;
             case HoverZone.CheckRow1:
-                _agHotSwitchChecked = !_agHotSwitchChecked;
-                AntigravityHotSwitchChanged?.Invoke(this, _agHotSwitchChecked);
+                _agAutoRestartChecked = !_agAutoRestartChecked;
+                AntigravityAutoRestartChanged?.Invoke(this, _agAutoRestartChecked);
                 Invalidate();
                 break;
             case HoverZone.CheckRow2:
@@ -898,6 +982,7 @@ internal sealed class SwitcherFlyoutForm : Form
             DrawPillButton(g, _card2ActionRect, "换网关 ↻", _smallFont!, hovered: _hoverZone == HoverZone.Card2Action, accentOutline: false);
         }
 
+        PaintUsageSummaryStrip(g, borderPen, _codexUsage, _palette.AccentAccount);
         DrawCheckboxRow(g, _check1Rect, "切换后自动重启运行中的 Codex 桌面端", _codexAutoRestartChecked, _bodyFont!);
         DrawCheckboxRow(g, _check2Rect, "5小时额度为 0 时自动切换可用账号或网关", _codexAutoFailoverChecked, _bodyFont!);
 
@@ -914,12 +999,14 @@ internal sealed class SwitcherFlyoutForm : Form
     {
         var active = _agStatus?.ActiveAccount;
         var primaryLine = active is null
-            ? "当前：反重力尚未导入账号"
-            : $"当前：{active.Email}" + (string.IsNullOrWhiteSpace(active.SubscriptionTier) ? string.Empty : $" · {active.SubscriptionTier}");
+            ? "反重力尚未导入账号"
+            : $"所选账号：{active.Email}" + (string.IsNullOrWhiteSpace(active.SubscriptionTier) ? string.Empty : $" · {active.SubscriptionTier}");
 
-        var clientState = _agStatus?.IsDesktopRunning == true
-            ? $"{_agStatus.ClientLabel} 运行中 · {(_agHotSwitchChecked ? "支持无感热切号" : "切换后重启生效")}"
-            : $"{_agStatus?.ClientLabel ?? "反重力客户端"} 未启动 · 共 {_agStatus?.SavedAccounts.Count ?? 0} 个已存账号";
+        var clientState = active is not null && _agStatus?.HasUsableLocalCredential != true
+            ? "点击待授权打开 Google OAuth 授权，完成后自动写入凭据"
+            : _agStatus?.IsDesktopRunning == true
+                ? $"{_agStatus.ClientLabel} 运行中 · 共 {_agStatus.SavedAccounts.Count} 个已存账号"
+                : $"{_agStatus?.ClientLabel ?? "反重力客户端"} 未启动 · 共 {_agStatus?.SavedAccounts.Count ?? 0} 个已存账号";
 
         PaintStatusBox(
             g,
@@ -930,60 +1017,43 @@ internal sealed class SwitcherFlyoutForm : Form
 
         // Card 1: Active Antigravity Account
         var activeSub = active is null
-            ? "点击下方「添加 / 导入账号」支持 Token / JSON 批量或 OAuth 导入"
-            : _agStatus?.ActiveQuota is { } q
-                ? $"{active.Email} · {q.FormatDetailedSummary()}"
-                : $"{active.Email} · 已就绪（点击「刷新状态」检测实时额度）";
+            ? "点击下方「添加 / 导入账号」支持 Google OAuth 或 Token / JSON 批量导入"
+            : _agStatus?.HasUsableLocalCredential != true
+                ? $"{active.Email} · 点击待授权完成 OAuth 登录"
+                : _agStatus.ActiveQuota is { } q
+                    ? $"{active.Email} · {q.FormatDetailedSummary()}"
+                    : $"{active.Email} · 已登录并同步本机凭据";
 
         DrawModeCard(
             g,
             _card1Rect,
             title: "Antigravity 登录账号",
             subtitle: activeSub,
-            badge: active is not null ? "当前使用" : "去导入",
-            isActive: active is not null,
+            badge: _agStatus?.HasUsableLocalCredential == true ? "当前使用" : "待授权",
+            isActive: _agStatus?.HasUsableLocalCredential == true,
             isHovered: _hoverZone == HoverZone.Card1,
             accentColor: _palette.AccentAntigravity,
             _cardTitleFont!,
             _smallFont!,
             reserveRightWidth: _card1ActionRect.Width + ScalePx(8),
-            quotaRemainingPercent: _agStatus?.ActiveQuota?.EffectivePrimaryRemainingPercent);
+            quotaRemainingPercent: _agStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent);
 
         DrawPillButton(g, _card1ActionRect, "切换账号 ▾", _smallFont!, hovered: _hoverZone == HoverZone.Card1Action, accentOutline: false);
-
-        // Card 2: Best Standby Account OR Gemini Quota Relay when no standby exists!
-        var standby = GetSelectedAntigravityStandby();
-        var standbyCount = GetAntigravityStandbyAccounts().Count;
-        var standbyTitle = standby is not null
-            ? $"备用账号 · {standby.Email}"
-            : "Gemini 额度接力（反重力耗尽续跑）";
-        var standbySub = standby is not null
-            ? (standby.CachedQuota is { } sq
-                ? $"{sq.FormatDetailedSummary()} · 点击卡片一键切换"
-                : $"{standby.DisplayLabel} · 点击卡片一键切换")
-            : "自动提取反重力会话与 Git 状态，交由 Gemini CLI / 网页 MCP / API 继续执行";
 
         DrawModeCard(
             g,
             _card2Rect,
-            title: standbyTitle,
-            subtitle: standbySub,
-            badge: standby is not null ? "一键切换" : "立即接力",
+            title: "Gemini 接力",
+            subtitle: "准备当前会话和项目变更，交给 Gemini 继续",
+            badge: "打开接力",
             isActive: false,
             isHovered: _hoverZone == HoverZone.Card2,
             accentColor: _palette.AccentGateway,
             _cardTitleFont!,
-            _smallFont!,
-            reserveRightWidth: _card2ActionRect.IsEmpty ? 0 : _card2ActionRect.Width + ScalePx(8),
-            quotaRemainingPercent: standby?.CachedQuota?.EffectivePrimaryRemainingPercent);
+            _smallFont!);
 
-        if (!_card2ActionRect.IsEmpty)
-        {
-            var actionText = standbyCount > 1 ? "换账号 ↻" : "Gemini 接力";
-            DrawPillButton(g, _card2ActionRect, actionText, _smallFont!, hovered: _hoverZone == HoverZone.Card2Action, accentOutline: standbyCount <= 1);
-        }
-
-        DrawCheckboxRow(g, _check1Rect, "优先无感热切号（不关窗口），失败自动重启反重力", _agHotSwitchChecked, _bodyFont!);
+        PaintUsageSummaryStrip(g, borderPen, _agUsage, _palette.AccentAntigravity);
+        DrawCheckboxRow(g, _check1Rect, "切换后自动重启运行中的反重力客户端（推荐）", _agAutoRestartChecked, _bodyFont!);
         DrawCheckboxRow(g, _check2Rect, "额度 0% 自动切备用号，无号可切时唤起 Gemini 接力", _agAutoFailoverChecked, _bodyFont!);
 
         DrawPillButton(
@@ -1180,6 +1250,128 @@ internal sealed class SwitcherFlyoutForm : Form
         }
     }
 
+    private void PaintUsageSummaryStrip(Graphics g, Pen borderPen, TokenUsageSummaryReport? report, Color accent)
+    {
+        if (_usageStripRect.IsEmpty)
+        {
+            return;
+        }
+
+        var cardHovered = _hoverZone == HoverZone.UsageStrip;
+        var anyHovered = cardHovered || _hoverZone == HoverZone.UsageRangePill;
+        var bg = cardHovered ? _palette.CardHover : _palette.CardBackground;
+        using (var path = GraphicsPaths.RoundedRect(_usageStripRect, ScalePx(9)))
+        using (var fill = new SolidBrush(bg))
+        using (var stroke = anyHovered ? new Pen(SwitcherPalette.BlendColor(_palette.Border, accent, 0.55), 1f) : new Pen(_palette.Border, 1f))
+        {
+            g.FillPath(fill, path);
+            g.DrawPath(stroke, path);
+        }
+
+        var leftAccent = new Rectangle(_usageStripRect.Left + ScalePx(5), _usageStripRect.Top + ScalePx(8), ScalePx(3), _usageStripRect.Height - ScalePx(16));
+        using (var aPath = GraphicsPaths.RoundedRect(leftAccent, ScalePx(2)))
+        using (var aBrush = new SolidBrush(accent))
+        {
+            g.FillPath(aBrush, aPath);
+        }
+
+        // Top row: interactive date-range pills (今天 / 7天 / 30天 / 本月 / 全部) + "趋势详情 ▸" link
+        for (var i = 0; i < _usageRangePills.Length; i++)
+        {
+            var pill = _usageRangePills[i];
+            if (pill.Rect.IsEmpty) continue;
+            var active = pill.Value == _usageRange;
+            var pillHover = _hoverZone == HoverZone.UsageRangePill && _hoveredUsageRangeIndex == i;
+            var pillBg = active
+                ? accent
+                : pillHover
+                    ? SwitcherPalette.BlendColor(bg, accent, 0.16)
+                    : _palette.GetTrackBackground();
+            var pillFg = active ? Color.White : (pillHover ? _palette.TextPrimary : _palette.TextSecondary);
+
+            using (var pPath = GraphicsPaths.RoundedRect(pill.Rect, ScalePx(6)))
+            using (var pBrush = new SolidBrush(pillBg))
+            {
+                g.FillPath(pBrush, pPath);
+                if (!active)
+                {
+                    using var pPen = new Pen(pillHover ? SwitcherPalette.BlendColor(_palette.Border, accent, 0.5) : Color.FromArgb(90, _palette.Border), 1f);
+                    g.DrawPath(pPen, pPath);
+                }
+            }
+
+            UiTypography.DrawCrispText(
+                g,
+                pill.Label,
+                active ? _tinyBoldFont! : _tinyFont!,
+                pill.Rect,
+                pillFg,
+                pillBg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        }
+
+        UiTypography.DrawCrispText(
+            g,
+            "趋势详情 ▸",
+            _smallBoldFont!,
+            _usageDetailLinkRect,
+            accent,
+            bg,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        // Bottom row: range summary + mini sparkline (hourly for Today, daily for multi-day ranges)
+        var matchedReport = report is not null && report.Range == _usageRange ? report : null;
+        var bottomY = _usageStripRect.Top + ScalePx(31);
+        var bottomH = Math.Max(ScalePx(20), _usageStripRect.Bottom - bottomY - ScalePx(5));
+
+        var sparkW = 0;
+        if (matchedReport is { Series.Count: > 0 } && matchedReport.Totals.TotalTokens > 0)
+        {
+            sparkW = ScalePx(76);
+            var sparkRect = new Rectangle(_usageStripRect.Right - sparkW - ScalePx(10), bottomY + ScalePx(2), sparkW, Math.Max(ScalePx(12), bottomH - ScalePx(5)));
+            using (var baseLine = new Pen(Color.FromArgb(_palette.IsDark ? 55 : 42, _palette.Border), 1f))
+            {
+                g.DrawLine(baseLine, sparkRect.Left, sparkRect.Bottom, sparkRect.Right, sparkRect.Bottom);
+            }
+
+            var maxTok = matchedReport.Series.Max(s => s.Tokens.TotalTokens);
+            if (maxTok > 0)
+            {
+                var step = (float)sparkRect.Width / matchedReport.Series.Count;
+                var bw = Math.Max(1.4f, Math.Min(ScalePx(7), step - 0.8f));
+                using var barBrush = new SolidBrush(Color.FromArgb(_palette.IsDark ? 185 : 155, accent));
+                for (var i = 0; i < matchedReport.Series.Count; i++)
+                {
+                    var val = matchedReport.Series[i].Tokens.TotalTokens;
+                    if (val == 0) continue;
+                    var bh = Math.Max(2f, (float)((double)val / maxTok * (sparkRect.Height - 1)));
+                    var bx = sparkRect.Left + (i * step) + Math.Max(0f, (step - bw) / 2f);
+                    g.FillRectangle(barBrush, bx, sparkRect.Bottom - bh, bw, bh);
+                }
+            }
+        }
+
+        var rangeLabel = TokenUsageService.FormatRangeLabel(_usageRange);
+        var summaryText = matchedReport is null
+            ? $"{rangeLabel} Token：正在统计…"
+            : matchedReport.Totals.TotalTokens == 0
+                ? $"{rangeLabel} Token：0 · 暂无记录"
+                : matchedReport.Totals.CacheHitRatePercent is { } hit
+                    ? $"{rangeLabel} Token：{TokenUsageService.FormatCompactTokens(matchedReport.Totals.TotalTokens, 1)} · 命中 {hit:F0}% · {matchedReport.TotalTurns}轮"
+                    : $"{rangeLabel} Token：{TokenUsageService.FormatCompactTokens(matchedReport.Totals.TotalTokens, 1)} · {matchedReport.TotalTurns} 轮";
+
+        var textRightLimit = _usageStripRect.Right - ScalePx(10) - (sparkW > 0 ? sparkW + ScalePx(10) : 0);
+        var textBounds = new Rectangle(_usageStripRect.Left + ScalePx(13), bottomY, Math.Max(60, textRightLimit - (_usageStripRect.Left + ScalePx(13))), bottomH);
+        UiTypography.DrawCrispText(
+            g,
+            summaryText,
+            _smallFont!,
+            textBounds,
+            _palette.TextPrimary,
+            bg,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+
     private void DrawCheckboxRow(Graphics g, Rectangle rect, string text, bool isChecked, Font font)
     {
         var boxSz = ScalePx(17);
@@ -1259,32 +1451,6 @@ internal sealed class SwitcherFlyoutForm : Form
         }
 
         return _codexStatus.Gateways[0];
-    }
-
-    private List<SavedAntigravityAccount> GetAntigravityStandbyAccounts()
-    {
-        if (_agStatus is null || _agStatus.SavedAccounts.Count == 0)
-        {
-            return [];
-        }
-
-        var activeKey = _agStatus.ActiveAccount?.AccountKey;
-        return _agStatus.SavedAccounts
-            .Where(a => !string.Equals(a.AccountKey, activeKey, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-    }
-
-    private SavedAntigravityAccount? GetSelectedAntigravityStandby()
-    {
-        var standbys = GetAntigravityStandbyAccounts();
-        if (standbys.Count == 0) return null;
-        if (!string.IsNullOrWhiteSpace(_selectedAgStandbyKey))
-        {
-            var match = standbys.FirstOrDefault(s => s.AccountKey.Equals(_selectedAgStandbyKey, StringComparison.OrdinalIgnoreCase));
-            if (match is not null) return match;
-        }
-
-        return standbys[0];
     }
 
     private string BuildCodexPrimaryStatusLine()

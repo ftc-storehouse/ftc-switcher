@@ -130,10 +130,87 @@ internal static class Program
             writer.WriteLine("  FtcSwitcher.exe --gemini-relay-pack <workspace>    提取反重力最近会话与 Git 状态并脱敏生成 HANDOFF.md");
             writer.WriteLine("  FtcSwitcher.exe --gemini-relay-cli <workspace>     打包上下文并启动 Gemini CLI 接力继续执行任务");
             writer.WriteLine("  FtcSwitcher.exe --gemini-mcp-serve <workspace>     启动零依赖本地 HTTP MCP 桥供 Gemini 网页版读写目录");
+            writer.WriteLine("  --- Token 使用量统计命令 ---");
+            writer.WriteLine("  FtcSwitcher.exe --token-usage                      输出近 30 天反重力与 Codex Token 用量 JSON（支持 --source antigravity|codex|all 与 --range today|7d|30d|month|all）");
             writer.WriteLine("  --- 应用多开命令 ---");
             writer.WriteLine("  FtcSwitcher.exe --multi-list                       列出已配置的多开实例及运行状态");
             writer.WriteLine("  FtcSwitcher.exe --multi-launch <instance-id>       启动或置顶指定多开实例");
             writer.WriteLine("  FtcSwitcher.exe --multi-stop <instance-id>         停止指定多开实例");
+            return 0;
+        }
+
+        // ==================== Token Usage Statistics CLI Command ====================
+
+        if (options.TokenUsage)
+        {
+            var srcFilter = TokenUsageService.ParseSourceFilter(options.UsageSource);
+            var rngPreset = TokenUsageService.ParseRangePreset(options.UsageRange);
+            var usage = TokenUsageService.QueryUsage(
+                srcFilter,
+                rngPreset,
+                antigravityDataDirOverride: options.AntigravityDataDir,
+                codexHomeOverride: options.CodexHome,
+                appDataOverride: options.AppDataRoot);
+
+            writer.WriteLine(JsonSerializer.Serialize(new
+            {
+                source = usage.Source.ToString().ToLowerInvariant(),
+                range = usage.Range.ToString().ToLowerInvariant(),
+                isHourly = usage.IsHourly,
+                startDate = usage.StartDateLocal.ToString("yyyy-MM-dd"),
+                endDate = usage.EndDateLocal.ToString("yyyy-MM-dd"),
+                totals = new
+                {
+                    inputTokens = usage.Totals.InputTokens,
+                    outputTokens = usage.Totals.OutputTokens,
+                    thinkingTokens = usage.Totals.ThinkingTokens,
+                    cacheReadTokens = usage.Totals.CacheReadTokens,
+                    cacheWriteTokens = usage.Totals.CacheWriteTokens,
+                    totalTokens = usage.Totals.TotalTokens,
+                    totalFormatted = TokenUsageService.FormatCompactTokens(usage.Totals.TotalTokens, 2),
+                    cacheHitRatePercent = usage.Totals.CacheHitRatePercent,
+                    turns = usage.TotalTurns,
+                    sessions = usage.TotalSessions,
+                    activeDays = usage.ActiveDays,
+                    estimatedCostUsd = usage.EstimatedCostUsd,
+                    cacheSavingsUsd = usage.CacheSavingsUsd
+                },
+                scan = new
+                {
+                    filesScanned = usage.FilesScanned,
+                    cacheHits = usage.CacheHits,
+                    durationMs = usage.ScanDurationMs
+                },
+                series = usage.Series.Select(p => new
+                {
+                    key = p.BucketKey,
+                    label = p.Label,
+                    date = p.DateKey,
+                    inputTokens = p.Tokens.InputTokens,
+                    outputTokens = p.Tokens.OutputTokens,
+                    thinkingTokens = p.Tokens.ThinkingTokens,
+                    cacheTokens = p.Tokens.CacheTokens,
+                    totalTokens = p.Tokens.TotalTokens,
+                    turns = p.TurnCount,
+                    sessions = p.SessionCount,
+                    estimatedCostUsd = p.EstimatedCostUsd
+                }),
+                byModel = usage.ByModel.Select(m => new
+                {
+                    modelId = m.ModelId,
+                    displayName = m.DisplayName,
+                    source = m.SourceTag,
+                    sharePercent = m.SharePercent,
+                    totalTokens = m.Tokens.TotalTokens,
+                    inputTokens = m.Tokens.InputTokens,
+                    thinkingTokens = m.Tokens.ThinkingTokens,
+                    outputTokens = m.Tokens.OutputTokens,
+                    cacheTokens = m.Tokens.CacheTokens,
+                    turns = m.TurnCount,
+                    sessions = m.SessionCount,
+                    estimatedCostUsd = m.EstimatedCostUsd
+                })
+            }, jsonOptions));
             return 0;
         }
 
@@ -154,6 +231,7 @@ internal static class Program
                 isDesktopRunning = ag.IsDesktopRunning,
                 clientLabel = ag.ClientLabel,
                 isHealthy = ag.IsHealthy,
+                hasUsableLocalCredential = ag.HasUsableLocalCredential,
                 activeAccount = ag.ActiveAccount is null ? null : new
                 {
                     ag.ActiveAccount.AccountKey,
@@ -685,6 +763,12 @@ internal sealed class CliOptions
     public string? MultiLaunchId { get; private set; }
     public string? MultiStopId { get; private set; }
 
+    // Token usage commands
+    public bool TokenUsage { get; private set; }
+    public string? UsageSource { get; private set; }
+    public string? UsageRange { get; private set; }
+    public string? AntigravityDataDir { get; private set; }
+
     public bool IsCliCommand => ShowHelp || StatusOnly || Toggle || RepairSessions || CheckQuotaFailover
         || !string.IsNullOrWhiteSpace(SwitchTarget)
         || !string.IsNullOrWhiteSpace(ImportAuthPath)
@@ -694,7 +778,8 @@ internal sealed class CliOptions
         || !string.IsNullOrWhiteSpace(GeminiRelayPackWorkspace)
         || !string.IsNullOrWhiteSpace(GeminiRelayCliWorkspace)
         || !string.IsNullOrWhiteSpace(GeminiMcpServeWorkspace)
-        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId);
+        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId)
+        || TokenUsage;
 
     public static CliOptions Parse(IReadOnlyList<string> args)
     {
@@ -737,6 +822,10 @@ internal sealed class CliOptions
             else if (arg.Equals("--approval-mode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.RelayApprovalMode = args[++i];
             else if (arg.Equals("--model", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.RelayModel = args[++i];
             else if (arg.Equals("--port", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count && int.TryParse(args[++i], out var p)) opts.GeminiMcpPort = p;
+            else if (arg.Equals("--token-usage", StringComparison.OrdinalIgnoreCase)) opts.TokenUsage = true;
+            else if (arg.Equals("--source", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.UsageSource = args[++i];
+            else if (arg.Equals("--range", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.UsageRange = args[++i];
+            else if (arg.Equals("--ag-data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.AntigravityDataDir = args[++i];
         }
 
         return opts;

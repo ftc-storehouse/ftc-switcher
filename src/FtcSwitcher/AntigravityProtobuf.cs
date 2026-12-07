@@ -254,6 +254,28 @@ internal static class AntigravityProtobuf
     public static byte[] CreateMinimalUserStatusPayload(string email) =>
         Concat(EncodeStringField(3, email), EncodeStringField(7, email));
 
+    public static string? TryExtractEmailFromUnifiedUserStatus(string? outerBase64)
+    {
+        if (string.IsNullOrWhiteSpace(outerBase64))
+        {
+            return null;
+        }
+
+        if (!TryDecodeUnifiedStateEntry(outerBase64, UserStatusSentinelKey, out _, out var payload))
+        {
+            return null;
+        }
+
+        var emailBytes = FindField(payload, 3) ?? FindField(payload, 7);
+        if (emailBytes is null || emailBytes.Length == 0)
+        {
+            return null;
+        }
+
+        var email = Encoding.UTF8.GetString(emailBytes).Trim();
+        return string.IsNullOrWhiteSpace(email) ? null : email;
+    }
+
     public static byte[] CreateStringValuePayload(string value) =>
         EncodeStringField(3, value);
 

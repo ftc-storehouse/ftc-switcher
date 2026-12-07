@@ -1,5 +1,7 @@
 using System.IO.Pipes;
 using Microsoft.Win32;
+using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
+using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
 
 namespace FtcSwitcher;
 
@@ -43,6 +45,11 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private readonly GeminiWebMcpServer _geminiMcpServer = new();
     private GeminiRelayForm? _geminiRelayForm;
+    private TokenUsageForm? _tokenUsageForm;
+    private readonly object _usageCacheLock = new();
+    private readonly Dictionary<(TokenUsageSourceFilter Source, TokenUsageRangePreset Range), TokenUsageSummaryReport> _usageCache = new();
+    private readonly Dictionary<TokenUsageRangePreset, DateTime> _usageRangeRefreshedUtc = new();
+    private int _usageRefreshSeq;
     private DateTime _lastGeminiRelayAutoOpenUtc = DateTime.MinValue;
     private SwitcherPalette _palette = SwitcherPalette.Current();
     private SwitcherStatusReport? _codexStatus;
@@ -94,8 +101,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         _agHeaderItem = new ToolStripMenuItem("反重力：正在读取…") { Enabled = false };
         _agAccountsSubMenu = new ToolStripMenuItem("反重力账号切换 / 管理");
-        var agAddMenuItem = new ToolStripMenuItem("➕ 添加 / 导入反重力账号 (Token / JSON / OAuth)…");
-        agAddMenuItem.Click += async (_, _) => await OpenAntigravityAddAccountDialogAsync(AddAccountTab.TokenJson);
+        var agAddMenuItem = new ToolStripMenuItem("➕ 添加 / 导入反重力账号 (OAuth / Token / JSON)…");
+        agAddMenuItem.Click += async (_, _) => await OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth);
         _geminiRelayMenuItem = new ToolStripMenuItem("⚡ 反重力 → Gemini 额度接力台…");
         _geminiRelayMenuItem.Click += (_, _) => OpenGeminiRelayDialog(autoTriggered: false);
         var agRestartMenuItem = new ToolStripMenuItem("🔄 重启反重力客户端");
@@ -106,6 +113,13 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         var openPanelItem = new ToolStripMenuItem("打开 FTC Switcher 主面板…");
         openPanelItem.Click += (_, _) => ShowFlyoutAtBestAnchor();
+
+        var tokenUsageMenuItem = new ToolStripMenuItem("📊 Token 使用量统计…");
+        tokenUsageMenuItem.Click += (_, _) => OpenTokenUsageDialog(
+            _flyoutForm.ActiveTab == FlyoutSectionTab.Codex
+                ? TokenUsageSourceFilter.Codex
+                : TokenUsageSourceFilter.Antigravity,
+            _settings.TokenUsageRange);
 
         var importCodexAuthItem = new ToolStripMenuItem("导入 Codex 账号 (auth.json)…");
         importCodexAuthItem.Click += async (_, _) => await HandleImportCodexAuthJsonAsync();
@@ -188,6 +202,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         exitItem.Click += (_, _) => ExitCleanly();
 
         _menu.Items.Add(openPanelItem);
+        _menu.Items.Add(tokenUsageMenuItem);
         _menu.Items.Add(_multiInstanceMenuItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_agHeaderItem);
@@ -293,7 +308,12 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             SyncUiFromStatus();
         };
         _flyoutForm.RefreshRequested += async (_, _) =>
+        {
+            TriggerTokenUsageRefreshInBackground(force: true);
             await RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true);
+        };
+        _flyoutForm.TokenUsageRequested += (_, req) => OpenTokenUsageDialog(req.Source, req.Range);
+        _flyoutForm.TokenUsageRangeChanged += (_, range) => OnFlyoutTokenUsageRangeChanged(range);
 
         // Flyout events - Codex
         _flyoutForm.SwitchRequested += async (_, req) =>
@@ -320,16 +340,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         };
 
         // Flyout events - Antigravity
-        _flyoutForm.AntigravitySwitchRequested += async (_, accountKey) =>
-            await ExecuteAntigravitySwitchAsync(accountKey);
         _flyoutForm.AntigravityAccountMenuRequested += (_, rect) => ShowAntigravityAccountPopup(rect);
         _flyoutForm.AntigravityAddAccountRequested += async (_, _) =>
-            await OpenAntigravityAddAccountDialogAsync(AddAccountTab.TokenJson);
+            await OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth);
+        _flyoutForm.AntigravityAuthorizeRequested += async (_, _) => await OpenAntigravityAuthorizationAsync();
         _flyoutForm.AntigravityRestartRequested += async (_, _) =>
             await HandleManualRestartAntigravityAsync();
-        _flyoutForm.AntigravityHotSwitchChanged += (_, enabled) =>
+        _flyoutForm.AntigravityAutoRestartChanged += (_, enabled) =>
         {
-            _settings.PreferHotSwitchAntigravity = enabled;
+            _settings.AutoRestartAntigravity = enabled;
             _settings.TrySave(_appDataOverride);
         };
         _flyoutForm.AntigravityAutoFailoverChanged += (_, enabled) =>
@@ -394,6 +413,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
 
         _ = RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true);
+        TriggerTokenUsageRefreshInBackground(force: false);
         _ = RunWakePipeServerAsync(_cts.Token);
     }
 
@@ -540,6 +560,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _agStatus = agTask.Result;
             _instances = MultiInstanceManager.ListRuntimeViews(_appDataOverride);
             SyncUiFromStatus(feedbackOverride);
+            TriggerTokenUsageRefreshInBackground(force: false);
 
             if (_settings.AutoFailoverOnQuotaZero
                 && _codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount
@@ -549,7 +570,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             }
 
             if (_settings.AutoFailoverAntigravityOnQuotaZero
-                && _agStatus?.ActiveQuota?.IsQuotaExhausted == true
+                && _agStatus?.HasUsableLocalCredential == true
+                && _agStatus.ActiveQuota?.IsQuotaExhausted == true
                 && (_agStatus.SavedAccounts.Count > 1))
             {
                 _ = TriggerAntigravityAutoQuotaFailoverAsync(_agStatus.ActiveQuota);
@@ -654,7 +676,16 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
-    private async Task OpenAntigravityAddAccountDialogAsync(AddAccountTab initialTab)
+    private async Task OpenAntigravityAuthorizationAsync()
+    {
+        var useBusinessAccount = _agStatus?.ActiveAccount?.IsGcpTos == true;
+        var clientKey = useBusinessAccount
+            ? AntigravityOAuthService.GcpEnterpriseClientKey
+            : AntigravityOAuthService.StandardClientKey;
+        await OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth, clientKey);
+    }
+
+    private async Task OpenAntigravityAddAccountDialogAsync(AddAccountTab initialTab, string? startOAuthClientKey = null)
     {
         _flyoutForm.SuppressAutoClose = true;
         IReadOnlyList<AntigravityAccountRecord> imported = [];
@@ -666,7 +697,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _palette,
                 initialTab,
                 _antigravityHomeOverride,
-                _appDataOverride);
+                _appDataOverride,
+                startOAuthClientKey);
             if (dlg.ShowDialog() == DialogResult.OK)
             {
                 imported = dlg.ImportedAccounts;
@@ -835,7 +867,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             {
                 _lastAgLiveQuotaProbeUtc = DateTime.UtcNow;
                 SyncUiFromStatus(failover.Message);
-                _trayIcon.ShowBalloonTip(4500, "反重力额度受限 · 已自动切号", failover.Message, ToolTipIcon.Info);
+                _trayIcon.ShowBalloonTip(4500, "反重力额度受限 · 已自动切换备用账号", failover.Message, ToolTipIcon.Info);
             }
             else if (failover.Triggered)
             {
@@ -914,6 +946,146 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             SyncUiFromStatus();
         };
         _geminiRelayForm = form;
+        form.Show();
+        form.Activate();
+    }
+
+    // ==================== Token Usage Dashboard & Flyout Range Switcher ====================
+
+    private void OnFlyoutTokenUsageRangeChanged(TokenUsageRangePreset range)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        _settings.TokenUsageRange = range;
+        _settings.TrySave(_appDataOverride);
+        SyncFlyout();
+        TriggerTokenUsageRefreshInBackground(force: false, targetRange: range);
+    }
+
+    private (TokenUsageSummaryReport? Codex, TokenUsageSummaryReport? Antigravity) GetCachedFlyoutUsage(TokenUsageRangePreset range)
+    {
+        lock (_usageCacheLock)
+        {
+            _usageCache.TryGetValue((TokenUsageSourceFilter.Codex, range), out var codex);
+            _usageCache.TryGetValue((TokenUsageSourceFilter.Antigravity, range), out var ag);
+            return (codex, ag);
+        }
+    }
+
+    private void TriggerTokenUsageRefreshInBackground(bool force, TokenUsageRangePreset? targetRange = null)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        var range = targetRange ?? _settings.TokenUsageRange;
+
+        if (!force)
+        {
+            lock (_usageCacheLock)
+            {
+                if (_usageRangeRefreshedUtc.TryGetValue(range, out var lastRefreshed)
+                    && (DateTime.UtcNow - lastRefreshed) < TimeSpan.FromSeconds(60)
+                    && _usageCache.ContainsKey((TokenUsageSourceFilter.Antigravity, range))
+                    && _usageCache.ContainsKey((TokenUsageSourceFilter.Codex, range)))
+                {
+                    return;
+                }
+            }
+        }
+
+        var seq = Interlocked.Increment(ref _usageRefreshSeq);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                if (!force && seq != Volatile.Read(ref _usageRefreshSeq) && range != _settings.TokenUsageRange)
+                {
+                    return;
+                }
+
+                var agUsage = TokenUsageService.QueryUsage(
+                    TokenUsageSourceFilter.Antigravity,
+                    range,
+                    codexHomeOverride: _codexHomeOverride,
+                    appDataOverride: _appDataOverride,
+                    forceRescan: force);
+                var codexUsage = TokenUsageService.QueryUsage(
+                    TokenUsageSourceFilter.Codex,
+                    range,
+                    codexHomeOverride: _codexHomeOverride,
+                    appDataOverride: _appDataOverride,
+                    forceRescan: force);
+
+                lock (_usageCacheLock)
+                {
+                    if (force)
+                    {
+                        _usageRangeRefreshedUtc.Clear();
+                    }
+
+                    _usageCache[(TokenUsageSourceFilter.Antigravity, range)] = agUsage;
+                    _usageCache[(TokenUsageSourceFilter.Codex, range)] = codexUsage;
+                    _usageRangeRefreshedUtc[range] = DateTime.UtcNow;
+                }
+
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    _uiContext.Post(_ =>
+                    {
+                        if (Volatile.Read(ref _disposed) == 0)
+                        {
+                            SyncFlyout();
+                        }
+                    }, null);
+                }
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    private void OpenTokenUsageDialog(TokenUsageSourceFilter source, TokenUsageRangePreset? range = null)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        var effectiveRange = range ?? _settings.TokenUsageRange;
+
+        if (_tokenUsageForm is { IsDisposed: false })
+        {
+            if (_tokenUsageForm.WindowState == FormWindowState.Minimized)
+            {
+                _tokenUsageForm.WindowState = FormWindowState.Normal;
+            }
+
+            _tokenUsageForm.UpdatePalette(_palette);
+            _tokenUsageForm.FocusFilter(source, effectiveRange);
+            _tokenUsageForm.Show();
+            _tokenUsageForm.BringToFront();
+            _tokenUsageForm.Activate();
+            return;
+        }
+
+        _flyoutForm.Hide();
+        TokenUsageSummaryReport? preloaded;
+        lock (_usageCacheLock)
+        {
+            _usageCache.TryGetValue((source, effectiveRange), out preloaded);
+        }
+
+        var form = new TokenUsageForm(
+            _palette,
+            source,
+            effectiveRange,
+            codexHomeOverride: _codexHomeOverride,
+            appDataOverride: _appDataOverride,
+            preloadedReport: preloaded);
+        form.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_tokenUsageForm, form))
+            {
+                _tokenUsageForm = null;
+            }
+        };
+        _tokenUsageForm = form;
         form.Show();
         form.Activate();
     }
@@ -1320,6 +1492,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         importItem.Click += async (_, _) => await HandleImportCodexAuthJsonAsync();
         target.Add(importItem);
 
+        var exportMenu = new ToolStripMenuItem("导出 auth.json") { Enabled = saved.Count > 0 };
+        foreach (var account in saved)
+        {
+            var item = new ToolStripMenuItem(account.DisplayLabel + "…");
+            item.Click += (_, _) => HandleExportCodexAuthJson(account);
+            exportMenu.DropDownItems.Add(item);
+        }
+        target.Add(exportMenu);
+
         var browserItem = new ToolStripMenuItem("🌐 浏览器登录新账号 (codex login)…");
         browserItem.Click += async (_, _) => await HandleCodexBrowserLoginAsync();
         target.Add(browserItem);
@@ -1483,6 +1664,35 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
+    private void HandleExportCodexAuthJson(SavedChatGptAccount account)
+    {
+        _flyoutForm.SuppressAutoClose = true;
+        try
+        {
+            using var dialog = new SaveFileDialog
+            {
+                Title = $"导出 Codex 登录凭据 · {account.DisplayLabel}",
+                FileName = "auth.json",
+                Filter = "JSON 凭据文件 (*.json)|*.json",
+                DefaultExt = "json",
+                OverwritePrompt = true,
+                CheckPathExists = true,
+                RestoreDirectory = true
+            };
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+
+            var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
+            var exported = CodexAuthVault.TryExportSavedAccount(
+                account.AccountKey, dialog.FileName, codexHome, _appDataOverride, out var message);
+            SyncFlyout(message);
+            _trayIcon.ShowBalloonTip(3500, "Codex 凭据导出", message, exported ? ToolTipIcon.Info : ToolTipIcon.Error);
+        }
+        finally
+        {
+            _flyoutForm.SuppressAutoClose = false;
+        }
+    }
+
     private async Task HandleImportCodexAuthJsonAsync()
     {
         _flyoutForm.SuppressAutoClose = true;
@@ -1635,6 +1845,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
         _palette = SwitcherPalette.Current();
+        if (_tokenUsageForm is { IsDisposed: false })
+        {
+            _tokenUsageForm.UpdatePalette(_palette);
+        }
         SyncUiFromStatus();
     }
 
@@ -1704,7 +1918,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void SyncFlyout(string? feedback = null)
     {
-        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances);
+        var (codexUsage, agUsage) = GetCachedFlyoutUsage(_settings.TokenUsageRange);
+        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances, codexUsage, agUsage);
     }
 
     private void RebuildGatewayMenuItems(SwitcherStatusReport report)
@@ -1779,6 +1994,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
             try { _geminiRelayForm?.Close(); _geminiRelayForm?.Dispose(); } catch { }
+            try { _tokenUsageForm?.Close(); _tokenUsageForm?.Dispose(); } catch { }
             _geminiMcpServer.Dispose();
             _cts.Dispose();
         }

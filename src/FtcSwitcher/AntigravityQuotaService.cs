@@ -15,6 +15,11 @@ internal sealed record AntigravityQuotaBucket(
     long? ResetsAtUnix,
     string? DisplayName);
 
+internal sealed record AntigravityProjectMetadata(
+    string? ProjectId,
+    string? SubscriptionTier,
+    bool? IsGcpTos);
+
 internal sealed record AntigravityQuotaSnapshot(
     double? FiveHourRemainingPercent,
     long? FiveHourResetsAtUnix,
@@ -27,7 +32,8 @@ internal sealed record AntigravityQuotaSnapshot(
     bool IsForbidden,
     string? ForbiddenReason,
     DateTime SampledAtUtc,
-    IReadOnlyList<AntigravityQuotaBucket>? Buckets = null)
+    IReadOnlyList<AntigravityQuotaBucket>? Buckets = null,
+    bool? IsGcpTos = null)
 {
     private static bool HasWindowReset(long? resetsAtUnix) =>
         resetsAtUnix is { } reset && reset <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -148,26 +154,16 @@ internal sealed record AntigravityQuotaSnapshot(
 internal static class AntigravityQuotaService
 {
     public const string OfficialHubUserAgent =
-        "antigravity/hub/2.33.0 (aidev_client; os_type=windows; arch=amd64; cl=1023160026)";
+        "antigravity/2.25.0 (aidev_client; os_type=windows; arch=amd64; cl=1003475615)";
 
-    private static readonly string[] LoadCodeAssistEndpoints =
-    [
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
-        "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
-    ];
+    public const string LoadCodeAssistUserAgent =
+        "antigravity/2.25.0 windows/amd64 google-api-nodejs-client/10.3.0";
 
-    private static readonly string[] QuotaSummaryEndpoints =
-    [
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary"
-    ];
+    private const string LoadCodeAssistApiClient = "gl-node/22.21.1";
 
-    private static readonly string[] FetchModelsEndpoints =
-    [
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
-        "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels"
-    ];
+    private const string DailyBaseUrl = "https://daily-cloudcode-pa.googleapis.com";
+    private const string ProdBaseUrl = "https://cloudcode-pa.googleapis.com";
+    private const string SandboxBaseUrl = "https://daily-cloudcode-pa.sandbox.googleapis.com";
 
     private static readonly ConcurrentDictionary<string, AntigravityQuotaSnapshot> CachedByAccountKey =
         new(StringComparer.OrdinalIgnoreCase);
@@ -213,20 +209,32 @@ internal static class AntigravityQuotaService
         string accessToken,
         string? cachedProjectId = null,
         string? cachedTier = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool? cachedIsGcpTos = null)
     {
         if (string.IsNullOrWhiteSpace(accessToken))
         {
             return null;
         }
 
-        // 1. Load Code Assist metadata -> authoritative subscription tier + project_id
-        var (freshProjectId, freshTier) = await FetchProjectAndTierAsync(accessToken, cancellationToken).ConfigureAwait(false);
-        var projectId = !string.IsNullOrWhiteSpace(freshProjectId) ? freshProjectId : cachedProjectId;
-        var tier = !string.IsNullOrWhiteSpace(freshTier) ? freshTier : cachedTier;
+        var normalizedCachedProject = AntigravityVault.NormalizeProjectId(cachedProjectId);
+
+        // 1. Load Code Assist metadata -> authoritative subscription tier, project_id, and usesGcpTos
+        var meta = await FetchProjectMetadataAsync(
+            accessToken,
+            normalizedCachedProject,
+            cachedIsGcpTos ?? false,
+            cancellationToken).ConfigureAwait(false);
+        var projectId = AntigravityVault.NormalizeProjectId(meta.ProjectId) ?? normalizedCachedProject;
+        var tier = !string.IsNullOrWhiteSpace(meta.SubscriptionTier) ? meta.SubscriptionTier : cachedTier;
+        var effectiveIsGcpTos = meta.IsGcpTos ?? cachedIsGcpTos;
 
         // 2. Retrieve grouped quota summary (5h + weekly windows)
-        var summaryResult = await FetchQuotaSummaryAsync(accessToken, projectId, cancellationToken).ConfigureAwait(false);
+        var summaryResult = await FetchQuotaSummaryAsync(
+            accessToken,
+            projectId,
+            effectiveIsGcpTos == true,
+            cancellationToken).ConfigureAwait(false);
         if (summaryResult.IsForbidden)
         {
             return new AntigravityQuotaSnapshot(
@@ -240,11 +248,16 @@ internal static class AntigravityQuotaService
                 ProjectId: projectId,
                 IsForbidden: true,
                 ForbiddenReason: summaryResult.ForbiddenReason,
-                SampledAtUtc: DateTime.UtcNow);
+                SampledAtUtc: DateTime.UtcNow,
+                IsGcpTos: effectiveIsGcpTos);
         }
 
         // 3. Fallback / supplement with fetchAvailableModels
-        var modelsResult = await FetchAvailableModelsQuotaAsync(accessToken, projectId, cancellationToken).ConfigureAwait(false);
+        var modelsResult = await FetchAvailableModelsQuotaAsync(
+            accessToken,
+            projectId,
+            effectiveIsGcpTos == true,
+            cancellationToken).ConfigureAwait(false);
         if (modelsResult.IsForbidden)
         {
             return new AntigravityQuotaSnapshot(
@@ -258,10 +271,15 @@ internal static class AntigravityQuotaService
                 ProjectId: projectId,
                 IsForbidden: true,
                 ForbiddenReason: modelsResult.ForbiddenReason,
-                SampledAtUtc: DateTime.UtcNow);
+                SampledAtUtc: DateTime.UtcNow,
+                IsGcpTos: effectiveIsGcpTos);
         }
 
-        if (summaryResult.Buckets.Count == 0 && modelsResult.PrimaryRemainingPercent is null && tier is null && projectId is null)
+        if (summaryResult.Buckets.Count == 0
+            && modelsResult.PrimaryRemainingPercent is null
+            && tier is null
+            && projectId is null
+            && effectiveIsGcpTos is null)
         {
             return null;
         }
@@ -280,19 +298,52 @@ internal static class AntigravityQuotaService
             IsForbidden: false,
             ForbiddenReason: null,
             SampledAtUtc: DateTime.UtcNow,
-            Buckets: summaryResult.Buckets);
+            Buckets: summaryResult.Buckets,
+            IsGcpTos: effectiveIsGcpTos);
     }
 
-    private static async Task<(string? ProjectId, string? Tier)> FetchProjectAndTierAsync(
+    public static async Task<AntigravityProjectMetadata> FetchProjectMetadataAsync(
         string accessToken,
-        CancellationToken ct)
+        string? preferredProjectId = null,
+        bool isGcpTosHint = false,
+        CancellationToken ct = default)
     {
-        const string body = "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}";
-        foreach (var ep in LoadCodeAssistEndpoints)
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return new AntigravityProjectMetadata(null, null, null);
+        }
+
+        var validProject = AntigravityVault.NormalizeProjectId(preferredProjectId);
+        var metadataObj = new Dictionary<string, object?>
+        {
+            ["ideName"] = "antigravity",
+            ["ideType"] = "ANTIGRAVITY",
+            ["ideVersion"] = "2.25.0",
+            ["platform"] = "WINDOWS_AMD64",
+            ["updateChannel"] = "stable",
+            ["pluginType"] = "GEMINI"
+        };
+        if (validProject is not null)
+        {
+            metadataObj["duetProject"] = validProject;
+        }
+
+        var payloadObj = new Dictionary<string, object?>
+        {
+            ["metadata"] = metadataObj,
+            ["mode"] = "FULL_ELIGIBILITY_CHECK"
+        };
+        if (validProject is not null)
+        {
+            payloadObj["cloudaicompanionProject"] = validProject;
+        }
+
+        var body = JsonSerializer.Serialize(payloadObj);
+        foreach (var baseUrl in ResolveBaseUrls(isGcpTosHint, validProject))
         {
             try
             {
-                using var req = BuildPostRequest(ep, accessToken, body);
+                using var req = BuildLoadCodeAssistRequest($"{baseUrl}/v1internal:loadCodeAssist", accessToken, body);
                 using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                 {
@@ -300,9 +351,9 @@ internal static class AntigravityQuotaService
                 }
 
                 var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (TryParseLoadCodeAssistResponse(json, out var projectId, out var tier))
+                if (TryParseLoadCodeAssistResponse(json, out var projectId, out var tier, out var isGcpTos))
                 {
-                    return (projectId, tier);
+                    return new AntigravityProjectMetadata(projectId, tier, isGcpTos);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -314,23 +365,30 @@ internal static class AntigravityQuotaService
             }
         }
 
-        return (null, null);
+        return new AntigravityProjectMetadata(null, null, null);
     }
+
+    private static string[] ResolveBaseUrls(bool isGcpTos, string? validProjectId) =>
+        isGcpTos && !string.IsNullOrWhiteSpace(validProjectId)
+            ? [ProdBaseUrl, DailyBaseUrl, SandboxBaseUrl]
+            : [DailyBaseUrl, ProdBaseUrl, SandboxBaseUrl];
 
     private static async Task<(List<AntigravityQuotaBucket> Buckets, bool IsForbidden, string? ForbiddenReason)> FetchQuotaSummaryAsync(
         string accessToken,
         string? projectId,
+        bool isGcpTos,
         CancellationToken ct)
     {
-        var body = string.IsNullOrWhiteSpace(projectId)
+        var validProject = AntigravityVault.NormalizeProjectId(projectId);
+        var body = validProject is null
             ? "{}"
-            : JsonSerializer.Serialize(new { project = projectId });
+            : JsonSerializer.Serialize(new { project = validProject });
 
-        foreach (var ep in QuotaSummaryEndpoints)
+        foreach (var baseUrl in ResolveBaseUrls(isGcpTos, validProject))
         {
             try
             {
-                using var req = BuildPostRequest(ep, accessToken, body);
+                using var req = BuildPostRequest($"{baseUrl}/v1internal:retrieveUserQuotaSummary", accessToken, body);
                 using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
                 var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
@@ -371,17 +429,19 @@ internal static class AntigravityQuotaService
     private static async Task<(double? PrimaryRemainingPercent, long? PrimaryResetsAtUnix, bool IsForbidden, string? ForbiddenReason)> FetchAvailableModelsQuotaAsync(
         string accessToken,
         string? projectId,
+        bool isGcpTos,
         CancellationToken ct)
     {
-        var body = string.IsNullOrWhiteSpace(projectId)
+        var validProject = AntigravityVault.NormalizeProjectId(projectId);
+        var body = validProject is null
             ? "{}"
-            : JsonSerializer.Serialize(new { project = projectId });
+            : JsonSerializer.Serialize(new { project = validProject });
 
-        foreach (var ep in FetchModelsEndpoints)
+        foreach (var baseUrl in ResolveBaseUrls(isGcpTos, validProject))
         {
             try
             {
-                using var req = BuildPostRequest(ep, accessToken, body);
+                using var req = BuildPostRequest($"{baseUrl}/v1internal:fetchAvailableModels", accessToken, body);
                 using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
                 var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
@@ -412,10 +472,18 @@ internal static class AntigravityQuotaService
         return (null, null, false, null);
     }
 
-    internal static bool TryParseLoadCodeAssistResponse(string json, out string? projectId, out string? tier)
+    internal static bool TryParseLoadCodeAssistResponse(string json, out string? projectId, out string? tier) =>
+        TryParseLoadCodeAssistResponse(json, out projectId, out tier, out _);
+
+    internal static bool TryParseLoadCodeAssistResponse(
+        string json,
+        out string? projectId,
+        out string? tier,
+        out bool? isGcpTos)
     {
         projectId = null;
         tier = null;
+        isGcpTos = null;
         try
         {
             using var doc = JsonDocument.Parse(json);
@@ -425,13 +493,15 @@ internal static class AntigravityQuotaService
                 return false;
             }
 
-            if (root.TryGetProperty("cloudaicompanionProject", out var projEl) && projEl.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("cloudaicompanionProject", out var projEl))
             {
-                var p = projEl.GetString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(p))
+                string? rawProj = projEl.ValueKind switch
                 {
-                    projectId = p;
-                }
+                    JsonValueKind.String => projEl.GetString(),
+                    JsonValueKind.Object => ReadString(projEl, "id"),
+                    _ => null
+                };
+                projectId = AntigravityVault.NormalizeProjectId(rawProj);
             }
 
             var rawTier = ExtractTierIdOrName(root, "paidTier")
@@ -440,6 +510,7 @@ internal static class AntigravityQuotaService
                 ?? "free-tier";
 
             tier = NormalizeSubscriptionTier(rawTier);
+            isGcpTos = ExtractCurrentGcpTos(root);
             return true;
         }
         catch
@@ -670,6 +741,19 @@ internal static class AntigravityQuotaService
         return null;
     }
 
+    private static HttpRequestMessage BuildLoadCodeAssistRequest(string url, string accessToken, string jsonBody)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(jsonBody, Encoding.UTF8, "application/json")
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        req.Headers.TryAddWithoutValidation("User-Agent", LoadCodeAssistUserAgent);
+        req.Headers.TryAddWithoutValidation("x-goog-api-client", LoadCodeAssistApiClient);
+        req.Headers.TryAddWithoutValidation("Accept", "*/*");
+        return req;
+    }
+
     private static HttpRequestMessage BuildPostRequest(string url, string accessToken, string jsonBody)
     {
         var req = new HttpRequestMessage(HttpMethod.Post, url)
@@ -679,6 +763,54 @@ internal static class AntigravityQuotaService
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         req.Headers.TryAddWithoutValidation("User-Agent", OfficialHubUserAgent);
         return req;
+    }
+
+    private static bool? ExtractCurrentGcpTos(JsonElement root)
+    {
+        if (root.TryGetProperty("currentTier", out var currentTier) && currentTier.ValueKind == JsonValueKind.Object)
+        {
+            if (TryReadBool(currentTier, "usesGcpTos", out var currentTos))
+            {
+                return currentTos;
+            }
+
+            var currentId = ReadString(currentTier, "id");
+            if (!string.IsNullOrWhiteSpace(currentId)
+                && root.TryGetProperty("allowedTiers", out var allowed)
+                && allowed.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in allowed.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object
+                        && string.Equals(ReadString(item, "id"), currentId, StringComparison.OrdinalIgnoreCase)
+                        && TryReadBool(item, "usesGcpTos", out var matchedTos))
+                    {
+                        return matchedTos;
+                    }
+                }
+            }
+        }
+
+        if (root.TryGetProperty("paidTier", out var paidTier)
+            && paidTier.ValueKind == JsonValueKind.Object
+            && TryReadBool(paidTier, "usesGcpTos", out var paidTos))
+        {
+            return paidTos;
+        }
+
+        return null;
+    }
+
+    private static bool TryReadBool(JsonElement obj, string propName, out bool value)
+    {
+        value = false;
+        if (obj.TryGetProperty(propName, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            value = el.GetBoolean();
+            return true;
+        }
+
+        return false;
     }
 
     private static string? ExtractTierIdOrName(JsonElement root, string propName)

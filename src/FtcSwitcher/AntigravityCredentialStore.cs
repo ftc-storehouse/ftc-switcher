@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace FtcSwitcher;
 
@@ -72,12 +71,10 @@ internal static class AntigravityCredentialStore
     private const string WindowsKeyringUser = "antigravity";
     private const uint CredTypeGeneric = 1;
     private const uint CredPersistLocalMachine = 2;
-
-    private static readonly JsonSerializerOptions PrettyJsonOptions = new()
-    {
-        WriteIndented = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+    internal const int WindowsMaxCredentialBlobBytes = 5 * 512;
+    private const int Win32ErrorNotEnoughMemory = 8;
+    internal const string IdeAuthSyncSecretKey =
+        "secret://{\"extensionId\":\"google.google-antigravity\",\"key\":\"antigravity.authSync\"}";
 
     private static readonly JsonSerializerOptions CompactJsonOptions = new()
     {
@@ -117,10 +114,6 @@ internal static class AntigravityCredentialStore
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredReadW(string target, uint type, uint reservedFlag, out IntPtr credentialPtr);
 
-    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CredDeleteW(string target, uint type, uint flags);
-
     [DllImport("advapi32.dll", EntryPoint = "CredFree")]
     private static extern void CredFree(IntPtr buffer);
 
@@ -131,16 +124,19 @@ internal static class AntigravityCredentialStore
         var isGcpTos = ResolveEffectiveGcpTos(account);
         var payloadJson = BuildKeyringPayloadJson(account);
 
-        // 1. Write Windows Credential Manager (`gemini:antigravity`) or isolated mock keyring
+        // 1. Write Windows Credential Manager (`gemini:antigravity`) or isolated mock keyring in-place
         var keyringOk = WriteKeyringPayload(payloadJson, env, out var keyringError);
 
-        // 2. Write fallback file credentials under `~/.gemini`
-        var fallbackCount = WriteFallbackCredentialFiles(account, payloadJson, env);
+        // 2. Write desktop fallback & optional initialized CLI token files under `~/.gemini`
+        // (matching Cockpit antigravity_credential.rs: never overwrite Gemini CLI's oauth_creds.json,
+        // and never report a partial sync as success if the standalone fallback write fails).
+        var fallbackCount = WriteFallbackCredentialFiles(payloadJson, env, out var fallbackError);
 
-        // 3. Synchronize Electron `app_storage.json` onboarding keys (eliminates Terms of Service prompt after switch)
-        var appStorageCount = SyncAppStorageOnboarding(account.Email, isGcpTos, env);
+        // 3. Do NOT touch Electron `app_storage.json` during account switching (matching Cockpit):
+        // `app_storage.json` stores UI/pane/layout/theme preferences and is owned by Antigravity itself.
+        const int appStorageCount = 0;
 
-        // 4. Inject into any existing `state.vscdb` (Antigravity IDE / Classic < 2.0)
+        // 4. Inject into any existing `state.vscdb` (Antigravity IDE / Classic < 2.0 only)
         var dbUpdatedCount = 0;
         string? lastDbError = null;
         foreach (var dbPath in env.GetCandidateStateDbPaths())
@@ -160,16 +156,22 @@ internal static class AntigravityCredentialStore
             }
         }
 
-        var succeeded = keyringOk || dbUpdatedCount > 0 || fallbackCount > 0;
-        var summaryParts = new List<string>(4);
+        // Match Cockpit: primary keyring AND jetski-standalone fallback must both succeed.
+        var succeeded = keyringOk && string.IsNullOrWhiteSpace(fallbackError) && fallbackCount > 0;
+        var summaryParts = new List<string>(3);
         if (keyringOk) summaryParts.Add("系统凭据库");
+        if (fallbackCount > 0) summaryParts.Add($"桌面回退文件 ({fallbackCount})");
         if (dbUpdatedCount > 0) summaryParts.Add($"state.vscdb ({dbUpdatedCount})");
-        if (fallbackCount > 0) summaryParts.Add($"回退文件 ({fallbackCount})");
-        if (appStorageCount > 0) summaryParts.Add("已同步协议状态");
+
+        var errorReason = !keyringOk
+            ? keyringError
+            : !string.IsNullOrWhiteSpace(fallbackError)
+                ? $"系统凭据已写入，但同步桌面回退凭据失败：{fallbackError}"
+                : lastDbError;
 
         var message = succeeded
             ? $"已同步反重力凭据（{string.Join(" / ", summaryParts)}）。"
-            : $"写入反重力凭据失败：{keyringError ?? lastDbError ?? "未知错误"}";
+            : $"写入反重力凭据失败：{errorReason ?? "未知错误"}";
 
         return new AntigravityCredentialApplyResult(
             succeeded,
@@ -222,44 +224,29 @@ internal static class AntigravityCredentialStore
             var cleanedTopic = AntigravityProtobuf.RemoveUnifiedTopicEntry(currentTopic, AntigravityProtobuf.OAuthTokenSentinelKey);
             cleanedTopic = AntigravityProtobuf.RemoveUnifiedTopicEntry(cleanedTopic, AntigravityProtobuf.AuthStateWithContextSentinelKey);
 
-            var projectStr = string.IsNullOrWhiteSpace(account.ProjectId) ? "aicode-consumers" : account.ProjectId.Trim();
-            var authStateJson = JsonSerializer.Serialize(new
-            {
-                state = "signedIn",
-                context = new
-                {
-                    project = projectStr,
-                    showProjectError = false,
-                    errorMessage = string.Empty,
-                    ineligibleMessage = string.Empty
-                },
-                token = new
-                {
-                    accessToken = account.AccessToken,
-                    refreshToken = account.RefreshToken,
-                    expiry = expiryMs
-                }
-            }, CompactJsonOptions);
-
-            var authStateEntry = AntigravityProtobuf.CreateUnifiedRawTopicEntry(
-                AntigravityProtobuf.AuthStateWithContextSentinelKey,
-                Encoding.UTF8.GetBytes(authStateJson));
+            // Match Cockpit db.rs: inject oauthTokenInfoSentinelKey only (strip stale authStateWithContextSentinelKey).
             var oauthEntry = AntigravityProtobuf.CreateUnifiedTopicEntry(
                 AntigravityProtobuf.OAuthTokenSentinelKey,
                 oauthInfoBytes);
 
-            var newTopic = AntigravityProtobuf.Concat(cleanedTopic, authStateEntry, oauthEntry);
+            var newTopic = AntigravityProtobuf.Concat(cleanedTopic, oauthEntry);
             var newTopicB64 = Convert.ToBase64String(newTopic);
 
-            var userStatusPayload = AntigravityProtobuf.CreateMinimalUserStatusPayload(account.Email);
-            var userStatusB64 = AntigravityProtobuf.CreateUnifiedStateEntry(AntigravityProtobuf.UserStatusSentinelKey, userStatusPayload);
+            var validProjectId = AntigravityVault.NormalizeProjectId(account.ProjectId);
+            var existingUserStatusB64 = File.Exists(dbPath)
+                ? AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.userStatus")
+                : null;
+            var existingUserEmail = AntigravityProtobuf.TryExtractEmailFromUnifiedUserStatus(existingUserStatusB64);
+            var sameEmailUserStatus = !string.IsNullOrWhiteSpace(existingUserEmail)
+                && !string.IsNullOrWhiteSpace(account.Email)
+                && string.Equals(existingUserEmail.Trim(), account.Email.Trim(), StringComparison.OrdinalIgnoreCase);
 
             var cloudCodeStateJson = JsonSerializer.Serialize(new
             {
                 state = "signedIn",
                 context = new
                 {
-                    project = account.ProjectId ?? string.Empty,
+                    project = validProjectId ?? string.Empty,
                     showProjectError = false,
                     errorMessage = string.Empty
                 },
@@ -274,7 +261,6 @@ internal static class AntigravityCredentialStore
             var ops = new List<(string Key, string? Value)>
             {
                 ("antigravityUnifiedStateSync.oauthToken", newTopicB64),
-                ("antigravityUnifiedStateSync.userStatus", userStatusB64),
                 ("cloudcode.userState", cloudCodeStateJson),
                 ("antigravityOnboarding", "true"),
                 ("agy.onboarding.lastLoginUsername", account.Email),
@@ -284,9 +270,18 @@ internal static class AntigravityCredentialStore
                 ("jetskiStateSync.agentManagerInitState", null) // Remove stale legacy state
             };
 
-            if (!string.IsNullOrWhiteSpace(account.ProjectId))
+            // Preserve existing userStatus cache when switching/re-applying the same email; rebuild otherwise.
+            if (!sameEmailUserStatus && !string.IsNullOrWhiteSpace(account.Email))
             {
-                var entPayload = AntigravityProtobuf.CreateStringValuePayload(account.ProjectId.Trim());
+                var userStatusPayload = AntigravityProtobuf.CreateMinimalUserStatusPayload(account.Email.Trim());
+                var userStatusB64 = AntigravityProtobuf.CreateUnifiedStateEntry(AntigravityProtobuf.UserStatusSentinelKey, userStatusPayload);
+                ops.Add(("antigravityUnifiedStateSync.userStatus", userStatusB64));
+                ops.Add((IdeAuthSyncSecretKey, null)); // Clear stale IDE authSync notification for previous account
+            }
+
+            if (validProjectId is not null)
+            {
+                var entPayload = AntigravityProtobuf.CreateStringValuePayload(validProjectId);
                 var entB64 = AntigravityProtobuf.CreateUnifiedStateEntry(AntigravityProtobuf.EnterpriseGcpProjectIdKey, entPayload);
                 ops.Add(("antigravityUnifiedStateSync.enterprisePreferences", entB64));
             }
@@ -314,13 +309,12 @@ internal static class AntigravityCredentialStore
             return keyringCandidate;
         }
 
-        // 2. Fallback token files under `~/.gemini`
+        // 2. Fallback token files under `~/.gemini` (prioritize jetski-standalone-oauth-token matching Cockpit)
         foreach (var candidatePath in new[]
         {
-            Path.Combine(env.GeminiDir, "antigravity", "antigravity-oauth-token"),
             Path.Combine(env.GeminiDir, "jetski-standalone-oauth-token"),
             Path.Combine(env.GeminiDir, "antigravity-cli", "antigravity-oauth-token"),
-            Path.Combine(env.GeminiDir, "oauth_creds.json")
+            Path.Combine(env.GeminiDir, "antigravity", "antigravity-oauth-token")
         })
         {
             if (File.Exists(candidatePath))
@@ -375,14 +369,13 @@ internal static class AntigravityCredentialStore
             TryAdd(keyringCandidate);
         }
 
-        // 2. Local `.gemini` token files
+        // 2. Local `.gemini` Antigravity token files (exclude Gemini CLI's separate oauth_creds.json)
         foreach (var candidatePath in new[]
         {
-            Path.Combine(env.GeminiDir, "antigravity", "antigravity-oauth-token"),
             Path.Combine(env.GeminiDir, "jetski-standalone-oauth-token"),
             Path.Combine(env.GeminiDir, "antigravity-cli", "antigravity-oauth-token"),
             Path.Combine(env.GeminiDir, "antigravity-cli", "antigravity-oauth-token.bak"),
-            Path.Combine(env.GeminiDir, "oauth_creds.json")
+            Path.Combine(env.GeminiDir, "antigravity", "antigravity-oauth-token")
         })
         {
             if (!File.Exists(candidatePath))
@@ -519,30 +512,42 @@ internal static class AntigravityCredentialStore
             .UtcDateTime
             .ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
 
-        var obj = new Dictionary<string, object?>
+        string SerializePayload(bool includeIdToken)
         {
-            ["token"] = new Dictionary<string, object?>
+            var obj = new Dictionary<string, object?>
             {
-                ["access_token"] = account.AccessToken,
-                ["token_type"] = "Bearer",
-                ["refresh_token"] = account.RefreshToken,
-                ["expiry"] = expiryStr,
-                ["expires_in"] = 3599
-            },
-            ["auth_method"] = "consumer"
-        };
+                ["token"] = new Dictionary<string, object?>
+                {
+                    ["access_token"] = account.AccessToken,
+                    ["token_type"] = "Bearer",
+                    ["refresh_token"] = account.RefreshToken,
+                    ["expiry"] = expiryStr
+                },
+                ["auth_method"] = "consumer"
+            };
 
-        if (!string.IsNullOrWhiteSpace(account.Email))
-        {
-            obj["id_token_email"] = account.Email;
+            if (!string.IsNullOrWhiteSpace(account.Email))
+            {
+                obj["id_token_email"] = account.Email.Trim();
+            }
+
+            if (includeIdToken && !string.IsNullOrWhiteSpace(account.IdToken))
+            {
+                obj["id_token"] = account.IdToken.Trim();
+            }
+
+            return JsonSerializer.Serialize(obj, CompactJsonOptions);
         }
 
-        if (!string.IsNullOrWhiteSpace(account.IdToken))
+        // Match Cockpit Windows Credential Manager 2560-byte blob limit:
+        // include id_token when it fits, otherwise omit id_token automatically so CredWriteW never overflows.
+        var withIdToken = SerializePayload(includeIdToken: true);
+        if (Encoding.UTF8.GetByteCount(withIdToken) <= WindowsMaxCredentialBlobBytes)
         {
-            obj["id_token"] = account.IdToken;
+            return withIdToken;
         }
 
-        return JsonSerializer.Serialize(obj, CompactJsonOptions);
+        return SerializePayload(includeIdToken: false);
     }
 
     internal static bool TryParseKeyringOrFileJson(string json, out AntigravityImportCandidate candidate)
@@ -570,7 +575,8 @@ internal static class AntigravityCredentialStore
             var accessToken = ReadString(tokenObj, "access_token") ?? ReadString(root, "access_token");
             var email = ReadString(root, "id_token_email") ?? ReadString(root, "email");
             var idToken = ReadString(root, "id_token") ?? ReadString(tokenObj, "id_token");
-            var projectId = ReadString(root, "project_id") ?? ReadString(tokenObj, "project_id");
+            var projectId = AntigravityVault.NormalizeProjectId(
+                ReadString(root, "project_id") ?? ReadString(tokenObj, "project_id"));
 
             long? expirySec = null;
             var expiryStr = ReadString(tokenObj, "expiry");
@@ -619,6 +625,12 @@ internal static class AntigravityCredentialStore
         }
 
         var secretBytes = Encoding.UTF8.GetBytes(payloadJson);
+        if (secretBytes.Length > WindowsMaxCredentialBlobBytes)
+        {
+            error = $"反重力系统凭据大小超出 Windows Credential Manager 上限（{secretBytes.Length} > {WindowsMaxCredentialBlobBytes} 字节）";
+            return false;
+        }
+
         var targetPtr = IntPtr.Zero;
         var userPtr = IntPtr.Zero;
         var blobPtr = IntPtr.Zero;
@@ -644,10 +656,13 @@ internal static class AntigravityCredentialStore
                 UserName = userPtr
             };
 
-            CredDeleteW(WindowsKeyringTarget, CredTypeGeneric, 0);
+            // Match Cockpit: CredWriteW atomically replaces an existing generic credential in-place (no CredDeleteW gap).
             if (!CredWriteW(ref cred, 0))
             {
-                error = $"Windows CredWriteW 失败 (Win32={Marshal.GetLastWin32Error()})";
+                var win32 = Marshal.GetLastWin32Error();
+                error = win32 == Win32ErrorNotEnoughMemory
+                    ? "Windows Credential Manager 容量不足 (Win32=8)，请清理系统凭据后重试"
+                    : $"Windows CredWriteW 失败 (Win32={win32})";
                 return false;
             }
 
@@ -703,113 +718,59 @@ internal static class AntigravityCredentialStore
     }
 
     private static int WriteFallbackCredentialFiles(
-        AntigravityAccountRecord account,
         string payloadJson,
-        AntigravityEnvironmentPaths env)
+        AntigravityEnvironmentPaths env,
+        out string? error)
     {
+        error = null;
         var count = 0;
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         try
         {
             Directory.CreateDirectory(env.GeminiDir);
 
-            // 1. Standalone language_server fallback
+            // 1. Standalone Desktop language_server fallback (always synced atomically with the exact same payload as Keyring)
             var standalonePath = Path.Combine(env.GeminiDir, "jetski-standalone-oauth-token");
             AtomicWriteText(standalonePath, payloadJson, utf8NoBom);
             count++;
 
-            // 2. Antigravity 2.0 Hub fallback (only if ~/.gemini/antigravity already exists)
-            var hubDir = Path.Combine(env.GeminiDir, "antigravity");
-            if (Directory.Exists(hubDir))
+            // 2. Antigravity CLI (`agy`) session file (sync only if ~/.gemini/antigravity-cli is already initialized)
+            var cliDir = Path.Combine(env.GeminiDir, "antigravity-cli");
+            if (Directory.Exists(cliDir))
             {
-                AtomicWriteText(Path.Combine(hubDir, "antigravity-oauth-token"), payloadJson, utf8NoBom);
+                AtomicWriteText(Path.Combine(cliDir, "antigravity-oauth-token"), payloadJson, utf8NoBom);
                 count++;
             }
 
-            // 3. Gemini CLI / oauth_creds.json + google_accounts.json
-            var expiryMs = account.ExpiryTimestampSeconds > 10_000_000_000L
-                ? account.ExpiryTimestampSeconds
-                : (account.ExpiryTimestampSeconds > 0
-                    ? account.ExpiryTimestampSeconds * 1000L
-                    : DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds());
-            var credsObj = new Dictionary<string, object?>
+            // 3. Keep legacy Hub fallback file in sync ONLY if it already exists on disk (or in isolated test dirs)
+            // so stale/empty-token copies written by older FtcSwitcher builds never linger.
+            var hubDir = Path.Combine(env.GeminiDir, "antigravity");
+            var hubTokenPath = Path.Combine(hubDir, "antigravity-oauth-token");
+            if (File.Exists(hubTokenPath) || (!env.UseRealWindowsKeyring && Directory.Exists(hubDir)))
             {
-                ["access_token"] = account.AccessToken,
-                ["refresh_token"] = account.RefreshToken,
-                ["token_type"] = "Bearer",
-                ["expiry_date"] = expiryMs,
-                ["scope"] = "https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile"
-            };
-            if (!string.IsNullOrWhiteSpace(account.IdToken))
-            {
-                credsObj["id_token"] = account.IdToken;
-            }
-
-            AtomicWriteText(Path.Combine(env.GeminiDir, "oauth_creds.json"), JsonSerializer.Serialize(credsObj, PrettyJsonOptions), utf8NoBom);
-            count++;
-
-            if (!string.IsNullOrWhiteSpace(account.Email))
-            {
-                var accountsJson = JsonSerializer.Serialize(new { active = account.Email, old = Array.Empty<string>() }, PrettyJsonOptions);
-                AtomicWriteText(Path.Combine(env.GeminiDir, "google_accounts.json"), accountsJson, utf8NoBom);
+                Directory.CreateDirectory(hubDir);
+                AtomicWriteText(hubTokenPath, payloadJson, utf8NoBom);
+                count++;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex.Message;
         }
 
         return count;
     }
 
-    private static int SyncAppStorageOnboarding(string email, bool isGcpTos, AntigravityEnvironmentPaths env)
-    {
-        if (string.IsNullOrWhiteSpace(email))
-        {
-            return 0;
-        }
-
-        var updated = 0;
-        var tosStr = isGcpTos ? "true" : "false";
-        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
-        foreach (var path in env.GetCandidateAppStoragePaths())
-        {
-            if (!File.Exists(path))
-            {
-                continue;
-            }
-
-            try
-            {
-                var raw = File.ReadAllText(path, Encoding.UTF8);
-                var root = JsonNode.Parse(raw) as JsonObject ?? new JsonObject();
-                root["agy.onboarding.lastLoginUsername"] = email;
-                root["agy.onboarding.lastLoginIsGcpTos"] = tosStr;
-                root["jetski.onboarding.lastLoginUsername"] = email;
-                root["jetski.onboarding.lastLoginIsGcpTos"] = tosStr;
-                root["ide-install-wizard-shown"] = "true";
-
-                AtomicWriteText(path, root.ToJsonString(PrettyJsonOptions), utf8NoBom);
-                updated++;
-            }
-            catch
-            {
-            }
-        }
-
-        return updated;
-    }
-
     private static bool ResolveEffectiveGcpTos(AntigravityAccountRecord account)
     {
+        if (account.IsGcpTosProbed)
+        {
+            return account.IsGcpTos;
+        }
+
         if (AntigravityOAuthService.IsGcpEnterpriseClient(account.OAuthClientKey))
         {
             return true;
-        }
-
-        if (string.Equals(account.OAuthClientKey, AntigravityOAuthService.StandardClientKey, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
         }
 
         return account.IsGcpTos;

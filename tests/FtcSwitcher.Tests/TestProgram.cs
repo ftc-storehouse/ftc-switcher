@@ -71,6 +71,7 @@ internal static class TestProgram
         Run("多行数组顶层值不误判为表头", MultilineRootArrayDoesNotBreakParsing);
         Run("auth.json 自动备份 + 删除后切回自动恢复", AuthVaultBackupAndRestore);
         Run("多账号保存、枚举与一键切换账号", MultiAccountSaveListAndSwitch);
+        Run("Codex 账号导出：按账号原样保存 auth.json，保护当前会话及保险箱", CodexAuthExportPreservesAccountAndCredentials);
         Run("导入外部 auth.json + 切到网关自动收纳凭证", ImportAuthAndParkOnGateway);
         Run("内置 EmbeddedAuth 种子释放校验", EmbeddedSeedExtractsIntoFreshVault);
         Run("会话历史同步：SQLite 与 JSONL model_provider 同步切换", SyncThreadProvidersUpdatesSqliteAndJsonl);
@@ -97,9 +98,17 @@ internal static class TestProgram
         Run("反重力额度耗尽自动切号：优先剩余最高且按 ULTRA>PRO>FREE 择优", AntigravityAutoFailoverSwitchesToHighestQuotaAccount);
         Run("反重力 OAuth 手动授权码提取与可执行文件严格识别", AntigravityOAuthManualCodeExtractionAndExecutableFilter);
         Run("反重力 CLI：--ag-import-token / --ag-status / --ag-switch / --ag-switch-next", AntigravityCliImportStatusAndSwitchRoundTrip);
+        Run("反重力切号：拒绝缺少有效授权的账号并保留原客户端凭据", AntigravitySwitchKeepsCredentialsWhenAuthorizationIsMissing);
+        Run("反重力授权：自动识别系统凭据，并更新已保存账号的刷新令牌", AntigravityDetectsNativeAuthorization);
+        Run("反重力面板：进度条使用 5h 额度，有备用账号时仍可打开 Gemini 接力", AntigravityFlyoutShowsFiveHourQuotaAndGeminiRelay);
+        Run("反重力 OAuth：授权按钮在窗口显示和缩放时均居中", AntigravityOAuthButtonIsCentered);
+        Run("反重力 OAuth：打开即预生成回调链接，支持复制链接与手动回调输入", AntigravityOAuthDialogPreparesLoopbackAndManualControls);
+        Run("反重力 OAuth：双栈本地回调监听（404/OPTIONS/state 校验与手动提交）", AntigravityOAuthLoopbackSessionDualStackAndManualSubmit);
+        Run("反重力 Cockpit 对齐守卫：scope/2560B Keyring/aicode-consumers/隔离进程/配置迁移/空闲令牌", AntigravityCockpitGuardsScopeKeyringLimitAndProcessFilter);
         Run("应用多开：Codex 账号/网关与反重力隔离环境准备及 CLI --multi-list", MultiInstancePrepareCodexAndAntigravityAndCliList);
         Run("Gemini 接力：反重力会话提取、敏感串脱敏、HANDOFF.md 打包与交回回执", GeminiRelayTranscriptRedactionAndHandoffPackTest);
         Run("Gemini 本地 MCP 桥：Streamable-HTTP JSON-RPC 读写替换与越权路径拦截", GeminiWebMcpServerProtocolAndPathSandboxTest);
+        Run("Token 使用量：反重力 Protobuf/SQLite 与 Codex JSONL 30天统计、零重复计数与界面渲染", TokenUsageThirtyDayScannerDashboardAndCliTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -252,6 +261,37 @@ internal static class TestProgram
 
         var check = CodexAuthVault.InspectAndSyncBackup(env.CodexHome, env.AppData, allowEmbeddedSeed: false, settings);
         AssertEq("first@example.com", check.Email);
+    }
+
+    private static void CodexAuthExportPreservesAccountAndCredentials()
+    {
+        using var env = new TestEnv(null);
+        using var restored = new TestEnv(null);
+        var settings = new SwitcherSettings();
+        var firstPath = Path.Combine(env.Root, "first.json");
+        var secondPath = Path.Combine(env.Root, "second.json");
+        var firstAuth = BuildChatGptAuthJson("export-first@example.com", "plus", "export-1");
+        var secondAuth = BuildChatGptAuthJson("export-second@example.com", "pro", "export-2");
+        File.WriteAllText(firstPath, firstAuth, new UTF8Encoding(false));
+        File.WriteAllText(secondPath, secondAuth, new UTF8Encoding(false));
+        Assert(CodexAuthVault.TryImportAuthFile(firstPath, env.CodexHome, CodexModeKind.ChatGptAccount, env.AppData, out _, settings), "应导入第一个账号");
+        var firstKey = settings.SelectedChatGptAccountKey!;
+        Assert(CodexAuthVault.TryImportAuthFile(secondPath, env.CodexHome, CodexModeKind.ChatGptAccount, env.AppData, out _, settings), "应导入第二个账号");
+        var secondKey = settings.SelectedChatGptAccountKey!;
+        var activePath = CodexAuthVault.GetAuthJsonPath(env.CodexHome);
+        var activeSlot = Path.Combine(CodexAuthVault.GetAccountsDir(env.AppData), secondKey + ".json");
+        var exportedPath = Path.Combine(env.Root, "auth.json");
+
+        Assert(CodexAuthVault.TryExportSavedAccount(firstKey, exportedPath, env.CodexHome, env.AppData, out var message), message);
+        Assert(File.ReadAllBytes(firstPath).SequenceEqual(File.ReadAllBytes(exportedPath)), "导出文件应保留原始 auth.json 字节");
+        Assert(CodexAuthVault.TryImportAuthFile(exportedPath, restored.CodexHome, CodexModeKind.ChatGptAccount, restored.AppData, out _, new SwitcherSettings()), "应能重新导入导出的 auth.json");
+        Assert(!CodexAuthVault.TryExportSavedAccount("missing-account", exportedPath, env.CodexHome, env.AppData, out _), "不可导出已移除账号");
+        Assert(!CodexAuthVault.TryExportSavedAccount(firstKey, activePath, env.CodexHome, env.AppData, out _), "导出不可覆盖正在使用的凭据");
+        Assert(!CodexAuthVault.TryExportSavedAccount(firstKey, activeSlot, env.CodexHome, env.AppData, out _), "导出不可覆盖其他账号的备份");
+        AssertEq(secondKey, settings.SelectedChatGptAccountKey);
+        AssertEq(secondAuth, File.ReadAllText(activePath));
+        AssertEq(secondAuth, File.ReadAllText(activeSlot));
+        AssertEq(firstAuth, File.ReadAllText(exportedPath));
     }
 
     private static void ImportAuthAndParkOnGateway()
@@ -1040,11 +1080,39 @@ internal static class TestProgram
         AssertEq("false", AntigravitySqliteHelper.TryReadItem(dbPath, "agy.onboarding.lastLoginIsGcpTos"));
         Assert(AntigravitySqliteHelper.TryReadItem(dbPath, "jetskiStateSync.agentManagerInitState") is null, "注入新格式时应清理旧版 agentManagerInitState");
         Assert(AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.enterprisePreferences") is not null, "存在 project_id 时应写入 enterprisePreferences");
+        var authSyncKey = "secret://{\"extensionId\":\"google.google-antigravity\",\"key\":\"antigravity.authSync\"}";
+        Assert(AntigravitySqliteHelper.TryReadItem(dbPath, authSyncKey) is null, "切换不同账号时应清理旧 authSync");
 
         var extracted = AntigravityCredentialStore.ExtractCredentialFromStateDb(dbPath);
         Assert(extracted is not null, "应能从 state.vscdb 提取刚注入的凭据");
         AssertEq("1//0eAliceRefreshTokenForStateDbTest0001", extracted!.RefreshToken);
         AssertEq("alice@gmail.com", extracted.Email);
+
+        // Verify Cockpit-aligned guards: strip authStateWithContextSentinelKey inside unified oauthToken topic and filter bogus aicode-consumers project
+        var currentTopicBytes = Convert.FromBase64String(AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.oauthToken")!);
+        var pollutedTopic = AntigravityProtobuf.Concat(
+            currentTopicBytes,
+            AntigravityProtobuf.CreateUnifiedTopicEntry(AntigravityProtobuf.AuthStateWithContextSentinelKey, Encoding.UTF8.GetBytes("stale-context")));
+        AntigravitySqliteHelper.TryExecuteBatch(dbPath,
+        [
+            ("antigravityUnifiedStateSync.oauthToken", Convert.ToBase64String(pollutedTopic)),
+            (authSyncKey, "stale-auth-sync")
+        ], out _);
+        var preservedUserStatus = AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.userStatus");
+        var sameEmailBogusProj = new AntigravityAccountRecord
+        {
+            Email = "alice@gmail.com",
+            AccessToken = "ya29.alice-2",
+            RefreshToken = "1//0eAliceRefreshTokenForStateDbTest0002",
+            ProjectId = "aicode-consumers",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()
+        };
+        Assert(AntigravityCredentialStore.InjectIntoStateDb(dbPath, sameEmailBogusProj, isGcpTos: false, out _), "同邮箱二次注入应成功");
+        var updatedTopicRaw = Encoding.UTF8.GetString(Convert.FromBase64String(AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.oauthToken")!));
+        Assert(!updatedTopicRaw.Contains(AntigravityProtobuf.AuthStateWithContextSentinelKey, StringComparison.Ordinal),
+            "注入后应从 unified oauthToken 中清理 authStateWithContextSentinelKey");
+        AssertEq(preservedUserStatus, AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.userStatus"));
+        Assert(AntigravitySqliteHelper.TryReadItem(dbPath, "antigravityUnifiedStateSync.enterprisePreferences") is null, "aicode-consumers 占位项目不得写入 enterprisePreferences");
     }
 
     private static void AntigravityBatchTokenImportAllFormats()
@@ -1076,6 +1144,17 @@ internal static class TestProgram
         AssertEq(2, r4.Count);
         AssertEq("1//0eRawLineOne55555555555555555", r4[0].RefreshToken);
         AssertEq("1//0eRawLineTwo66666666666666666", r4[1].RefreshToken);
+
+        // Format 5: Cockpit `----` delimited account lines (4-column and 5-column)
+        var cockpitLines =
+            "c1@gmail.com----pass1----2fa1----1//0eCockpitFourCol111111111111\n" +
+            "c2@gmail.com----pass2----aux@gmail.com----2fa2----1//0eCockpitFiveCol222222222222";
+        var r5 = AntigravityVault.ParseBatchTokenImportInput(cockpitLines);
+        AssertEq(2, r5.Count);
+        AssertEq("c1@gmail.com", r5[0].Email);
+        AssertEq("1//0eCockpitFourCol111111111111", r5[0].RefreshToken);
+        AssertEq("c2@gmail.com", r5[1].Email);
+        AssertEq("1//0eCockpitFiveCol222222222222", r5[1].RefreshToken);
     }
 
     private static void AntigravityIsolatedCredentialApplyAndLocalScan()
@@ -1084,8 +1163,11 @@ internal static class TestProgram
         var agRoot = Path.Combine(env.Root, "ag-isolated");
         var agEnv = new AntigravityEnvironmentPaths(agRoot);
 
-        // Prepare existing Hub dir, app_storage.json, and IDE state.vscdb inside isolated root
+        // Prepare existing Hub dir, antigravity-cli dir, Gemini CLI oauth_creds.json, app_storage.json, and IDE state.vscdb inside isolated root
         Directory.CreateDirectory(Path.Combine(agEnv.GeminiDir, "antigravity"));
+        Directory.CreateDirectory(Path.Combine(agEnv.GeminiDir, "antigravity-cli"));
+        var geminiCliCreds = Path.Combine(agEnv.GeminiDir, "oauth_creds.json");
+        File.WriteAllText(geminiCliCreds, "{\"owner\":\"gemini-cli-do-not-overwrite\"}", new UTF8Encoding(false));
         var appStorage = Path.Combine(agEnv.RoamingAppDataDir, "Antigravity", "app_storage.json");
         Directory.CreateDirectory(Path.GetDirectoryName(appStorage)!);
         File.WriteAllText(appStorage, "{\"custom_flag\":\"keep\"}", new UTF8Encoding(false));
@@ -1107,12 +1189,13 @@ internal static class TestProgram
         Assert(apply.Success, apply.Message);
         Assert(apply.KeyringWritten, "应写入隔离 mock keyring");
         AssertEq(1, apply.StateDbUpdatedCount);
-        AssertEq(1, apply.AppStorageUpdatedCount);
-        Assert(apply.FallbackFilesWrittenCount >= 3, "应写入 standalone、hub 与 oauth_creds 回退文件");
+        AssertEq(0, apply.AppStorageUpdatedCount);
+        Assert(apply.FallbackFilesWrittenCount >= 3, "应写入 standalone、antigravity-cli 与 hub 回退文件");
+        Assert(File.ReadAllText(geminiCliCreds).Contains("gemini-cli-do-not-overwrite", StringComparison.Ordinal),
+            "反重力切号不得覆盖 Gemini CLI 专属的 ~/.gemini/oauth_creds.json");
 
         var appStorageAfter = File.ReadAllText(appStorage);
-        Assert(appStorageAfter.Contains("\"custom_flag\": \"keep\"", StringComparison.Ordinal), "应保留 app_storage.json 原有键");
-        Assert(appStorageAfter.Contains("bob@gmail.com", StringComparison.Ordinal), "应写入 onboarding 邮箱");
+        AssertEq("{\"custom_flag\":\"keep\"}", appStorageAfter);
 
         // Also seed an extra account in mock ~/.antigravity_tools/accounts and verify ScanAllLocalCredentials finds both!
         var toolsDir = Path.Combine(agEnv.AntigravityToolsDir!, "accounts");
@@ -1232,14 +1315,22 @@ internal static class TestProgram
         Assert(!AntigravityDesktopController.IsAntigravityExecutablePath(@"C:\Program Files\Antigravity Tools\Antigravity Tools.exe"), "不得将 Antigravity Tools 误判为客户端");
         Assert(!AntigravityDesktopController.IsAntigravityExecutablePath(@"C:\Windows\msedgewebview2.exe"), "不得误判 WebView2");
 
-        // Verify local oauth-clients.json config loading & clean missing-config guard
+        // Verify OAuth client is loaded from local oauth-clients.json (never hardcoded in source)
         using var env = new TestEnv(null);
-        Assert(!AntigravityOAuthService.HasConfiguredClient(null, env.AppData), "未配置 oauth-clients.json 时应返回未配置");
+        var hasEnvOAuth = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(AntigravityOAuthService.EnvStandardClientId))
+            && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(AntigravityOAuthService.EnvStandardClientSecret));
+        if (!hasEnvOAuth)
+        {
+            Assert(!AntigravityOAuthService.HasConfiguredClient(null, env.AppData), "未配置本地 oauth-clients.json 或环境变量时不得内置默认凭据");
+        }
+
         var cfgPath = AntigravityOAuthService.GetOAuthClientsConfigPath(env.AppData);
         File.WriteAllText(cfgPath, "{\"standardClientId\":\"demo-client-id\",\"standardClientSecret\":\"demo-client-secret\"}", new UTF8Encoding(false));
-        Assert(AntigravityOAuthService.HasConfiguredClient(AntigravityOAuthService.StandardClientKey, env.AppData), "写入 oauth-clients.json 后应识别客户端");
+        Assert(AntigravityOAuthService.HasConfiguredClient(AntigravityOAuthService.StandardClientKey, env.AppData), "写入 oauth-clients.json 后应识别自定义客户端");
         var authUrl = AntigravityOAuthService.BuildAuthorizationUrl("http://localhost:12345/oauth-callback", "st1", AntigravityOAuthService.StandardClientKey, env.AppData);
-        Assert(authUrl.Contains("client_id=demo-client-id", StringComparison.Ordinal), "授权 URL 应使用本地配置的 client_id");
+        Assert(authUrl.Contains("client_id=demo-client-id", StringComparison.Ordinal), "本地 oauth-clients.json 应生效 client_id");
+        Assert(authUrl.Contains("auth%2Faicode", StringComparison.OrdinalIgnoreCase),
+            "授权 URL 应请求 aicode scope");
     }
 
     private static void AntigravityCliImportStatusAndSwitchRoundTrip()
@@ -1271,6 +1362,363 @@ internal static class TestProgram
             ["--ag-switch-next", "--no-live-refresh", "--ag-home", agRoot, "--appdata", env.AppData]), sw4).GetAwaiter().GetResult();
         AssertEq(0, rc4);
         Assert(sw4.ToString().Contains("cli1@gmail.com", StringComparison.Ordinal), "--ag-switch-next 应切换到备用账号 cli1@gmail.com");
+    }
+
+    private static void AntigravitySwitchKeepsCredentialsWhenAuthorizationIsMissing()
+    {
+        using var env = new TestEnv(null);
+        var agRoot = Path.Combine(env.Root, "ag-authorization");
+        var paths = new AntigravityEnvironmentPaths(agRoot);
+        var settings = new SwitcherSettings();
+        var original = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+        {
+            Email = "original@example.com",
+            AccessToken = "synthetic-access",
+            RefreshToken = "synthetic-original-refresh",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()
+        }, env.AppData);
+        var target = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+        {
+            Email = "target@example.com",
+            RefreshToken = "synthetic-target-refresh",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()
+        }, env.AppData);
+        settings.SelectedAntigravityAccountKey = target.AccountKey;
+        var status = AntigravitySwitchCoordinator.QueryStatusAsync(
+            settings, agRoot, env.AppData, checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(!status.IsHealthy && !status.BadgeShortText.Contains("已登录", StringComparison.Ordinal),
+            "只有保险箱里的刷新令牌时不得显示已登录");
+
+        Assert(AntigravityCredentialStore.ApplyAccountCredentials(original, paths).Success, "应写入隔离的原账号凭据");
+        settings.SelectedAntigravityAccountKey = original.AccountKey;
+        foreach (var accessToken in new[] { "", "synthetic-expired-access" })
+        {
+            target.AccessToken = accessToken;
+            if (accessToken.Length > 0)
+            {
+                target.ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds();
+            }
+            AntigravityVault.SaveAccount(target, env.AppData);
+
+            var result = AntigravitySwitchCoordinator.ExecuteSwitchAsync(
+                target.AccountKey, preferHotSwitch: true, restartRunningDesktop: true, launchDesktopIfClosed: false,
+                settings, agRoot, env.AppData, syncRealSystemProcesses: false).GetAwaiter().GetResult();
+            Assert(!result.Success && (result.Message.Contains("重新授权", StringComparison.Ordinal) || result.Message.Contains("刷新账号", StringComparison.Ordinal)), result.Message);
+            Assert(!result.HotSwitched && !result.DesktopRestarted, "授权不足时不得重启客户端");
+            AssertEq(original.AccountKey, settings.SelectedAntigravityAccountKey);
+            Assert(settings.LastAntigravitySwitchUtc is null, "授权不足不得更新上次切换时间");
+            AssertEq(original.RefreshToken, AntigravityCredentialStore.ReadActiveClientCredential(paths)?.RefreshToken);
+        }
+    }
+
+    private static void AntigravityDetectsNativeAuthorization()
+    {
+        using var env = new TestEnv(null);
+        var agRoot = Path.Combine(env.Root, "ag-native-auth");
+        var paths = new AntigravityEnvironmentPaths(agRoot);
+        var settings = new SwitcherSettings();
+        var saved = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+        {
+            Email = "authorized@example.com",
+            RefreshToken = "synthetic-stale-refresh",
+            SubscriptionTier = "PRO"
+        }, env.AppData);
+        settings.SelectedAntigravityAccountKey = saved.AccountKey;
+
+        var native = new AntigravityAccountRecord
+        {
+            Email = saved.Email,
+            AccessToken = "synthetic-native-access",
+            RefreshToken = "synthetic-rotated-refresh",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()
+        };
+        Assert(AntigravityCredentialStore.ApplyAccountCredentials(native, paths).Success, "应创建隔离的系统登录凭据");
+        var updated = AntigravitySwitchCoordinator.QueryStatusAsync(
+            settings, agRoot, env.AppData, checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(updated.HasUsableLocalCredential, "同一账号的本机 OAuth 凭据应覆盖保险箱中的旧凭据");
+        AssertEq(saved.AccountKey, updated.ActiveAccount?.AccountKey);
+        AssertEq("PRO", updated.ActiveAccount?.SubscriptionTier);
+        AssertEq(native.RefreshToken, AntigravityVault.LoadAccount(saved.AccountKey, env.AppData)?.RefreshToken);
+
+        native.Email = "new-native@example.com";
+        native.AccessToken = "synthetic-second-access";
+        native.RefreshToken = "synthetic-second-refresh";
+        Assert(AntigravityCredentialStore.ApplyAccountCredentials(native, paths).Success, "应写入其他账号的隔离登录凭据");
+        var imported = AntigravitySwitchCoordinator.QueryStatusAsync(
+            settings, agRoot, env.AppData, checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(imported.HasUsableLocalCredential, "应自动识别首次使用官方流程授权的账号");
+        AssertEq(native.Email, imported.ActiveAccount?.Email);
+        AssertEq(imported.ActiveAccount?.AccountKey, settings.SelectedAntigravityAccountKey);
+        AssertEq(2, imported.SavedAccounts.Count);
+    }
+
+    private static void AntigravityFlyoutShowsFiveHourQuotaAndGeminiRelay()
+    {
+        const System.Reflection.BindingFlags privateInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var palette = SwitcherPalette.Light;
+        var quota = new AntigravityQuotaSnapshot(99, null, 50, null, 75, null, "PRO", null, false, null, DateTime.UtcNow);
+        var status = new AntigravityStatusReport(
+            new AntigravityAccountRecord { AccountKey = "active", Email = "active@example.com" },
+            quota,
+            [
+                new("first", "First", "first@example.com", "PRO", false, null, false, null),
+                new("second", "Second", "second@example.com", "PRO", false, null, false, null)
+            ],
+            true, "反重力", DateTime.Now, HasUsableLocalCredential: true);
+        using var flyout = new SwitcherFlyoutForm();
+        _ = flyout.Handle;
+        flyout.SelectTab(FlyoutSectionTab.Antigravity);
+        flyout.BindState(null, new SwitcherSettings(), palette, isBusy: false, antigravityStatus: status);
+
+        using var frame = new Bitmap(flyout.Width, flyout.Height);
+        using var graphics = Graphics.FromImage(frame);
+        using var paint = new PaintEventArgs(graphics, new Rectangle(0, 0, frame.Width, frame.Height));
+        var formType = typeof(SwitcherFlyoutForm);
+        formType.GetMethod("OnPaint", privateInstance)!.Invoke(flyout, [paint]);
+        var quotaCard = (Rectangle)formType.GetField("_card1Rect", privateInstance)!.GetValue(flyout)!;
+        var barY = quotaCard.Bottom - (int)Math.Round(7 * flyout.DeviceDpi / 96.0);
+        var nearRight = frame.GetPixel(quotaCard.Left + (int)(quotaCard.Width * 0.9), barY);
+
+        var relayClicks = 0;
+        flyout.GeminiRelayRequested += (_, _) => relayClicks++;
+        var relayCard = (Rectangle)formType.GetField("_card2Rect", privateInstance)!.GetValue(flyout)!;
+        var onMouseUp = formType.GetMethod("OnMouseUp", privateInstance)!;
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Left + 24, relayCard.Top + 22, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Right - 30, relayCard.Top + 22, 0)]);
+
+        var barUsesFiveHourQuota = nearRight.ToArgb() == palette.AccentAntigravity.ToArgb();
+        Assert(barUsesFiveHourQuota && relayClicks == 2,
+            $"5h 99% 时进度条应接近满格（实际：{barUsesFiveHourQuota}），两处点击均应打开接力（实际：{relayClicks}）");
+    }
+
+    private static void AntigravityOAuthButtonIsCentered()
+    {
+        using var env = new TestEnv(null);
+        using var dialog = new AntigravityAddAccountForm(
+            new SwitcherSettings(), SwitcherPalette.Light, AddAccountTab.OAuth, appDataOverride: env.AppData);
+        dialog.StartPosition = FormStartPosition.Manual;
+        dialog.Location = new Point(-2000, -2000);
+        dialog.Show();
+        const System.Reflection.BindingFlags privateInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var button = (Control)typeof(AntigravityAddAccountForm).GetField("_startOAuthButton", privateInstance)!.GetValue(dialog)!;
+        var tab = button.Parent!;
+
+        foreach (var width in new[] { dialog.ClientSize.Width, dialog.ClientSize.Width + 120 })
+        {
+            dialog.ClientSize = new Size(width, dialog.ClientSize.Height);
+            dialog.PerformLayout();
+            Assert(button.Left == 0 && button.Right == tab.ClientSize.Width,
+                $"按钮应与授权面板两侧对齐（按钮：{button.Left} 到 {button.Right}，面板宽度：{tab.ClientSize.Width}）");
+        }
+    }
+
+    private static void AntigravityOAuthDialogPreparesLoopbackAndManualControls()
+    {
+        using var env = new TestEnv(null);
+        var cfgPath = AntigravityOAuthService.GetOAuthClientsConfigPath(env.AppData);
+        File.WriteAllText(
+            cfgPath,
+            "{\"standardClientId\":\"demo-std-client\",\"standardClientSecret\":\"demo-std-secret\",\"gcpClientId\":\"demo-gcp-client\",\"gcpClientSecret\":\"demo-gcp-secret\"}",
+            new UTF8Encoding(false));
+        const System.Reflection.BindingFlags privateInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var formType = typeof(AntigravityAddAccountForm);
+        using var dialog = new AntigravityAddAccountForm(
+            new SwitcherSettings(), SwitcherPalette.Light, AddAccountTab.OAuth, appDataOverride: env.AppData);
+        dialog.StartPosition = FormStartPosition.Manual;
+        dialog.Location = new Point(-2000, -2000);
+        dialog.Show();
+
+        var urlBox = (TextBox)formType.GetField("_oauthUrlBox", privateInstance)!.GetValue(dialog)!;
+        var callbackBox = (TextBox)formType.GetField("_manualCodeBox", privateInstance)!.GetValue(dialog)!;
+        var submitButton = (Button)formType.GetField("_submitManualCodeButton", privateInstance)!.GetValue(dialog)!;
+        var startButton = (Control)formType.GetField("_startOAuthButton", privateInstance)!.GetValue(dialog)!;
+        var copyButton = (Button)formType.GetField("_copyOAuthUrlButton", privateInstance)!.GetValue(dialog)!;
+
+        Assert(urlBox.Visible && urlBox.Text.StartsWith("https://accounts.google.com/o/oauth2/v2/auth?", StringComparison.Ordinal),
+            $"打开 OAuth 标签页应立即预生成授权链接：{urlBox.Text}");
+        Assert(urlBox.Text.Contains("client_id=demo-std-client", StringComparison.Ordinal),
+            "授权链接应包含本地配置的客户端 ID");
+        Assert(callbackBox.Visible && submitButton.Visible && submitButton.Enabled, "应始终显示并启用手动回调输入框与提交按钮");
+        Assert(copyButton.Visible && copyButton.Top > startButton.Bottom, "授权主按钮下方应提供复制授权链接入口");
+        AssertEq("复制授权链接", copyButton.Text);
+
+        // Switching Personal <-> Enterprise radio should refresh the prepared session cleanly
+        var initialUrl = urlBox.Text;
+        ((RadioButton)formType.GetField("_enterpriseRadio", privateInstance)!.GetValue(dialog)!).Checked = true;
+        Assert(!string.IsNullOrWhiteSpace(urlBox.Text) && urlBox.Text != initialUrl && urlBox.Text.Contains("client_id=demo-gcp-client", StringComparison.Ordinal),
+            "切换账号类型后应重建本地回调会话并刷新链接");
+    }
+
+    private static void AntigravityOAuthLoopbackSessionDualStackAndManualSubmit()
+    {
+        using var env = new TestEnv(null);
+        var cfgPath = AntigravityOAuthService.GetOAuthClientsConfigPath(env.AppData);
+        File.WriteAllText(
+            cfgPath,
+            "{\"standardClientId\":\"demo-loopback-client\",\"standardClientSecret\":\"demo-loopback-secret\"}",
+            new UTF8Encoding(false));
+        using var session = new AntigravityOAuthLoopbackSession(AntigravityOAuthService.StandardClientKey, env.AppData);
+        Assert(session.RedirectUri.EndsWith("/oauth-callback", StringComparison.Ordinal), $"意外的 RedirectUri: {session.RedirectUri}");
+
+        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var baseUri = new Uri(session.RedirectUri);
+        var host = baseUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ? "127.0.0.1" : baseUri.Host;
+        var port = baseUri.Port;
+
+        // 1. Unknown path -> 404
+        var notFound = http.GetAsync($"http://{host}:{port}/favicon.ico").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.NotFound, notFound.StatusCode);
+
+        // 2. OPTIONS preflight -> 200
+        using var optReq = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Options, $"http://{host}:{port}/oauth-callback");
+        var optResp = http.SendAsync(optReq).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, optResp.StatusCode);
+
+        // 3. Wrong state -> 400 and session keeps waiting
+        var badState = http.GetAsync($"http://{host}:{port}/oauth-callback?state=wrong-state&code=4%2F0ABad").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.BadRequest, badState.StatusCode);
+
+        // 4. Valid state + code -> 200 HTML with auto-close and resolves WaitForCallbackAsync
+        var okResp = http.GetAsync($"http://{host}:{port}/oauth-callback?state={Uri.EscapeDataString(session.State)}&code=4%2F0ALoopbackGood99").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, okResp.StatusCode);
+        var html = okResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        Assert(html.Contains("window.close()", StringComparison.Ordinal), "成功页应包含自动关闭脚本");
+
+        var (code, err) = session.WaitForCallbackAsync(CancellationToken.None).GetAwaiter().GetResult();
+        AssertEq("4/0ALoopbackGood99", code);
+        Assert(err is null, $"不应有错误：{err}");
+
+        // 5. Manual callback submission validates state and resolves waiter
+        using var manualSession = new AntigravityOAuthLoopbackSession(AntigravityOAuthService.StandardClientKey, env.AppData);
+        Assert(!manualSession.TrySubmitManualInput("http://localhost:9999/oauth-callback?state=mismatch&code=4%2F0AX", out var mismatchErr),
+            "state 不匹配时应拒绝手动回调");
+        Assert(mismatchErr.Contains("state", StringComparison.OrdinalIgnoreCase), mismatchErr);
+
+        Assert(manualSession.TrySubmitManualInput($"http://localhost:9999/oauth-callback?state={manualSession.State}&code=4%2F0AManualOk88", out var okErr), okErr);
+        var (manualCode, _) = manualSession.WaitForCallbackAsync(CancellationToken.None).GetAwaiter().GetResult();
+        AssertEq("4/0AManualOk88", manualCode);
+    }
+
+    private static void AntigravityCockpitGuardsScopeKeyringLimitAndProcessFilter()
+    {
+        // 1. Scope check (aicode)
+        Assert(!AntigravityOAuthService.ScopeLacksAiCode(null), "未知 scope 不应误报缺失");
+        Assert(AntigravityOAuthService.ScopeLacksAiCode("openid email https://www.googleapis.com/auth/cloud-platform"), "缺少 aicode 应被检测");
+        Assert(!AntigravityOAuthService.ScopeLacksAiCode("openid email https://www.googleapis.com/auth/aicode"), "包含 aicode 时应通过");
+
+        // 2. Transient error access_token reuse guard
+        var soon = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds();
+        var expired = DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds();
+        Assert(AntigravityOAuthService.CanReuseAccessTokenOnRefreshError("ya29.valid", soon, "HTTP 503 Service Unavailable"),
+            "临时网络/5xx 故障且令牌剩余 >30s 时应允许复用");
+        Assert(!AntigravityOAuthService.CanReuseAccessTokenOnRefreshError("ya29.valid", soon, "OAuth 错误 (invalid_grant)"),
+            "invalid_grant 不可复用旧令牌");
+        Assert(!AntigravityOAuthService.CanReuseAccessTokenOnRefreshError("ya29.expired", expired, "HTTP 503"),
+            "已过期令牌不可复用");
+
+        // 3. Windows Keyring 2560-byte payload guard (drops id_token when oversized)
+        var oversized = new AntigravityAccountRecord
+        {
+            Email = "big@gmail.com",
+            AccessToken = "ya29." + new string('a', 300),
+            RefreshToken = "1//0e" + new string('r', 200),
+            IdToken = "eyJ." + new string('x', 2400),
+            ExpiryTimestampSeconds = soon
+        };
+        var trimmedPayload = AntigravityCredentialStore.BuildKeyringPayloadJson(oversized);
+        Assert(Encoding.UTF8.GetByteCount(trimmedPayload) <= 2560, "Keyring JSON 字节数必须不超过 Windows 2560B 上限");
+        Assert(!trimmedPayload.Contains("\"id_token\":", StringComparison.Ordinal), "超限时应自动省略 id_token");
+
+        var compact = new AntigravityAccountRecord
+        {
+            Email = "small@gmail.com",
+            AccessToken = "ya29.short",
+            RefreshToken = "1//0eShort",
+            IdToken = "eyJ.short",
+            ExpiryTimestampSeconds = soon
+        };
+        var compactPayload = AntigravityCredentialStore.BuildKeyringPayloadJson(compact);
+        Assert(compactPayload.Contains("\"id_token\":", StringComparison.Ordinal), "未超限时应保留 id_token");
+
+        // 4. Placeholder project_id filtering
+        Assert(AntigravityVault.NormalizeProjectId("aicode-consumers") is null, "应过滤占位项目 aicode-consumers");
+        AssertEq("real-gcp-proj-1", AntigravityVault.NormalizeProjectId("  real-gcp-proj-1 "));
+
+        // 5. Default vs isolated multi-instance & main-process command line discrimination + CDP debug args preservation
+        Assert(AntigravityDesktopController.IsDefaultProfileCommandLine("\"C:\\Users\\H\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe\""),
+            "默认客户端命令行应识别为默认实例");
+        Assert(!AntigravityDesktopController.IsDefaultProfileCommandLine("\"C:\\Users\\H\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe\" --user-data-dir=\"C:\\Users\\H\\AppData\\Local\\FtcSwitcher\\instances\\inst1\\userdata\""),
+            "带 --user-data-dir 的多开实例不得被当作默认实例关闭");
+        Assert(AntigravityDesktopController.IsMainProcessCommandLine("\"C:\\Users\\H\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe\" --remote-debugging-port=0"),
+            "携带 --remote-debugging-port=0 的主进程应被识别为主进程");
+        Assert(!AntigravityDesktopController.IsMainProcessCommandLine("\"C:\\Users\\H\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe\" --type=renderer"),
+            "renderer 子进程不得识别为主进程");
+        Assert(!AntigravityDesktopController.IsMainProcessCommandLine("\"C:\\Users\\H\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe\" --import=file:///C:/sidecar_sdk/register_loader.js main.mjs"),
+            "sidecar Node 进程不得识别为主进程");
+
+        var prismArgs = AntigravityDesktopController.ExtractSafeRestartDebugArgs(["--remote-debugging-port=0"]);
+        AssertEq(1, prismArgs.Count);
+        AssertEq("--remote-debugging-port=0", prismArgs[0]);
+
+        var customCdp = AntigravityDesktopController.ExtractSafeRestartDebugArgs(["--remote-debugging-port=9222", "--remote-debugging-address=127.0.0.1", "--", "--remote-debugging-address=0.0.0.0"]);
+        AssertEq(2, customCdp.Count);
+        AssertEq("--remote-debugging-port=9222", customCdp[0]);
+        AssertEq("--remote-debugging-address=127.0.0.1", customCdp[1]);
+
+        AssertEq(0, AntigravityDesktopController.ExtractSafeRestartDebugArgs(["--remote-debugging-port=9222", "--remote-debugging-address=0.0.0.0"]).Count);
+        AssertEq(0, AntigravityDesktopController.ExtractSafeRestartDebugArgs(["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=49152"]).Count);
+        AssertEq(0, AntigravityDesktopController.ExtractSafeRestartDebugArgs(["--remote-debugging-port=9222", "--remote-debugging-pipe"]).Count);
+
+        // Verify real Windows shortcut (.lnk) reading works even on MTA background threads (Task.Run)
+        var userDesktopShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Antigravity.lnk");
+        var installedExe = AntigravityDesktopController.FindInstalledExecutablePath();
+        if (File.Exists(userDesktopShortcut) && !string.IsNullOrWhiteSpace(installedExe))
+        {
+            var (lnkOk, lnkArgs) = Task.Run(() =>
+            {
+                var ok = AntigravityDesktopController.TryReadWindowsShortcut(userDesktopShortcut, out _, out var rawArgs);
+                return (ok, rawArgs);
+            }).GetAwaiter().GetResult();
+            Assert(lnkOk, "应在后台线程正确解析 Antigravity.lnk 快捷方式");
+            if (!string.IsNullOrWhiteSpace(lnkArgs) && lnkArgs.Contains("--remote-debugging-port=", StringComparison.OrdinalIgnoreCase))
+            {
+                var recovered = Task.Run(() => AntigravityDesktopController.ReadShortcutRestartDebugArgs(installedExe, [userDesktopShortcut]))
+                    .GetAwaiter().GetResult();
+                Assert(recovered.Any(a => a.StartsWith("--remote-debugging-port=", StringComparison.OrdinalIgnoreCase)),
+                    "当快捷方式带有 --remote-debugging-port 时重启必须完整保留该参数");
+            }
+        }
+
+        // 6. SwitcherSettings migration (Version < 3 -> PreferHotSwitchAntigravity = false)
+        using var env = new TestEnv(null);
+        Directory.CreateDirectory(env.AppData);
+        File.WriteAllText(SwitcherSettings.GetSettingsPath(env.AppData),
+            "{\"Version\":1,\"PreferHotSwitchAntigravity\":true,\"AutoRestartAntigravity\":true}",
+            new UTF8Encoding(false));
+        var migrated = SwitcherSettings.Load(env.AppData);
+        AssertEq(3, migrated.Version);
+        Assert(!migrated.PreferHotSwitchAntigravity, "旧版 settings 迁移后应关闭默认热切号");
+        Assert(migrated.AutoRestartAntigravity, "应保留自动重启选项");
+
+        // 7. Idle expired 1h access_token with valid refresh_token in local credential store must NOT be flagged 待授权
+        var agRoot = Path.Combine(env.Root, "ag-idle-expired");
+        var agPaths = new AntigravityEnvironmentPaths(agRoot);
+        var idleRec = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+        {
+            Email = "idle@gmail.com",
+            AccessToken = "ya29.expired-while-idle",
+            RefreshToken = "1//0eIdleValidRefresh99999999999",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeSeconds()
+        }, env.AppData);
+        Assert(AntigravityCredentialStore.ApplyAccountCredentials(idleRec, agPaths).Success, "应写入隔离空闲凭据");
+        migrated.SelectedAntigravityAccountKey = idleRec.AccountKey;
+        var idleStatus = AntigravitySwitchCoordinator.QueryStatusAsync(
+            migrated, agRoot, env.AppData, probeQuotaLive: false, checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(idleStatus.HasUsableLocalCredential && idleStatus.IsHealthy,
+            "本机存在有效 refresh_token + 已写出的 access_token 时（即使 1h 令牌空闲过期）不得误报待授权");
     }
 
     private static void MultiInstancePrepareCodexAndAntigravityAndCliList()
@@ -1596,6 +2044,249 @@ internal static class TestProgram
             dlgBmp.Save(addDialogOutputPath, System.Drawing.Imaging.ImageFormat.Png);
             addDlg.Close();
             Console.WriteLine($"Rendered add-account preview: {addDialogOutputPath}");
+        }
+    }
+
+    private static void TokenUsageThirtyDayScannerDashboardAndCliTest()
+    {
+        using var env = new TestEnv(null);
+        var fixedNow = new DateTime(2026, 12, 7, 11, 30, 0, DateTimeKind.Local);
+
+        // 1. Verify Antigravity Protobuf usage decoder zero-double-counting invariant (f3 = f9 + f10)
+        byte[] EncodeVarint(ulong v)
+        {
+            var bytes = new List<byte>();
+            while (true)
+            {
+                if ((v & ~0x7FUL) == 0) { bytes.Add((byte)v); break; }
+                bytes.Add((byte)((v & 0x7F) | 0x80));
+                v >>= 7;
+            }
+            return bytes.ToArray();
+        }
+        byte[] VarintField(uint field, ulong v) => [.. EncodeVarint((field << 3) | 0), .. EncodeVarint(v)];
+        byte[] BytesField(uint field, byte[] payload) => [.. EncodeVarint((field << 3) | 2), .. EncodeVarint((ulong)payload.Length), .. payload];
+
+        var usageImplicitOut = new byte[0]
+            .Concat(VarintField(1, 1427)) // gemini-4-carbon-high
+            .Concat(VarintField(2, 1000)) // input
+            .Concat(VarintField(3, 500))  // raw_combined_output = thinking(300) + output(200)
+            .Concat(VarintField(5, 9000)) // cache_read
+            .Concat(VarintField(9, 300))  // thinking
+            .ToArray();
+        var parsedImplicit = TokenUsageService.TryParseUsageProto(usageImplicitOut);
+        Assert(parsedImplicit.HasValue, "应解析 Antigravity usage protobuf");
+        AssertEq(1000UL, parsedImplicit!.Value.InputTokens);
+        AssertEq(200UL, parsedImplicit.Value.OutputTokens);
+        AssertEq(300UL, parsedImplicit.Value.ThinkingTokens);
+        AssertEq(9000UL, parsedImplicit.Value.CacheReadTokens);
+
+        // 2. Build a synthetic Antigravity conversation SQLite DB with 1 turn inside 30d & 1 turn 45 days ago
+        var agDataDir = Path.Combine(env.Root, "ag-data");
+        var agConvsDir = Path.Combine(agDataDir, "conversations");
+        Directory.CreateDirectory(agConvsDir);
+        var convDb = Path.Combine(agConvsDir, "conv-demo.db");
+
+        var tsRecent = new DateTimeOffset(fixedNow.AddDays(-2)).ToUnixTimeSeconds();
+        var tsOld = new DateTimeOffset(fixedNow.AddDays(-45)).ToUnixTimeSeconds();
+        byte[] MakeStepMeta(long unixSecs, byte[] usageBlob)
+        {
+            var tsProto = VarintField(1, (ulong)unixSecs);
+            return [.. BytesField(1, tsProto), .. BytesField(9, usageBlob)];
+        }
+
+        // Write `steps` and `gen_metadata` via winsqlite3 directly
+        var createSql = "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);" +
+                        "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);";
+        SeedAntigravityConversationDb(
+            convDb,
+            createSql,
+            [
+                (0, 15, MakeStepMeta(tsRecent, usageImplicitOut)),
+                (1, 15, MakeStepMeta(tsOld, usageImplicitOut))
+            ]);
+
+        var ag30 = TokenUsageService.QueryUsage(
+            TokenUsageSourceFilter.Antigravity,
+            TokenUsageRangePreset.Days30,
+            antigravityDataDirOverride: agDataDir,
+            codexHomeOverride: env.CodexHome,
+            appDataOverride: env.AppData,
+            nowLocalOverride: fixedNow);
+        AssertEq(30, ag30.Series.Count);
+        AssertEq(1, ag30.TotalTurns);
+        AssertEq(10500UL, ag30.Totals.TotalTokens);
+        AssertEq(90.0, ag30.Totals.CacheHitRatePercent ?? -1);
+        AssertEq(1, ag30.ByModel.Count);
+        AssertEq("Gemini 4 Carbon (High)", ag30.ByModel[0].DisplayName);
+
+        // Second query hits incremental fingerprint cache
+        var ag30Cached = TokenUsageService.QueryUsage(
+            TokenUsageSourceFilter.Antigravity,
+            TokenUsageRangePreset.Days30,
+            antigravityDataDirOverride: agDataDir,
+            codexHomeOverride: env.CodexHome,
+            appDataOverride: env.AppData,
+            nowLocalOverride: fixedNow);
+        AssertEq(1, ag30Cached.CacheHits);
+        AssertEq(10500UL, ag30Cached.Totals.TotalTokens);
+
+        // Range `All` includes the 45-day-old turn too (2 turns = 21000 tokens)
+        var agAll = TokenUsageService.QueryUsage(
+            TokenUsageSourceFilter.Antigravity,
+            TokenUsageRangePreset.All,
+            antigravityDataDirOverride: agDataDir,
+            codexHomeOverride: env.CodexHome,
+            appDataOverride: env.AppData,
+            nowLocalOverride: fixedNow);
+        AssertEq(2, agAll.TotalTurns);
+        AssertEq(21000UL, agAll.Totals.TotalTokens);
+
+        // 3. Verify Codex JSONL rollout scanning: deduplicates identical snapshots and splits cached/reasoning cleanly
+        var sessDir = Path.Combine(env.CodexHome, "sessions", "2026", "12", "07");
+        Directory.CreateDirectory(sessDir);
+        var recentIso = new DateTimeOffset(fixedNow.AddHours(-1)).ToUniversalTime().ToString("O");
+        var oldIso = new DateTimeOffset(fixedNow.AddDays(-40)).ToUniversalTime().ToString("O");
+        var rolloutPath = Path.Combine(sessDir, "rollout-demo.jsonl");
+        var dupLine = "{\"timestamp\":\"" + recentIso + "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":5000,\"cached_input_tokens\":4000,\"output_tokens\":200,\"reasoning_output_tokens\":80},\"last_token_usage\":{\"input_tokens\":5000,\"cached_input_tokens\":4000,\"output_tokens\":200,\"reasoning_output_tokens\":80}}}}";
+        var oldLine = "{\"timestamp\":\"" + oldIso + "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":100,\"reasoning_output_tokens\":0}}}}";
+        File.WriteAllLines(rolloutPath,
+        [
+            "{\"timestamp\":\"" + recentIso + "\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.2-sol\"}}",
+            dupLine,
+            dupLine, // duplicate consecutive snapshot must NOT be double counted
+            oldLine
+        ], new UTF8Encoding(false));
+
+        var codex30 = TokenUsageService.QueryUsage(
+            TokenUsageSourceFilter.Codex,
+            TokenUsageRangePreset.Days30,
+            antigravityDataDirOverride: agDataDir,
+            codexHomeOverride: env.CodexHome,
+            appDataOverride: env.AppData,
+            nowLocalOverride: fixedNow);
+        AssertEq(30, codex30.Series.Count);
+        AssertEq(1, codex30.TotalTurns);
+        AssertEq(1000UL, codex30.Totals.InputTokens);      // 5000 - 4000 uncached
+        AssertEq(4000UL, codex30.Totals.CacheReadTokens);
+        AssertEq(120UL, codex30.Totals.OutputTokens);      // 200 - 80 pure output
+        AssertEq(80UL, codex30.Totals.ThinkingTokens);
+        AssertEq(5200UL, codex30.Totals.TotalTokens);      // exact match: 5000 + 200
+
+        // 4. Verify CLI `--token-usage` JSON output
+        using var cliOut = new StringWriter();
+        var rc = Program.ExecuteCliAsync(CliOptions.Parse(
+            ["--token-usage", "--source", "all", "--range", "30d", "--ag-data-dir", agDataDir, "--codex-home", env.CodexHome, "--appdata", env.AppData]), cliOut)
+            .GetAwaiter().GetResult();
+        AssertEq(0, rc);
+        Assert(cliOut.ToString().Contains("\"totalTokens\"", StringComparison.Ordinal), "CLI --token-usage 应输出汇总 JSON");
+
+        // 5. Verify embedded app icon, tray icons, TokenUsageForm Light & Dark rendering, and Flyout usage strip click
+        var appIcon = TrayIconFactory.GetAppWindowIcon();
+        Assert(appIcon is not null && appIcon.Width > 0 && appIcon.Height > 0, "应能从嵌入资源加载应用窗口图标");
+        foreach (var appTarget in new[] { SwitcherAppTarget.Antigravity, SwitcherAppTarget.Codex })
+        foreach (var modeKind in new[] { CodexModeKind.ChatGptAccount, CodexModeKind.CustomGateway })
+        foreach (var isHealthy in new[] { true, false })
+        {
+            var trayIco = TrayIconFactory.GetCachedAppIcon(appTarget, modeKind, isHealthy);
+            Assert(trayIco.Width == 32 && trayIco.Height == 32, "托盘图标应渲染为 32x32");
+        }
+
+        foreach (var pal in new[] { SwitcherPalette.Light, SwitcherPalette.Dark })
+        {
+            using var dlg = new TokenUsageForm(pal, TokenUsageSourceFilter.Antigravity, TokenUsageRangePreset.Days30, agDataDir, env.CodexHome, env.AppData, ag30);
+            _ = dlg.Handle;
+            using var bmp = new Bitmap(dlg.Width, dlg.Height);
+            dlg.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+        }
+
+        const System.Reflection.BindingFlags privateInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var agToday = TokenUsageService.QueryUsage(
+            TokenUsageSourceFilter.Antigravity,
+            TokenUsageRangePreset.Today,
+            agDataDir,
+            env.CodexHome,
+            env.AppData,
+            forceRescan: false);
+        Assert(agToday.IsHourly && agToday.Series.Count == 24, "今天范围应生成 24 小时序列");
+
+        var flyoutSettings = new SwitcherSettings { TokenUsageRange = TokenUsageRangePreset.Days30 };
+        using var flyout = new SwitcherFlyoutForm();
+        _ = flyout.Handle;
+        flyout.SelectTab(FlyoutSectionTab.Antigravity);
+        flyout.BindState(null, flyoutSettings, SwitcherPalette.Light, isBusy: false, agUsage: ag30);
+
+        TokenUsageRangePreset? changedRange = null;
+        (TokenUsageSourceFilter Source, TokenUsageRangePreset Range)? requestedDetail = null;
+        flyout.TokenUsageRangeChanged += (_, r) => changedRange = r;
+        flyout.TokenUsageRequested += (_, req) => requestedDetail = req;
+
+        var stripRect = (Rectangle)typeof(SwitcherFlyoutForm).GetField("_usageStripRect", privateInstance)!.GetValue(flyout)!;
+        var rangePills = ((TokenUsageRangePreset Value, string Label, Rectangle Rect)[])typeof(SwitcherFlyoutForm)
+            .GetField("_usageRangePills", privateInstance)!.GetValue(flyout)!;
+        Assert(!stripRect.IsEmpty && rangePills.Length == 5, "反重力面板应布局带 5 档日期切换的 Token 用量卡片");
+
+        // Clicking the "今天" pill should switch range without opening the detail dialog
+        var todayPill = rangePills[0];
+        AssertEq(TokenUsageRangePreset.Today, todayPill.Value);
+        var onMouseUp = typeof(SwitcherFlyoutForm).GetMethod("OnMouseUp", privateInstance)!;
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, todayPill.Rect.Left + 8, todayPill.Rect.Top + 8, 0)]);
+        AssertEq<TokenUsageRangePreset?>(TokenUsageRangePreset.Today, changedRange);
+        Assert(requestedDetail is null, "点击日期切换胶囊不应弹出详情窗口");
+
+        // Re-bind Today report and render both Light and Dark flyouts
+        flyoutSettings.TokenUsageRange = TokenUsageRangePreset.Today;
+        foreach (var pal in new[] { SwitcherPalette.Light, SwitcherPalette.Dark })
+        {
+            flyout.BindState(null, flyoutSettings, pal, isBusy: false, agUsage: agToday);
+            using var flyBmp = new Bitmap(flyout.Width, flyout.Height);
+            flyout.DrawToBitmap(flyBmp, new Rectangle(0, 0, flyBmp.Width, flyBmp.Height));
+        }
+
+        // Clicking the summary row (outside date pills) should open detail dialog at Today range
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, stripRect.Left + 24, stripRect.Bottom - 10, 0)]);
+        Assert(requestedDetail.HasValue, "点击摘要区域应打开 Token 详情窗口");
+        AssertEq(TokenUsageSourceFilter.Antigravity, requestedDetail!.Value.Source);
+        AssertEq(TokenUsageRangePreset.Today, requestedDetail.Value.Range);
+    }
+
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_prepare_v2(IntPtr db, byte[] zSql, int nByte, out IntPtr ppStmt, out IntPtr pzTail);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_bind_int64(IntPtr stmt, int index, long value);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_bind_blob(IntPtr stmt, int index, byte[] value, int nBytes, IntPtr destructor);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_step(IntPtr stmt);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_finalize(IntPtr stmt);
+
+    private static void SeedAntigravityConversationDb(string dbPath, string ddl, IEnumerable<(int Idx, int StepType, byte[] Meta)> rows)
+    {
+        AssertEq(0, sqlite3_open_v2(Encoding.UTF8.GetBytes(dbPath + "\0"), out var db, 0x06, IntPtr.Zero));
+        try
+        {
+            AssertEq(0, sqlite3_exec(db, Encoding.UTF8.GetBytes(ddl + "\0"), IntPtr.Zero, IntPtr.Zero, out _));
+            foreach (var (idx, stepType, meta) in rows)
+            {
+                AssertEq(0, sqlite3_prepare_v2(db, Encoding.UTF8.GetBytes("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?1, ?2, 1, ?3);\0"), -1, out var stmt, out _));
+                try
+                {
+                    sqlite3_bind_int64(stmt, 1, idx);
+                    sqlite3_bind_int64(stmt, 2, stepType);
+                    sqlite3_bind_blob(stmt, 3, meta, meta.Length, new IntPtr(-1));
+                    AssertEq(101, sqlite3_step(stmt));
+                }
+                finally
+                {
+                    sqlite3_finalize(stmt);
+                }
+            }
+        }
+        finally
+        {
+            sqlite3_close(db);
         }
     }
 
