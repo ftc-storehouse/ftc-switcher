@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
 using SaveFileDialog = System.Windows.Forms.SaveFileDialog;
@@ -1043,39 +1044,105 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private static void BringDialogToForeground(Form form)
+    {
+        if (form.IsDisposed) return;
+
+        if (form.WindowState == FormWindowState.Minimized)
+        {
+            form.WindowState = FormWindowState.Normal;
+        }
+
+        // Ensure window is visible on an active monitor working area (prevents off-screen stuck windows).
+        var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        if (!form.Visible)
+        {
+            var x = workArea.Left + Math.Max(0, (workArea.Width - form.Width) / 2);
+            var y = workArea.Top + Math.Max(0, (workArea.Height - form.Height) / 2);
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(x, y);
+            form.Show();
+        }
+        else if (!workArea.IntersectsWith(form.Bounds))
+        {
+            var x = workArea.Left + Math.Max(0, (workArea.Width - form.Width) / 2);
+            var y = workArea.Top + Math.Max(0, (workArea.Height - form.Height) / 2);
+            form.Location = new Point(x, y);
+        }
+
+        var prevTopMost = form.TopMost;
+        try
+        {
+            form.TopMost = true;
+            form.BringToFront();
+            form.Activate();
+            if (form.IsHandleCreated)
+            {
+                _ = SetForegroundWindow(form.Handle);
+            }
+        }
+        finally
+        {
+            form.TopMost = prevTopMost;
+        }
+    }
+
     // ==================== Gemini Quota Relay Actions ====================
 
     private void OpenGeminiRelayDialog(bool autoTriggered)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
 
-        if (_geminiRelayForm is { IsDisposed: false })
+        _flyoutForm.SuppressAutoClose = true;
+        try
         {
-            if (_geminiRelayForm.WindowState == FormWindowState.Minimized)
+            Form targetForm;
+            if (_geminiRelayForm is { IsDisposed: false })
             {
-                _geminiRelayForm.WindowState = FormWindowState.Normal;
+                targetForm = _geminiRelayForm;
+            }
+            else
+            {
+                var form = new GeminiRelayForm(_settings, _palette, _geminiMcpServer, _appDataOverride, autoTriggered);
+                form.FormClosed += (_, _) =>
+                {
+                    if (ReferenceEquals(_geminiRelayForm, form))
+                    {
+                        _geminiRelayForm = null;
+                    }
+
+                    SyncUiFromStatus();
+                };
+                _geminiRelayForm = form;
+                targetForm = form;
             }
 
-            _geminiRelayForm.Show();
-            _geminiRelayForm.BringToFront();
-            _geminiRelayForm.Activate();
-            return;
+            // Show target BEFORE hiding flyout so our process never drops foreground ownership mid-transition,
+            // then reinforce foreground activation after both flyout hide and any ContextMenuStrip teardown.
+            BringDialogToForeground(targetForm);
+            _flyoutForm.Hide();
+            BringDialogToForeground(targetForm);
+            _uiContext.Post(_ =>
+            {
+                if (Volatile.Read(ref _disposed) == 0 && !targetForm.IsDisposed && targetForm.Visible)
+                {
+                    BringDialogToForeground(targetForm);
+                }
+            }, null);
         }
-
-        _flyoutForm.Hide();
-        var form = new GeminiRelayForm(_settings, _palette, _geminiMcpServer, _appDataOverride, autoTriggered);
-        form.FormClosed += (_, _) =>
+        catch (Exception ex)
         {
-            if (ReferenceEquals(_geminiRelayForm, form))
-            {
-                _geminiRelayForm = null;
-            }
-
-            SyncUiFromStatus();
-        };
-        _geminiRelayForm = form;
-        form.Show();
-        form.Activate();
+            SyncFlyout($"打开 Gemini 接力台失败：{ex.Message}");
+            _trayIcon.ShowBalloonTip(4000, "Gemini 接力台打开失败", ex.Message, ToolTipIcon.Error);
+        }
+        finally
+        {
+            _flyoutForm.SuppressAutoClose = false;
+        }
     }
 
     // ==================== Token Usage Dashboard & Flyout Range Switcher ====================

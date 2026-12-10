@@ -1953,6 +1953,29 @@ internal static class TestProgram
 
         var takeback = GeminiRelayService.BuildTakebackSummaryForAntigravity(wsDir);
         Assert(takeback.Contains("HANDOFF.md", StringComparison.Ordinal), "交回反重力回执应附带 HANDOFF.md 摘要");
+
+        // Verify Windows Terminal interactive launch avoids `;` command-splitting and preserves Unicode prompt via -EncodedCommand
+        var wtPsi = GeminiRelayService.BuildInteractiveGeminiCliStartInfo(
+            wsDir,
+            @"C:\Users\Test\AppData\Roaming\npm\gemini.cmd",
+            "auto_edit",
+            "gemini-2.5-pro",
+            "请先阅读 HANDOFF.md 并继续执行",
+            @"C:\Windows\System32\wt.exe");
+        Assert(!wtPsi.Arguments.Contains(';', StringComparison.Ordinal), "wt.exe 参数不得包含未转义分号，否则会被 Windows Terminal 拆分成非法子命令");
+        Assert(wtPsi.Arguments.Contains("-- powershell.exe -NoExit -EncodedCommand ", StringComparison.Ordinal), wtPsi.Arguments);
+        var encodedIdx = wtPsi.Arguments.IndexOf("-EncodedCommand ", StringComparison.Ordinal) + "-EncodedCommand ".Length;
+        var decodedPs = Encoding.Unicode.GetString(Convert.FromBase64String(wtPsi.Arguments[encodedIdx..].Trim()));
+        Assert(decodedPs.Contains(@"& 'C:\Users\Test\AppData\Roaming\npm\gemini.cmd'", StringComparison.Ordinal), decodedPs);
+        Assert(decodedPs.Contains("--approval-mode auto_edit -m 'gemini-2.5-pro' -i '请先阅读 HANDOFF.md 并继续执行'", StringComparison.Ordinal), decodedPs);
+
+        // Verify GeminiRelayForm constructs instantaneously on STA thread without synchronous transcript/git blocking
+        var formSw = System.Diagnostics.Stopwatch.StartNew();
+        using var mcp = new GeminiWebMcpServer();
+        using var relayForm = new GeminiRelayForm(new SwitcherSettings(), SwitcherPalette.Current(), mcp, env.AppData, autoTriggeredByQuotaZero: false);
+        formSw.Stop();
+        Assert(relayForm.ClientSize.Width >= 700 && relayForm.ClientSize.Height >= 600, "Gemini 接力台窗口尺寸应有效");
+        Assert(formSw.ElapsedMilliseconds < 1500, $"Gemini 接力台构造不应同步阻塞 I/O（耗时 {formSw.ElapsedMilliseconds}ms）");
     }
 
     private static void GeminiWebMcpServerProtocolAndPathSandboxTest()

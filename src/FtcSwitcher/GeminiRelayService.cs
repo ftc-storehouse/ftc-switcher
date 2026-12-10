@@ -66,11 +66,13 @@ internal static class GeminiRelayService
 
     private static readonly Regex WindowsPathRegex = new(
         @"(?<path>[A-Za-z]:\\(?:[^\\/:*?""<>|\r\n\s]+\\){1,8}[^\\/:*?""<>|\r\n\s]+)",
-        RegexOptions.Compiled);
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
 
     private static readonly Regex FileUriRegex = new(
         @"file:///(?<path>[A-Za-z]:/[^\s\)\]\""'<>#]+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(250));
 
     public static string ResolveAntigravityBrainRoot(string? brainRootOverride = null)
     {
@@ -183,7 +185,7 @@ internal static class GeminiRelayService
                         lastModel = model;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(content))
+                    if (!string.IsNullOrWhiteSpace(content) && pathCandidates.Count < 60)
                     {
                         CollectWorkspacePathHints(content, pathCandidates);
                     }
@@ -494,41 +496,38 @@ internal static class GeminiRelayService
                 "未检测到本机 Gemini CLI（gemini）。请先安装：npm install -g @google/gemini-cli，或改用「Gemini 网页版接力」/「Gemini API 接力」。");
         }
 
-        var packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
-        var modeArg = approvalMode is "default" or "auto_edit" or "yolo" or "plan" ? approvalMode : "auto_edit";
-        var modelFlag = string.IsNullOrWhiteSpace(model) ? string.Empty : $" -m \"{model.Trim().Replace("\"", string.Empty)}\"";
-        var initialPrompt = "请先阅读当前目录下的 HANDOFF.md（反重力额度耗尽后的任务交接快照），确认当前进度与未完成项后，直接继续执行其中的下一步任务。完成后更新 HANDOFF.md 底部的交回回执。";
-
-        // Build clean PowerShell command so Gemini CLI opens in an interactive console at workspacePath.
-        var escapedDir = packet.WorkspacePath.Replace("'", "''");
-        var escapedPrompt = initialPrompt.Replace("'", "''");
-        var psCommand = $"Set-Location -LiteralPath '{escapedDir}'; gemini --approval-mode {modeArg}{modelFlag} -i '{escapedPrompt}'";
-
+        GeminiRelayPacket? packet = null;
         try
         {
+            packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
+            var modeArg = approvalMode is "default" or "auto_edit" or "yolo" or "plan" ? approvalMode : "auto_edit";
+            var initialPrompt = "请先阅读当前目录下的 HANDOFF.md（反重力额度耗尽后的任务交接快照），确认当前进度与未完成项后，直接继续执行其中的下一步任务。完成后更新 HANDOFF.md 底部的交回回执。";
             var wtExe = ResolveExecutableInPath("wt.exe");
-            ProcessStartInfo psi;
-            if (!string.IsNullOrWhiteSpace(wtExe))
+            var psi = BuildInteractiveGeminiCliStartInfo(
+                packet.WorkspacePath,
+                geminiExe,
+                modeArg,
+                model,
+                initialPrompt,
+                wtExe);
+
+            Process? proc = null;
+            try
             {
-                psi = new ProcessStartInfo
-                {
-                    FileName = wtExe,
-                    Arguments = $"-d \"{packet.WorkspacePath}\" powershell -NoExit -Command \"{psCommand.Replace("\"", "\\\"")}\"",
-                    UseShellExecute = true
-                };
+                proc = Process.Start(psi);
             }
-            else
+            catch when (!string.IsNullOrWhiteSpace(wtExe))
             {
-                psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoExit -Command \"{psCommand.Replace("\"", "\\\"")}\"",
-                    WorkingDirectory = packet.WorkspacePath,
-                    UseShellExecute = true
-                };
+                var fallbackPsi = BuildInteractiveGeminiCliStartInfo(
+                    packet.WorkspacePath,
+                    geminiExe,
+                    modeArg,
+                    model,
+                    initialPrompt,
+                    wtExecutablePath: null);
+                proc = Process.Start(fallbackPsi);
             }
 
-            var proc = Process.Start(psi);
             return new GeminiRelayActionResult(
                 true,
                 $"已生成 HANDOFF.md 并启动 Gemini CLI 交互接力（审批模式：{modeArg}）。",
@@ -539,6 +538,65 @@ internal static class GeminiRelayService
         {
             return new GeminiRelayActionResult(false, $"启动 Gemini CLI 失败：{ex.Message}", Packet: packet);
         }
+    }
+
+    internal static ProcessStartInfo BuildInteractiveGeminiCliStartInfo(
+        string workspacePath,
+        string geminiExecutablePath,
+        string approvalMode,
+        string? model,
+        string initialPrompt,
+        string? wtExecutablePath)
+    {
+        var encodedCommand = BuildGeminiCliEncodedPowerShellCommand(
+            workspacePath,
+            geminiExecutablePath,
+            approvalMode,
+            model,
+            promptFlag: "-i",
+            promptText: initialPrompt);
+
+        if (!string.IsNullOrWhiteSpace(wtExecutablePath))
+        {
+            return new ProcessStartInfo
+            {
+                FileName = wtExecutablePath,
+                Arguments = $"-d \"{workspacePath}\" -- powershell.exe -NoExit -EncodedCommand {encodedCommand}",
+                UseShellExecute = true
+            };
+        }
+
+        return new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = $"-NoExit -EncodedCommand {encodedCommand}",
+            WorkingDirectory = workspacePath,
+            UseShellExecute = true
+        };
+    }
+
+    internal static string BuildGeminiCliEncodedPowerShellCommand(
+        string workspacePath,
+        string geminiExecutablePath,
+        string approvalMode,
+        string? model,
+        string promptFlag,
+        string promptText)
+    {
+        var modeArg = approvalMode is "default" or "auto_edit" or "yolo" or "plan" ? approvalMode : "auto_edit";
+        var escapedDir = workspacePath.Replace("'", "''");
+        var escapedExe = geminiExecutablePath.Replace("'", "''");
+        var escapedPrompt = promptText.Replace("'", "''");
+        var modelArg = string.IsNullOrWhiteSpace(model)
+            ? string.Empty
+            : $" -m '{model.Trim().Replace("'", "''")}'";
+
+        var script =
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n" +
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n" +
+            $"Set-Location -LiteralPath '{escapedDir}'\r\n" +
+            $"& '{escapedExe}' --approval-mode {modeArg}{modelArg} {promptFlag} '{escapedPrompt}'";
+        return Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
     }
 
     public static async Task<GeminiRelayActionResult> RunGeminiCliHeadlessRelayAsync(
@@ -555,19 +613,23 @@ internal static class GeminiRelayService
             return new GeminiRelayActionResult(false, "未检测到本机 Gemini CLI（gemini）。");
         }
 
-        var packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
-        var modeArg = approvalMode is "default" or "auto_edit" or "yolo" or "plan" ? approvalMode : "auto_edit";
-        var modelFlag = string.IsNullOrWhiteSpace(model) ? string.Empty : $" -m \"{model.Trim().Replace("\"", string.Empty)}\"";
-        var prompt = "请先阅读当前目录下的 HANDOFF.md（反重力额度耗尽后的任务交接快照），然后直接继续完成第 4 节的下一步任务，并更新 HANDOFF.md 底部的交回回执，最后简明汇报完成结果。";
-
+        GeminiRelayPacket? packet = null;
         try
         {
-            var escapedDir = packet.WorkspacePath.Replace("'", "''");
-            var escapedPrompt = prompt.Replace("'", "''");
+            packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
+            var prompt = "请先阅读当前目录下的 HANDOFF.md（反重力额度耗尽后的任务交接快照），然后直接继续完成第 4 节的下一步任务，并更新 HANDOFF.md 底部的交回回执，最后简明汇报完成结果。";
+            var encodedCommand = BuildGeminiCliEncodedPowerShellCommand(
+                packet.WorkspacePath,
+                geminiExe,
+                approvalMode,
+                model,
+                promptFlag: "-p",
+                promptText: prompt);
+
             var psi = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Set-Location -LiteralPath '{escapedDir}'; gemini --approval-mode {modeArg}{modelFlag} -p '{escapedPrompt}'\"",
+                Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encodedCommand}",
                 WorkingDirectory = packet.WorkspacePath,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -629,24 +691,25 @@ internal static class GeminiRelayService
                 "未检测到 GEMINI_API_KEY。请在下方输入 Google AI Studio API Key 或设置系统环境变量 GEMINI_API_KEY。");
         }
 
-        var packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
-        var safeModel = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-pro" : model.Trim();
-        var endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(safeModel)}:generateContent?key={Uri.EscapeDataString(apiKey)}";
-
-        var reqBody = JsonSerializer.Serialize(new
-        {
-            contents = new[]
-            {
-                new
-                {
-                    role = "user",
-                    parts = new[] { new { text = packet.ClipboardPrompt } }
-                }
-            }
-        });
-
+        GeminiRelayPacket? packet = null;
         try
         {
+            packet = BuildAndWriteHandoffPacket(workspacePath, session, nextTaskInstruction, writeFile: true);
+            var safeModel = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-pro" : model.Trim();
+            var endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(safeModel)}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+
+            var reqBody = JsonSerializer.Serialize(new
+            {
+                contents = new[]
+                {
+                    new
+                    {
+                        role = "user",
+                        parts = new[] { new { text = packet.ClipboardPrompt } }
+                    }
+                }
+            });
+
             using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
                 Content = new StringContent(reqBody, Encoding.UTF8, "application/json")
@@ -766,13 +829,28 @@ internal static class GeminiRelayService
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
             using var p = Process.Start(psi);
             if (p is null) return null;
-            var output = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(3000);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var stdOutTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            var stdErrTask = p.StandardError.ReadToEndAsync(cts.Token);
+            try
+            {
+                p.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            var output = stdOutTask.GetAwaiter().GetResult();
+            _ = stdErrTask.IsCompleted ? stdErrTask.Result : string.Empty;
             return p.ExitCode == 0 ? output.TrimEnd() : null;
         }
         catch
@@ -825,22 +903,37 @@ internal static class GeminiRelayService
 
     private static void CollectWorkspacePathHints(string content, List<string> bucket)
     {
-        foreach (Match m in FileUriRegex.Matches(content))
+        if (bucket.Count >= 60)
         {
-            var raw = Uri.UnescapeDataString(m.Groups["path"].Value).Replace('/', '\\');
-            if (!IsInternalGeminiPath(raw))
-            {
-                bucket.Add(raw);
-            }
+            return;
         }
 
-        foreach (Match m in WindowsPathRegex.Matches(content))
+        // Bound per-line regex scan length so multi-megabyte tool dumps cannot stall discovery.
+        var scanSlice = content.Length > 65536 ? content[..65536] : content;
+        try
         {
-            var raw = m.Groups["path"].Value.TrimEnd('\\', '.', ',', ';', ')', ']', '"', '\'');
-            if (!IsInternalGeminiPath(raw))
+            foreach (Match m in FileUriRegex.Matches(scanSlice))
             {
-                bucket.Add(raw);
+                var raw = Uri.UnescapeDataString(m.Groups["path"].Value).Replace('/', '\\');
+                if (!IsInternalGeminiPath(raw))
+                {
+                    bucket.Add(raw);
+                    if (bucket.Count >= 60) return;
+                }
             }
+
+            foreach (Match m in WindowsPathRegex.Matches(scanSlice))
+            {
+                var raw = m.Groups["path"].Value.TrimEnd('\\', '.', ',', ';', ')', ']', '"', '\'');
+                if (!IsInternalGeminiPath(raw))
+                {
+                    bucket.Add(raw);
+                    if (bucket.Count >= 60) return;
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
         }
     }
 

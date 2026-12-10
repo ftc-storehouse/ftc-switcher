@@ -22,7 +22,11 @@ internal sealed class GeminiRelayForm : Form
     private readonly string? _appDataOverride;
     private bool _dwmRoundedApplied;
     private bool _isBusy;
+    private bool _suppressPreviewEvents;
+    private int _previewSeq;
     private CancellationTokenSource? _opCts;
+    private CancellationTokenSource? _loadCts;
+    private readonly System.Windows.Forms.Timer _previewDebounceTimer = new() { Interval = 220 };
     private IReadOnlyList<AntigravitySessionSummary> _sessions = [];
 
     private readonly Panel _headerPanel = new();
@@ -88,14 +92,41 @@ internal sealed class GeminiRelayForm : Form
         BuildUi();
         _mcpServer.LogEmitted += OnMcpLog;
         _mcpServer.PublicTunnelReady += OnTunnelReady;
+        _previewDebounceTimer.Tick += (_, _) =>
+        {
+            _previewDebounceTimer.Stop();
+            _ = RefreshPreviewPacketAsync();
+        };
 
-        ReloadSessionsAndPreview();
+        _suppressPreviewEvents = true;
+        try
+        {
+            _sessionCombo.Items.Clear();
+            _sessionCombo.Items.Add("正在扫描反重力历史会话…");
+            _sessionCombo.SelectedIndex = 0;
+            _workspaceBox.Text = !string.IsNullOrWhiteSpace(_settings.LastGeminiRelayWorkspace)
+                ? _settings.LastGeminiRelayWorkspace
+                : Environment.CurrentDirectory;
+            _handoffPreviewBox.Text = "正在后台加载反重力会话与工作区变更预览…";
+            _tokenStatsLabel.Text = "正在扫描…";
+        }
+        finally
+        {
+            _suppressPreviewEvents = false;
+        }
+
         SyncMcpUi();
 
         if (autoTriggeredByQuotaZero)
         {
             AppendLog("⚡ 检测到反重力可用账号额度已耗尽，已自动提取当前会话上下文准备由 Gemini 额度接力！");
         }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _ = InitializeOnShownAsync();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -218,7 +249,7 @@ internal sealed class GeminiRelayForm : Form
         Controls.Add(_sessionCombo);
 
         StyleBtn(_refreshSessionsBtn, "刷新会话", left + fullW - 84, y - 1, 84, 28, accent: false);
-        _refreshSessionsBtn.Click += (_, _) => ReloadSessionsAndPreview();
+        _refreshSessionsBtn.Click += (_, _) => _ = ReloadSessionsAndPreviewAsync();
         Controls.Add(_refreshSessionsBtn);
         y += 36;
 
@@ -228,7 +259,7 @@ internal sealed class GeminiRelayForm : Form
         _workspaceBox.ForeColor = _palette.TextPrimary;
         _workspaceBox.BorderStyle = BorderStyle.FixedSingle;
         _workspaceBox.SetBounds(left + 92, y, fullW - 184, 26);
-        _workspaceBox.TextChanged += (_, _) => RefreshPreviewPacketOnly();
+        _workspaceBox.TextChanged += (_, _) => SchedulePreviewRefresh();
         Controls.Add(_workspaceBox);
 
         StyleBtn(_browseWorkspaceBtn, "浏览…", left + fullW - 84, y - 1, 84, 28, accent: false);
@@ -243,7 +274,7 @@ internal sealed class GeminiRelayForm : Form
         _nextTaskBox.BorderStyle = BorderStyle.FixedSingle;
         _nextTaskBox.PlaceholderText = "可选：补充告诉 Gemini 接下来重点完成什么（留空则自动按反重力对话进度继续执行）";
         _nextTaskBox.SetBounds(left + 92, y, fullW - 92, 26);
-        _nextTaskBox.TextChanged += (_, _) => RefreshPreviewPacketOnly();
+        _nextTaskBox.TextChanged += (_, _) => SchedulePreviewRefresh();
         Controls.Add(_nextTaskBox);
         y += 36;
 
@@ -332,8 +363,14 @@ internal sealed class GeminiRelayForm : Form
         {
             if (!string.IsNullOrWhiteSpace(_mcpUrlBox.Text))
             {
-                Clipboard.SetText(_mcpUrlBox.Text);
-                AppendLog($"已复制 MCP 地址：{_mcpUrlBox.Text}");
+                if (TryCopyTextToClipboard(_mcpUrlBox.Text, out var clipErr))
+                {
+                    AppendLog($"已复制 MCP 地址：{_mcpUrlBox.Text}");
+                }
+                else
+                {
+                    AppendLog($"✗ 复制剪贴板失败：{clipErr}");
+                }
             }
         };
         Controls.Add(_copyMcpUrlBtn);
@@ -387,53 +424,132 @@ internal sealed class GeminiRelayForm : Form
         _logBox.Font = new Font(UiTypography.MonoFamilyName, 8.6f);
         _logBox.SetBounds(left, y, fullW, ClientSize.Height - y - 16);
         Controls.Add(_logBox);
-
-        var geminiCli = GeminiRelayService.ResolveGeminiCliExecutable();
-        AppendLog(geminiCli is not null
-            ? $"✓ 已检测到本机 Gemini CLI：{geminiCli}"
-            : "提示：未检测到本机 gemini CLI（可运行 npm install -g @google/gemini-cli 安装，或使用通道 2/3）。");
     }
 
-    private void ReloadSessionsAndPreview()
+    private async Task InitializeOnShownAsync()
     {
-        _sessions = GeminiRelayService.DiscoverRecentAntigravitySessions(maxCount: 12);
-        _sessionCombo.Items.Clear();
-        if (_sessions.Count == 0)
+        try
         {
-            _sessionCombo.Items.Add("（未找到反重力历史会话，将直接基于当前项目目录打包）");
-            _sessionCombo.SelectedIndex = 0;
-        }
-        else
-        {
-            foreach (var s in _sessions)
+            var cliTask = Task.Run(GeminiRelayService.ResolveGeminiCliExecutable);
+            var reloadTask = ReloadSessionsAndPreviewAsync();
+            var geminiCli = await cliTask;
+            if (!IsDisposed)
             {
-                var time = s.LastUpdatedUtc.ToLocalTime().ToString("MM-dd HH:mm");
-                _sessionCombo.Items.Add($"[{time}] {s.Title}");
+                AppendLog(geminiCli is not null
+                    ? $"✓ 已检测到本机 Gemini CLI：{geminiCli}"
+                    : "提示：未检测到本机 gemini CLI（可运行 npm install -g @google/gemini-cli 安装，或使用通道 2/3）。");
             }
 
-            _sessionCombo.SelectedIndex = 0;
+            await reloadTask;
         }
-
-        if (string.IsNullOrWhiteSpace(_workspaceBox.Text))
+        catch (Exception ex)
         {
-            var initialWs = _sessions.FirstOrDefault()?.InferredWorkspace
-                ?? _settings.LastGeminiRelayWorkspace
-                ?? Environment.CurrentDirectory;
-            _workspaceBox.Text = initialWs;
+            if (!IsDisposed)
+            {
+                AppendLog($"✗ 初始化接力台失败：{ex.Message}");
+            }
         }
+    }
 
-        RefreshPreviewPacketOnly();
+    private async Task ReloadSessionsAndPreviewAsync()
+    {
+        if (IsDisposed) return;
+        _refreshSessionsBtn.Enabled = false;
+        try
+        {
+            _loadCts?.Cancel();
+            _loadCts?.Dispose();
+            _loadCts = new CancellationTokenSource();
+            var token = _loadCts.Token;
+
+            var discovered = await Task.Run(
+                () => GeminiRelayService.DiscoverRecentAntigravitySessions(maxCount: 12),
+                token);
+            if (IsDisposed || token.IsCancellationRequested) return;
+
+            _sessions = discovered;
+            _suppressPreviewEvents = true;
+            try
+            {
+                _sessionCombo.Items.Clear();
+                if (_sessions.Count == 0)
+                {
+                    _sessionCombo.Items.Add("（未找到反重力历史会话，将直接基于当前项目目录打包）");
+                    _sessionCombo.SelectedIndex = 0;
+                }
+                else
+                {
+                    foreach (var s in _sessions)
+                    {
+                        var time = s.LastUpdatedUtc.ToLocalTime().ToString("MM-dd HH:mm");
+                        _sessionCombo.Items.Add($"[{time}] {s.Title}");
+                    }
+
+                    _sessionCombo.SelectedIndex = 0;
+                }
+
+                var inferred = _sessions.FirstOrDefault()?.InferredWorkspace;
+                if (!string.IsNullOrWhiteSpace(inferred) && Directory.Exists(inferred))
+                {
+                    _workspaceBox.Text = inferred;
+                }
+                else if (string.IsNullOrWhiteSpace(_workspaceBox.Text))
+                {
+                    _workspaceBox.Text = _settings.LastGeminiRelayWorkspace ?? Environment.CurrentDirectory;
+                }
+            }
+            finally
+            {
+                _suppressPreviewEvents = false;
+            }
+
+            await RefreshPreviewPacketAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+            {
+                AppendLog($"✗ 扫描反重力会话失败：{ex.Message}");
+            }
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _refreshSessionsBtn.Enabled = true;
+            }
+        }
     }
 
     private void OnSelectedSessionChanged()
     {
+        if (_suppressPreviewEvents) return;
+
         var selected = GetSelectedSession();
         if (selected?.InferredWorkspace is { } ws && Directory.Exists(ws))
         {
-            _workspaceBox.Text = ws;
+            _suppressPreviewEvents = true;
+            try
+            {
+                _workspaceBox.Text = ws;
+            }
+            finally
+            {
+                _suppressPreviewEvents = false;
+            }
         }
 
-        RefreshPreviewPacketOnly();
+        _ = RefreshPreviewPacketAsync();
+    }
+
+    private void SchedulePreviewRefresh()
+    {
+        if (_suppressPreviewEvents || IsDisposed) return;
+        _previewDebounceTimer.Stop();
+        _previewDebounceTimer.Start();
     }
 
     private AntigravitySessionSummary? GetSelectedSession() =>
@@ -441,21 +557,32 @@ internal sealed class GeminiRelayForm : Form
             ? _sessions[_sessionCombo.SelectedIndex]
             : null;
 
-    private void RefreshPreviewPacketOnly()
+    private async Task RefreshPreviewPacketAsync()
     {
+        if (IsDisposed) return;
+        var seq = Interlocked.Increment(ref _previewSeq);
+        var ws = string.IsNullOrWhiteSpace(_workspaceBox.Text) ? Environment.CurrentDirectory : _workspaceBox.Text.Trim();
+        var session = GetSelectedSession();
+        var nextTask = _nextTaskBox.Text;
         try
         {
-            var ws = string.IsNullOrWhiteSpace(_workspaceBox.Text) ? Environment.CurrentDirectory : _workspaceBox.Text.Trim();
-            var packet = GeminiRelayService.BuildAndWriteHandoffPacket(
+            var packet = await Task.Run(() => GeminiRelayService.BuildAndWriteHandoffPacket(
                 ws,
-                GetSelectedSession(),
-                _nextTaskBox.Text,
-                writeFile: false);
+                session,
+                nextTask,
+                writeFile: false));
+            if (IsDisposed || seq != Volatile.Read(ref _previewSeq)) return;
+
             _handoffPreviewBox.Text = packet.MarkdownContent;
             _tokenStatsLabel.Text = $"预估 ~{packet.EstimatedTokens} tokens · 已脱敏 {packet.RedactedSecretCount} 处敏感串";
         }
-        catch
+        catch (Exception ex)
         {
+            if (!IsDisposed && seq == Volatile.Read(ref _previewSeq))
+            {
+                _tokenStatsLabel.Text = "预览生成失败";
+                _handoffPreviewBox.Text = $"无法生成工作区预览：{ex.Message}";
+            }
         }
     }
 
@@ -514,28 +641,50 @@ internal sealed class GeminiRelayForm : Form
                 _approvalCombo.SelectedItem?.ToString() ?? "auto_edit",
                 _modelBox.Text.Trim(),
                 _opCts.Token));
+            if (IsDisposed) return;
             AppendLog((res.Success ? "✓ " : "✗ ") + res.Message);
             if (!string.IsNullOrWhiteSpace(res.OutputText))
             {
                 AppendLog(res.OutputText);
             }
         }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) AppendLog($"✗ 后台接力异常：{ex.Message}");
+        }
         finally
         {
-            SetBusy(false);
+            if (!IsDisposed) SetBusy(false);
         }
     }
 
     private void HandleGeminiWebRelay()
     {
         PersistRelayPrefs();
-        var packet = GeminiRelayService.BuildAndWriteHandoffPacket(
-            _workspaceBox.Text.Trim(),
-            GetSelectedSession(),
-            _nextTaskBox.Text,
-            writeFile: true);
-        Clipboard.SetText(packet.ClipboardPrompt);
-        AppendLog($"✓ 已写入 {packet.HandoffFilePath} 并复制脱敏接力上下文到剪贴板（~{packet.EstimatedTokens} tokens）。");
+        GeminiRelayPacket packet;
+        try
+        {
+            packet = GeminiRelayService.BuildAndWriteHandoffPacket(
+                _workspaceBox.Text.Trim(),
+                GetSelectedSession(),
+                _nextTaskBox.Text,
+                writeFile: true);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"✗ 生成 HANDOFF.md 失败：{ex.Message}");
+            return;
+        }
+
+        if (TryCopyTextToClipboard(packet.ClipboardPrompt, out var clipErr))
+        {
+            AppendLog($"✓ 已写入 {packet.HandoffFilePath} 并复制脱敏接力上下文到剪贴板（~{packet.EstimatedTokens} tokens）。");
+        }
+        else
+        {
+            AppendLog($"✓ 已写入 {packet.HandoffFilePath}（剪贴板暂不可用：{clipErr}）。");
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo
@@ -547,7 +696,7 @@ internal sealed class GeminiRelayForm : Form
         }
         catch (Exception ex)
         {
-            AppendLog($"已复制到剪贴板，但打开浏览器失败：{ex.Message}");
+            AppendLog($"已准备接力上下文，但打开浏览器失败：{ex.Message}");
         }
     }
 
@@ -612,23 +761,56 @@ internal sealed class GeminiRelayForm : Form
                 _apiKeyBox.Text,
                 model,
                 _opCts.Token));
+            if (IsDisposed) return;
             AppendLog((res.Success ? "✓ " : "✗ ") + res.Message);
             if (!string.IsNullOrWhiteSpace(res.OutputText))
             {
                 AppendLog(res.OutputText);
             }
         }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) AppendLog($"✗ Gemini API 接力异常：{ex.Message}");
+        }
         finally
         {
-            SetBusy(false);
+            if (!IsDisposed) SetBusy(false);
         }
     }
 
     private void HandleTakebackToAntigravity()
     {
-        var summary = GeminiRelayService.BuildTakebackSummaryForAntigravity(_workspaceBox.Text.Trim());
-        Clipboard.SetText(summary);
-        AppendLog("✓ 已生成「交回反重力」收工回执并复制到剪贴板！等反重力额度恢复后，直接 Ctrl+V 粘贴即可无缝接回。");
+        try
+        {
+            var summary = GeminiRelayService.BuildTakebackSummaryForAntigravity(_workspaceBox.Text.Trim());
+            if (TryCopyTextToClipboard(summary, out var clipErr))
+            {
+                AppendLog("✓ 已生成「交回反重力」收工回执并复制到剪贴板！等反重力额度恢复后，直接 Ctrl+V 粘贴即可无缝接回。");
+            }
+            else
+            {
+                AppendLog($"✗ 已生成回执但复制剪贴板失败：{clipErr}");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"✗ 生成「交回反重力」回执失败：{ex.Message}");
+        }
+    }
+
+    private static bool TryCopyTextToClipboard(string text, out string? error)
+    {
+        error = null;
+        try
+        {
+            Clipboard.SetDataObject(text, true, retryTimes: 5, retryDelay: 40);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
     }
 
     private void SyncMcpUi()
@@ -711,8 +893,12 @@ internal sealed class GeminiRelayForm : Form
     {
         if (disposing)
         {
+            _previewDebounceTimer.Stop();
+            _previewDebounceTimer.Dispose();
             _mcpServer.LogEmitted -= OnMcpLog;
             _mcpServer.PublicTunnelReady -= OnTunnelReady;
+            try { _loadCts?.Cancel(); } catch { }
+            _loadCts?.Dispose();
             try { _opCts?.Cancel(); } catch { }
             _opCts?.Dispose();
             Region?.Dispose();
