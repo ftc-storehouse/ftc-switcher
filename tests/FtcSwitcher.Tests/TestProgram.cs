@@ -284,7 +284,22 @@ internal static class TestProgram
         var exportedPath = Path.Combine(env.Root, "auth.json");
 
         Assert(CodexAuthVault.TryExportSavedAccount(firstKey, exportedPath, env.CodexHome, env.AppData, out var message), message);
-        Assert(File.ReadAllBytes(firstPath).SequenceEqual(File.ReadAllBytes(exportedPath)), "导出文件应保留原始 auth.json 字节");
+        var exportedBytes = File.ReadAllBytes(exportedPath);
+        Assert(!(exportedBytes.Length >= 3 && exportedBytes[0] == 0xEF && exportedBytes[1] == 0xBB && exportedBytes[2] == 0xBF),
+            "导出的 auth.json 必须是无 BOM 的 UTF-8");
+        using (var firstDoc = JsonDocument.Parse(firstAuth))
+        using (var exportedDoc = JsonDocument.Parse(exportedBytes))
+        {
+            AssertEq("chatgpt", exportedDoc.RootElement.GetProperty("auth_mode").GetString());
+            AssertEq(JsonValueKind.Null, exportedDoc.RootElement.GetProperty("OPENAI_API_KEY").ValueKind);
+            var expectedTokens = firstDoc.RootElement.GetProperty("tokens");
+            var actualTokens = exportedDoc.RootElement.GetProperty("tokens");
+            AssertEq(expectedTokens.GetProperty("id_token").GetString(), actualTokens.GetProperty("id_token").GetString());
+            AssertEq(expectedTokens.GetProperty("access_token").GetString(), actualTokens.GetProperty("access_token").GetString());
+            AssertEq(expectedTokens.GetProperty("refresh_token").GetString(), actualTokens.GetProperty("refresh_token").GetString());
+            AssertEq(expectedTokens.GetProperty("account_id").GetString(), actualTokens.GetProperty("account_id").GetString());
+            AssertEq(firstDoc.RootElement.GetProperty("last_refresh").GetString(), exportedDoc.RootElement.GetProperty("last_refresh").GetString());
+        }
         Assert(CodexAuthVault.TryImportAuthFile(exportedPath, restored.CodexHome, CodexModeKind.ChatGptAccount, restored.AppData, out _, new SwitcherSettings()), "应能重新导入导出的 auth.json");
         Assert(!CodexAuthVault.TryExportSavedAccount("missing-account", exportedPath, env.CodexHome, env.AppData, out _), "不可导出已移除账号");
         Assert(!CodexAuthVault.TryExportSavedAccount(firstKey, activePath, env.CodexHome, env.AppData, out _), "导出不可覆盖正在使用的凭据");
@@ -292,7 +307,92 @@ internal static class TestProgram
         AssertEq(secondKey, settings.SelectedChatGptAccountKey);
         AssertEq(secondAuth, File.ReadAllText(activePath));
         AssertEq(secondAuth, File.ReadAllText(activeSlot));
-        AssertEq(firstAuth, File.ReadAllText(exportedPath));
+
+        // 1. Live ~/.codex/auth.json fresher refresh + Codex 0.172+ local session metadata stripping on export
+        var fresherLivePath = activePath;
+        using (var secondDoc = JsonDocument.Parse(secondAuth))
+        {
+            var tok = secondDoc.RootElement.GetProperty("tokens");
+            var liveWithNoise = JsonSerializer.Serialize(new
+            {
+                auth_mode = "chatgpt",
+                OPENAI_API_KEY = (string?)null,
+                tokens = new
+                {
+                    id_token = tok.GetProperty("id_token").GetString(),
+                    access_token = tok.GetProperty("access_token").GetString(),
+                    refresh_token = "rt-fresher-live",
+                    account_id = tok.GetProperty("account_id").GetString(),
+                    login_owner_id = "local-machine-owner-123",
+                    oauth_provenance = new { issuer = "https://auth.openai.com", client_id = "app_test" }
+                },
+                last_refresh = "2026-12-10T10:00:00Z"
+            });
+            // Write with UTF-8 BOM to also verify BOM-safe live sync & export
+            File.WriteAllText(fresherLivePath, liveWithNoise, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        }
+
+        var syncedSummary = CodexAuthVault.InspectAndSyncBackup(env.CodexHome, env.AppData, allowEmbeddedSeed: false, settings);
+        Assert(syncedSummary.IsLoggedIn, "带 UTF-8 BOM 的 live auth.json 应能正常识别并同步");
+
+        var secondExportPath = Path.Combine(env.Root, "auth-second-clean.json");
+        Assert(CodexAuthVault.TryExportSavedAccount(secondKey, secondExportPath, env.CodexHome, env.AppData, out var secondExportMsg), secondExportMsg);
+        using (var doc = JsonDocument.Parse(File.ReadAllBytes(secondExportPath)))
+        {
+            var tok = doc.RootElement.GetProperty("tokens");
+            AssertEq("chatgpt", doc.RootElement.GetProperty("auth_mode").GetString());
+            AssertEq("rt-fresher-live", tok.GetProperty("refresh_token").GetString());
+            Assert(!tok.TryGetProperty("login_owner_id", out _), "跨机导出不应携带本机 login_owner_id");
+            Assert(!tok.TryGetProperty("oauth_provenance", out _), "跨机导出不应携带本机 oauth_provenance");
+        }
+
+        // 2. Legacy polluted vault slot (UTF-8 BOM + auth_mode=apikey + OPENAI_API_KEY + flat tokens) exports cleanly & imports on another PC
+        var firstSlotPath = Path.Combine(CodexAuthVault.GetAccountsDir(env.AppData), firstKey + ".json");
+        using (var firstDoc = JsonDocument.Parse(firstAuth))
+        {
+            var tok = firstDoc.RootElement.GetProperty("tokens");
+            var pollutedLegacy = JsonSerializer.Serialize(new
+            {
+                auth_mode = "apikey",
+                OPENAI_API_KEY = "sk-should-not-leak",
+                id_token = tok.GetProperty("id_token").GetString(),
+                access_token = tok.GetProperty("access_token").GetString(),
+                refresh_token = "rt-salvaged",
+                account_id = tok.GetProperty("account_id").GetString()
+            });
+            File.WriteAllText(firstSlotPath, pollutedLegacy, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        }
+
+        var salvagedExportPath = Path.Combine(env.Root, "auth-salvaged.json");
+        Assert(CodexAuthVault.TryExportSavedAccount(firstKey, salvagedExportPath, env.CodexHome, env.AppData, out var salvageMsg), salvageMsg);
+        using (var doc = JsonDocument.Parse(File.ReadAllBytes(salvagedExportPath)))
+        {
+            AssertEq("chatgpt", doc.RootElement.GetProperty("auth_mode").GetString());
+            AssertEq(JsonValueKind.Null, doc.RootElement.GetProperty("OPENAI_API_KEY").ValueKind);
+            AssertEq("rt-salvaged", doc.RootElement.GetProperty("tokens").GetProperty("refresh_token").GetString());
+        }
+        using (var remotePc = new TestEnv(null))
+        {
+            Assert(CodexAuthVault.TryImportAuthFile(salvagedExportPath, remotePc.CodexHome, CodexModeKind.ChatGptAccount,
+                remotePc.AppData, out var remoteMsg, saveOnly: true), remoteMsg);
+            // Also verify direct import of legacy polluted auth_mode=apikey + valid tokens still salvages on receiving PC
+            Assert(CodexAuthVault.TryImportAuthFile(firstSlotPath, remotePc.CodexHome, CodexModeKind.ChatGptAccount,
+                remotePc.AppData, out var legacyImportMsg, saveOnly: true), legacyImportMsg);
+        }
+
+        // 3. Refuse exporting tokenless/incomplete slot without writing broken file
+        var brokenKey = "broken-slot-deadbeef1234";
+        var brokenSlotPath = Path.Combine(CodexAuthVault.GetAccountsDir(env.AppData), brokenKey + ".json");
+        var brokenExportPath = Path.Combine(env.Root, "should-not-exist.json");
+        File.WriteAllText(brokenSlotPath, """{"auth_mode":"chatgpt","tokens":{}}""", new UTF8Encoding(false));
+        Assert(!CodexAuthVault.TryExportSavedAccount(brokenKey, brokenExportPath, env.CodexHome, env.AppData, out var brokenMsg),
+            "空令牌槽位不得导出");
+        Assert(!File.Exists(brokenExportPath), "导出失败时不应写出损坏的 auth.json");
+        Assert(brokenMsg.Contains("令牌", StringComparison.Ordinal), brokenMsg);
+
+        // Restore clean slots for the UTF-16 & switch assertions below
+        File.WriteAllText(activePath, secondAuth, new UTF8Encoding(false));
+        File.WriteAllText(activeSlot, secondAuth, new UTF8Encoding(false));
 
         var encodedExport = Path.Combine(env.Root, "remote-auth.json");
         File.WriteAllText(encodedExport, firstAuth, Encoding.Unicode);

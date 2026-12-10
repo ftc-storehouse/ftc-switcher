@@ -566,7 +566,9 @@ internal static class CodexQuotaService
             var snapshot = await ProbeLiveQuotaAsync(probeHome, cancellationToken).ConfigureAwait(false);
 
             // If codex refreshed the token during the probe, sync the updated auth.json back to the vault slot!
-            if (File.Exists(probeAuth) && File.GetLastWriteTimeUtc(probeAuth) > beforeWriteUtc)
+            if (File.Exists(probeAuth)
+                && File.GetLastWriteTimeUtc(probeAuth) > beforeWriteUtc
+                && CodexAuthVault.IsValidChatGptAuthFile(probeAuth))
             {
                 try
                 {

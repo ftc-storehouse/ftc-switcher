@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace FtcSwitcher;
@@ -50,6 +51,11 @@ internal static class CodexAuthVault
 {
     private const string EmbeddedAuthResourceName = "FtcSwitcher.EmbeddedAuth.json";
     private static readonly HttpClient SharedHttp = CreateHttpClient();
+    private static readonly JsonSerializerOptions PortableAuthJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     private static HttpClient CreateHttpClient()
     {
@@ -136,21 +142,32 @@ internal static class CodexAuthVault
 
         try
         {
-            var json = File.ReadAllText(sourceFilePath, new UTF8Encoding(false, true));
-            var authBytes = Encoding.UTF8.GetBytes(json);
-            var parsed = ParseAuth(authBytes);
-            if (!parsed.IsChatGptAuthenticated)
+            var rawUtf8Bytes = ReadNormalizedUtf8BytesShared(sourceFilePath);
+            var parsed = ParseAuth(rawUtf8Bytes, allowSalvageFromApiKeyMode: true);
+            if (!parsed.IsChatGptAuthenticated || (string.IsNullOrWhiteSpace(parsed.AccessToken) && !parsed.HasRefreshToken))
             {
                 message = "该文件缺少有效的 ChatGPT 登录令牌。请选择从已登录的 Codex 导出的 auth.json。";
                 return false;
             }
 
-            var slotKey = StoreAccountSlot(authBytes, parsed, appDataRootOverride);
-            var detail = FormatAccountDetail(parsed.Email, parsed.PlanType);
+            var authBytes = parsed.IsCanonicalChatGptJson
+                ? rawUtf8Bytes
+                : BuildPortableAuthJsonBytes(parsed);
+            var normalizedParsed = parsed.IsCanonicalChatGptJson
+                ? parsed
+                : ParseAuth(authBytes, allowSalvageFromApiKeyMode: false);
+            if (!normalizedParsed.IsChatGptAuthenticated)
+            {
+                message = "该文件缺少有效的 ChatGPT 登录令牌。请选择从已登录的 Codex 导出的 auth.json。";
+                return false;
+            }
+
+            var slotKey = StoreAccountSlot(authBytes, normalizedParsed, appDataRootOverride);
+            var detail = FormatAccountDetail(normalizedParsed.Email, normalizedParsed.PlanType);
             var who = string.IsNullOrWhiteSpace(detail) ? "ChatGPT 账号" : detail;
-            var expiryHint = parsed.IsExpired
+            var expiryHint = normalizedParsed.IsExpired
                 ? " 登录令牌已过期，切换后可能需要在 Codex 重新登录。"
-                : parsed.AccessTokenExpired ? " 访问令牌已过期，切换后由 Codex 尝试刷新。" : string.Empty;
+                : normalizedParsed.AccessTokenExpired ? " 访问令牌已过期，切换后由 Codex 尝试刷新。" : string.Empty;
             if (saveOnly)
             {
                 message = $"已导入账号 ({who})，可从「切换账号」菜单选择。{expiryHint}";
@@ -205,18 +222,23 @@ internal static class CodexAuthVault
             return false;
         }
 
-        var tempFile = Path.Combine(Path.GetTempPath(), $"ftc-codex-import-{Guid.NewGuid():N}.json");
         try
         {
-            File.WriteAllText(tempFile, jsonContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            var parsed = ParseAuthFile(tempFile);
-            if (!parsed.IsChatGptAuthenticated)
+            var rawUtf8Bytes = Encoding.UTF8.GetBytes(jsonContent.TrimStart('\uFEFF'));
+            var parsed = ParseAuth(rawUtf8Bytes, allowSalvageFromApiKeyMode: true);
+            if (!parsed.IsChatGptAuthenticated || (string.IsNullOrWhiteSpace(parsed.AccessToken) && !parsed.HasRefreshToken))
             {
                 message = "不是有效的 ChatGPT 登录凭证。";
                 return false;
             }
 
-            var slotKey = EnsureAccountSlotStored(tempFile, appDataRootOverride);
+            var authBytes = parsed.IsCanonicalChatGptJson
+                ? rawUtf8Bytes
+                : BuildPortableAuthJsonBytes(parsed);
+            var normalizedParsed = parsed.IsCanonicalChatGptJson
+                ? parsed
+                : ParseAuth(authBytes, allowSalvageFromApiKeyMode: false);
+            var slotKey = StoreAccountSlot(authBytes, normalizedParsed, appDataRootOverride, preserveNewer: true);
             if (string.IsNullOrWhiteSpace(slotKey))
             {
                 message = "保存 Codex 账号到保险箱失败。";
@@ -226,7 +248,7 @@ internal static class CodexAuthVault
             var backupPath = GetBackupAuthPath(appDataRootOverride);
             if (!File.Exists(backupPath))
             {
-                AtomicCopyFile(tempFile, backupPath);
+                AtomicWriteBytes(backupPath, authBytes);
             }
 
             if (selectIfNoneSelected && settings is not null && string.IsNullOrWhiteSpace(settings.SelectedChatGptAccountKey))
@@ -235,18 +257,14 @@ internal static class CodexAuthVault
                 settings.TrySave(appDataRootOverride);
             }
 
-            var detail = FormatAccountDetail(parsed.Email, parsed.PlanType);
+            var detail = FormatAccountDetail(normalizedParsed.Email, normalizedParsed.PlanType);
             message = string.IsNullOrWhiteSpace(detail) ? "已导入 Codex 账号。" : $"已导入 Codex 账号 ({detail})。";
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             message = $"导入 Codex 凭证失败：{ex.Message}";
             return false;
-        }
-        finally
-        {
-            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
         }
     }
 
@@ -275,17 +293,58 @@ internal static class CodexAuthVault
                 return false;
             }
 
-            if (!ParseAuthFile(slotPath).IsChatGptAuthenticated)
+            var best = ResolveBestExportSource(accountKey, slotPath, codexHome, appDataRootOverride);
+            if (best is null)
             {
-                message = "该账号的登录凭据已移除或无法读取。";
+                message = File.Exists(slotPath)
+                    ? "该账号的凭据文件缺少有效的 ChatGPT 登录令牌，无法导出，请先在本机 Codex 重新登录。"
+                    : "该账号的登录凭据已移除或无法读取。";
                 return false;
             }
 
-            AtomicCopyFile(slotPath, destination);
-            message = $"已导出 {Path.GetFileName(destination)}。";
+            var parsed = best.Parsed;
+            var missingFields = new List<string>(2);
+            if (string.IsNullOrWhiteSpace(parsed.AccessToken)) missingFields.Add("access_token");
+            if (string.IsNullOrWhiteSpace(parsed.IdToken)) missingFields.Add("id_token");
+            if (missingFields.Count > 0)
+            {
+                message = $"该账号缺少有效的 ChatGPT 登录令牌（缺少 {string.Join(" / ", missingFields)}），无法导出到其他电脑，请先在本机 Codex 重新登录。";
+                return false;
+            }
+
+            if (!parsed.HasRefreshToken && parsed.IsExpired)
+            {
+                message = "该账号缺少 refresh_token 且访问令牌已过期，导出后无法在其他电脑使用，请先在本机 Codex 重新登录。";
+                return false;
+            }
+
+            var exportBytes = BuildPortableAuthJsonBytes(parsed);
+            var verified = ParseAuth(exportBytes, allowSalvageFromApiKeyMode: false);
+            if (!verified.IsChatGptAuthenticated
+                || string.IsNullOrWhiteSpace(verified.AccessToken)
+                || string.IsNullOrWhiteSpace(verified.IdToken))
+            {
+                message = "导出前的凭据完整性校验未通过，未生成 auth.json。";
+                return false;
+            }
+
+            AtomicWriteBytes(destination, exportBytes);
+
+            // If live/backup/probe had fresher or cleaner credentials for the same account, heal the vault slot too.
+            if (!string.Equals(best.SourcePath, slotPath, StringComparison.OrdinalIgnoreCase))
+            {
+                try { AtomicWriteBytes(slotPath, best.NormalizedUtf8Bytes); } catch { }
+            }
+
+            var suffix = !verified.HasRefreshToken
+                ? "（注意：该账号缺少 refresh_token，访问令牌过期后需重新登录）"
+                : verified.AccessTokenExpired
+                    ? "（访问令牌已过期，导入后将由 Codex 自动刷新）"
+                    : string.Empty;
+            message = $"已导出 {Path.GetFileName(destination)}。{suffix}";
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or DecoderFallbackException or JsonException)
         {
             message = $"导出 auth.json 失败：{ex.Message}";
             return false;
@@ -315,10 +374,11 @@ internal static class CodexAuthVault
 
         try
         {
+            var normalizedBytes = ReadNormalizedUtf8BytesShared(slotPath);
             var backupPath = GetBackupAuthPath(appDataRootOverride);
-            AtomicCopyFile(slotPath, backupPath);
+            AtomicWriteBytes(backupPath, normalizedBytes);
             Directory.CreateDirectory(codexHome);
-            AtomicCopyFile(slotPath, GetAuthJsonPath(codexHome));
+            AtomicWriteBytes(GetAuthJsonPath(codexHome), normalizedBytes);
 
             if (!string.Equals(settings.SelectedChatGptAccountKey, accountKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -789,11 +849,171 @@ internal static class CodexAuthVault
         }
     }
 
+    internal static bool IsValidChatGptAuthFile(string path) =>
+        ParseAuthFile(path).IsChatGptAuthenticated;
+
+    private sealed record ExportCandidate(
+        string SourcePath,
+        byte[] NormalizedUtf8Bytes,
+        ParsedAuthInfo Parsed,
+        int Priority);
+
+    private static ExportCandidate? ResolveBestExportSource(
+        string accountKey,
+        string slotPath,
+        string codexHome,
+        string? appDataRootOverride)
+    {
+        var candidates = new List<ExportCandidate>(4);
+
+        ParsedAuthInfo? slotIdentity = null;
+        if (TryLoadCandidate(slotPath, allowSalvage: true, out var slotBytes, out var slotParsed))
+        {
+            slotIdentity = slotParsed;
+            candidates.Add(new ExportCandidate(slotPath, slotBytes, slotParsed, Priority: 1));
+        }
+        else if (!File.Exists(slotPath))
+        {
+            // Account slot was removed; do not fabricate an export from unrelated files.
+            return null;
+        }
+
+        void TryAddMatchingSource(string candidatePath, int priority)
+        {
+            if (string.IsNullOrWhiteSpace(candidatePath)
+                || string.Equals(candidatePath, slotPath, StringComparison.OrdinalIgnoreCase)
+                || !TryLoadCandidate(candidatePath, allowSalvage: true, out var bytes, out var parsed))
+            {
+                return;
+            }
+
+            var candidateKey = ComputeSlotKey(parsed, bytes);
+            var sameIdentity = string.Equals(candidateKey, accountKey, StringComparison.OrdinalIgnoreCase)
+                || (slotIdentity is not null && IsSameAccountIdentity(slotIdentity, parsed));
+            if (sameIdentity)
+            {
+                candidates.Add(new ExportCandidate(candidatePath, bytes, parsed, priority));
+            }
+        }
+
+        TryAddMatchingSource(GetAuthJsonPath(codexHome), priority: 4);
+        TryAddMatchingSource(GetBackupAuthPath(appDataRootOverride), priority: 3);
+        var probeAuthPath = Path.Combine(
+            SwitcherSettings.GetAppDataRoot(appDataRootOverride),
+            "probe-homes",
+            accountKey,
+            "auth.json");
+        TryAddMatchingSource(probeAuthPath, priority: 2);
+
+        if (candidates.Count == 0)
+        {
+            return null;
+        }
+
+        return candidates
+            .OrderByDescending(c => CompletenessRank(c.Parsed))
+            .ThenByDescending(c => c.Parsed.CredentialTimestamp ?? long.MinValue)
+            .ThenByDescending(c => c.Priority)
+            .First();
+    }
+
+    private static int CompletenessRank(ParsedAuthInfo p)
+    {
+        var hasAccess = !string.IsNullOrWhiteSpace(p.AccessToken);
+        var hasId = !string.IsNullOrWhiteSpace(p.IdToken);
+        if (hasAccess && hasId && p.HasRefreshToken) return 4;
+        if (hasAccess && hasId && !p.IsExpired) return 3;
+        if (hasAccess && hasId) return 2;
+        return 1;
+    }
+
+    private static bool TryLoadCandidate(
+        string path,
+        bool allowSalvage,
+        out byte[] normalizedUtf8Bytes,
+        out ParsedAuthInfo parsed)
+    {
+        normalizedUtf8Bytes = [];
+        parsed = new ParsedAuthInfo(false, false, null, null, null, false);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var utf8 = ReadNormalizedUtf8BytesShared(path);
+            var info = ParseAuth(utf8, allowSalvageFromApiKeyMode: allowSalvage);
+            if (!info.IsChatGptAuthenticated)
+            {
+                return false;
+            }
+
+            normalizedUtf8Bytes = utf8;
+            parsed = info;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSameAccountIdentity(ParsedAuthInfo left, ParsedAuthInfo right)
+    {
+        if (!string.IsNullOrWhiteSpace(left.AccountId) && !string.IsNullOrWhiteSpace(right.AccountId))
+        {
+            if (!string.Equals(left.AccountId.Trim(), right.AccountId.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(left.Email) && !string.IsNullOrWhiteSpace(right.Email))
+        {
+            return string.Equals(left.Email.Trim(), right.Email.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        return !string.IsNullOrWhiteSpace(left.AccountId)
+            && !string.IsNullOrWhiteSpace(right.AccountId)
+            && string.Equals(left.AccountId.Trim(), right.AccountId.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static byte[] BuildPortableAuthJsonBytes(ParsedAuthInfo parsed)
+    {
+        var tokensObj = new Dictionary<string, object?>
+        {
+            ["id_token"] = parsed.IdToken?.Trim() ?? string.Empty,
+            ["access_token"] = parsed.AccessToken?.Trim() ?? string.Empty,
+            ["refresh_token"] = parsed.RefreshToken?.Trim() ?? string.Empty
+        };
+
+        if (!string.IsNullOrWhiteSpace(parsed.AccountId))
+        {
+            tokensObj["account_id"] = parsed.AccountId.Trim();
+        }
+
+        var lastRefresh = !string.IsNullOrWhiteSpace(parsed.LastRefresh)
+            ? parsed.LastRefresh.Trim()
+            : DateTimeOffset.UtcNow.ToString("O");
+
+        var rootObj = new Dictionary<string, object?>
+        {
+            ["auth_mode"] = "chatgpt",
+            ["OPENAI_API_KEY"] = null,
+            ["tokens"] = tokensObj,
+            ["last_refresh"] = lastRefresh
+        };
+
+        var json = JsonSerializer.Serialize(rootObj, PortableAuthJsonOptions);
+        return Encoding.UTF8.GetBytes(json);
+    }
+
     private static string? EnsureAccountSlotStored(string sourceAuthFile, string? appDataRootOverride)
     {
         try
         {
-            var rawBytes = ReadAllBytesShared(sourceAuthFile);
+            var rawBytes = ReadNormalizedUtf8BytesShared(sourceAuthFile);
             var parsed = ParseAuth(rawBytes);
             return parsed.IsChatGptAuthenticated ? StoreAccountSlot(rawBytes, parsed, appDataRootOverride, preserveNewer: true) : null;
         }
@@ -803,7 +1023,7 @@ internal static class CodexAuthVault
         }
     }
 
-    private static string StoreAccountSlot(byte[] rawBytes, ParsedAuthInfo parsed, string? appDataRootOverride, bool preserveNewer = false)
+    private static string ComputeSlotKey(ParsedAuthInfo parsed, ReadOnlySpan<byte> rawBytes)
     {
         var identitySeed = !string.IsNullOrWhiteSpace(parsed.Email)
             ? $"{parsed.Email.Trim().ToLowerInvariant()}|{parsed.AccountId ?? string.Empty}"
@@ -813,7 +1033,12 @@ internal static class CodexAuthVault
 
         var hashShort = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identitySeed)))[..12].ToLowerInvariant();
         var safePrefix = SanitizeFileSlug(parsed.Email ?? parsed.AccountId ?? "account");
-        var slotKey = $"{safePrefix}-{hashShort}";
+        return $"{safePrefix}-{hashShort}";
+    }
+
+    private static string StoreAccountSlot(byte[] rawBytes, ParsedAuthInfo parsed, string? appDataRootOverride, bool preserveNewer = false)
+    {
+        var slotKey = ComputeSlotKey(parsed, rawBytes);
 
         var dir = GetAccountsDir(appDataRootOverride);
         Directory.CreateDirectory(dir);
@@ -822,18 +1047,40 @@ internal static class CodexAuthVault
         if (File.Exists(slotPath))
         {
             var existing = ReadAllBytesShared(slotPath);
-            if (existing.AsSpan().SequenceEqual(rawBytes)
-                || (preserveNewer && ParseAuthFile(slotPath).CredentialTimestamp > parsed.CredentialTimestamp))
+            if (existing.AsSpan().SequenceEqual(rawBytes))
             {
                 return slotKey;
             }
+
+            if (preserveNewer)
+            {
+                var existingParsed = ParseAuthFile(slotPath);
+                if (existingParsed.IsChatGptAuthenticated
+                    && CompletenessRank(existingParsed) >= CompletenessRank(parsed)
+                    && existingParsed.CredentialTimestamp > parsed.CredentialTimestamp)
+                {
+                    return slotKey;
+                }
+            }
         }
 
-        var temp = slotPath + ".tmp." + Guid.NewGuid().ToString("N");
+        AtomicWriteBytes(slotPath, rawBytes);
+        return slotKey;
+    }
+
+    private static void AtomicWriteBytes(string destinationPath, byte[] bytes)
+    {
+        var dir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var temp = destinationPath + ".tmp." + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllBytes(temp, rawBytes);
-            File.Move(temp, slotPath, overwrite: true);
+            File.WriteAllBytes(temp, bytes);
+            File.Move(temp, destinationPath, overwrite: true);
         }
         finally
         {
@@ -843,7 +1090,6 @@ internal static class CodexAuthVault
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
         }
-        return slotKey;
     }
 
     private static string SanitizeFileSlug(string input)
@@ -897,74 +1143,149 @@ internal static class CodexAuthVault
         string? AccountId,
         bool HasRefreshToken,
         bool AccessTokenExpired = false,
-        long? CredentialTimestamp = null);
+        long? CredentialTimestamp = null,
+        string? IdToken = null,
+        string? AccessToken = null,
+        string? RefreshToken = null,
+        string? LastRefresh = null,
+        bool IsCanonicalChatGptJson = false);
 
     private static ParsedAuthInfo ParseAuthFile(string path)
     {
         try
         {
-            return ParseAuth(ReadAllBytesShared(path));
+            if (!File.Exists(path))
+            {
+                return new ParsedAuthInfo(false, false, null, null, null, false);
+            }
+
+            return ParseAuth(ReadNormalizedUtf8BytesShared(path));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException or JsonException)
         {
             return new ParsedAuthInfo(false, false, null, null, null, false);
         }
     }
 
-    private static ParsedAuthInfo ParseAuth(ReadOnlyMemory<byte> data)
+    private static ParsedAuthInfo ParseAuth(ReadOnlyMemory<byte> data, bool allowSalvageFromApiKeyMode = false)
     {
+        var hasUtf8Bom = data.Length >= 3
+            && data.Span[0] == 0xEF
+            && data.Span[1] == 0xBB
+            && data.Span[2] == 0xBF;
+        if (hasUtf8Bom)
+        {
+            data = data[3..];
+        }
+
         using var doc = JsonDocument.Parse(data);
         var root = doc.RootElement;
+        var wasUnwrapped = false;
+        if (root.ValueKind == JsonValueKind.Array && allowSalvageFromApiKeyMode && root.GetArrayLength() == 1)
+        {
+            root = root[0];
+            wasUnwrapped = true;
+        }
+
         if (root.ValueKind != JsonValueKind.Object)
         {
             return new ParsedAuthInfo(false, false, null, null, null, false);
         }
 
-        var authMode = TryGetString(root, "auth_mode");
+        var authMode = TryGetNonEmptyString(root, "auth_mode", "authMode");
         string? idToken = null;
         string? accessToken = null;
-        string? accountId = TryGetString(root, "chatgpt_account_id") ?? TryGetString(root, "account_id");
-        var hasRefreshToken = false;
+        string? refreshToken = null;
+        string? accountId = TryGetNonEmptyString(root, "chatgpt_account_id", "account_id", "accountId");
+
+        var hasCanonicalTokensObject = false;
+        var hasPortableNoise = false;
 
         if (root.TryGetProperty("tokens", out var tokens) && tokens.ValueKind == JsonValueKind.Object)
         {
-            idToken = TryGetString(tokens, "id_token");
-            accessToken = TryGetString(tokens, "access_token");
-            accountId ??= TryGetString(tokens, "account_id");
-            hasRefreshToken = !string.IsNullOrWhiteSpace(TryGetString(tokens, "refresh_token"));
+            var directId = TryGetNonEmptyString(tokens, "id_token");
+            var directAccess = TryGetNonEmptyString(tokens, "access_token");
+            var directRefresh = TryGetNonEmptyString(tokens, "refresh_token");
+
+            idToken = directId ?? TryGetNonEmptyString(tokens, "idToken");
+            accessToken = directAccess ?? TryGetNonEmptyString(tokens, "accessToken");
+            refreshToken = directRefresh ?? TryGetNonEmptyString(tokens, "refreshToken");
+            accountId ??= TryGetNonEmptyString(tokens, "account_id", "accountId", "chatgpt_account_id");
+
+            hasCanonicalTokensObject = !string.IsNullOrWhiteSpace(directId)
+                && !string.IsNullOrWhiteSpace(directAccess)
+                && (string.IsNullOrWhiteSpace(refreshToken) || !string.IsNullOrWhiteSpace(directRefresh));
+            hasPortableNoise = tokens.TryGetProperty("login_owner_id", out _)
+                || tokens.TryGetProperty("oauth_provenance", out _);
         }
 
-        accessToken ??= TryGetString(root, "access_token");
-        idToken ??= TryGetString(root, "id_token");
-        if (!hasRefreshToken)
+        if (allowSalvageFromApiKeyMode
+            && root.TryGetProperty("auth_data", out var authData)
+            && authData.ValueKind == JsonValueKind.Object)
         {
-            hasRefreshToken = !string.IsNullOrWhiteSpace(TryGetString(root, "refresh_token"));
+            idToken ??= TryGetNonEmptyString(authData, "id_token", "idToken");
+            accessToken ??= TryGetNonEmptyString(authData, "access_token", "accessToken");
+            refreshToken ??= TryGetNonEmptyString(authData, "refresh_token", "refreshToken");
+            accountId ??= TryGetNonEmptyString(authData, "account_id", "accountId", "chatgpt_account_id");
         }
 
+        idToken ??= TryGetNonEmptyString(root, "id_token", "idToken");
+        accessToken ??= TryGetNonEmptyString(root, "access_token", "accessToken");
+        refreshToken ??= TryGetNonEmptyString(root, "refresh_token", "refreshToken");
+
+        var hasRefreshToken = !string.IsNullOrWhiteSpace(refreshToken);
         var hasOAuthToken = !string.IsNullOrWhiteSpace(idToken)
             || !string.IsNullOrWhiteSpace(accessToken)
             || hasRefreshToken;
 
-        if (!hasOAuthToken || string.Equals(authMode, "apikey", StringComparison.OrdinalIgnoreCase))
+        var isApiKeyMode = string.Equals(authMode, "apikey", StringComparison.OrdinalIgnoreCase);
+        if (!hasOAuthToken || (isApiKeyMode && !allowSalvageFromApiKeyMode))
         {
             return new ParsedAuthInfo(false, false, null, null, null, false);
         }
 
-        string? email = null;
-        string? planType = TryGetString(root, "chatgpt_plan_type") ?? TryGetString(root, "plan_type");
+        if (isApiKeyMode && allowSalvageFromApiKeyMode && string.IsNullOrWhiteSpace(accessToken) && !hasRefreshToken)
+        {
+            return new ParsedAuthInfo(false, false, null, null, null, false);
+        }
+
+        var hasNonNullApiKey = root.TryGetProperty("OPENAI_API_KEY", out var apiKeyProp)
+            && apiKeyProp.ValueKind != JsonValueKind.Null;
+
+        string? email = TryGetNonEmptyString(root, "email");
+        string? planType = TryGetNonEmptyString(root, "chatgpt_plan_type", "plan_type", "planType");
         ExtractJwtDisplayClaims(idToken, ref email, ref planType, ref accountId, out var idExp);
         ExtractJwtDisplayClaims(accessToken, ref email, ref planType, ref accountId, out var accessExp);
 
         var expToCheck = accessExp ?? idExp;
         var now = DateTimeOffset.UtcNow;
         var isExpired = !hasRefreshToken && expToCheck < now.AddMinutes(-1).ToUnixTimeSeconds();
-        var credentialTimestamp = root.TryGetProperty("last_refresh", out var lastRefresh)
-            && lastRefresh.ValueKind == JsonValueKind.String
-            && lastRefresh.TryGetDateTimeOffset(out var refreshTime)
-                ? refreshTime.ToUnixTimeSeconds()
-                : accessExp;
-        return new ParsedAuthInfo(true, isExpired, email, planType, accountId, hasRefreshToken,
-            accessExp < now.ToUnixTimeSeconds(), credentialTimestamp);
+        var lastRefresh = TryGetNonEmptyString(root, "last_refresh", "lastRefresh");
+        long? credentialTimestamp = DateTimeOffset.TryParse(lastRefresh, out var refreshTime)
+            ? refreshTime.ToUnixTimeSeconds()
+            : accessExp;
+
+        var isCanonical = !hasUtf8Bom
+            && !wasUnwrapped
+            && string.Equals(authMode, "chatgpt", StringComparison.Ordinal)
+            && !hasNonNullApiKey
+            && hasCanonicalTokensObject
+            && !hasPortableNoise;
+
+        return new ParsedAuthInfo(
+            true,
+            isExpired,
+            email,
+            planType,
+            accountId,
+            hasRefreshToken,
+            accessExp < now.ToUnixTimeSeconds(),
+            credentialTimestamp,
+            idToken,
+            accessToken,
+            refreshToken,
+            lastRefresh,
+            isCanonical);
     }
 
     private static void ExtractJwtDisplayClaims(
@@ -1007,18 +1328,18 @@ internal static class CodexAuthVault
                 expUnixSeconds = expVal;
             }
 
-            email ??= TryGetString(root, "email");
+            email ??= TryGetNonEmptyString(root, "email");
             if (root.TryGetProperty("https://api.openai.com/profile", out var profile)
                 && profile.ValueKind == JsonValueKind.Object)
             {
-                email ??= TryGetString(profile, "email");
+                email ??= TryGetNonEmptyString(profile, "email");
             }
 
             if (root.TryGetProperty("https://api.openai.com/auth", out var authClaim)
                 && authClaim.ValueKind == JsonValueKind.Object)
             {
-                planType ??= TryGetString(authClaim, "chatgpt_plan_type");
-                accountId ??= TryGetString(authClaim, "chatgpt_account_id");
+                planType ??= TryGetNonEmptyString(authClaim, "chatgpt_plan_type");
+                accountId ??= TryGetNonEmptyString(authClaim, "chatgpt_account_id");
             }
         }
         catch
@@ -1063,10 +1384,33 @@ internal static class CodexAuthVault
         return ms.ToArray();
     }
 
-    private static string? TryGetString(JsonElement obj, string propertyName) =>
-        obj.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String
-            ? prop.GetString()
-            : null;
+    private static byte[] ReadNormalizedUtf8BytesShared(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(
+            fs,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+            detectEncodingFromByteOrderMarks: true);
+        var text = sr.ReadToEnd().TrimStart('\uFEFF');
+        return Encoding.UTF8.GetBytes(text);
+    }
+
+    private static string? TryGetNonEmptyString(JsonElement obj, params string[] propertyNames)
+    {
+        foreach (var propertyName in propertyNames)
+        {
+            if (obj.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+            {
+                var value = prop.GetString();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value.Trim();
+                }
+            }
+        }
+
+        return null;
+    }
 
     private static string FormatAccountDetail(string? email, string? planType)
     {
