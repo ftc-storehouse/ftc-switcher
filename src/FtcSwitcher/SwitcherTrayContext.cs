@@ -103,6 +103,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _agAccountsSubMenu = new ToolStripMenuItem("反重力账号切换 / 管理");
         var agAddMenuItem = new ToolStripMenuItem("➕ 添加 / 导入反重力账号 (OAuth / Token / JSON)…");
         agAddMenuItem.Click += async (_, _) => await OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth);
+        var agImportCockpitMenuItem = new ToolStripMenuItem("🚀 从 Cockpit Tools 导入反重力账号");
+        agImportCockpitMenuItem.Click += async (_, _) => await HandleImportAntigravityFromCockpitToolsAsync();
         _geminiRelayMenuItem = new ToolStripMenuItem("⚡ 反重力 → Gemini 额度接力台…");
         _geminiRelayMenuItem.Click += (_, _) => OpenGeminiRelayDialog(autoTriggered: false);
         var agRestartMenuItem = new ToolStripMenuItem("🔄 重启反重力客户端");
@@ -123,6 +125,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         var importCodexAuthItem = new ToolStripMenuItem("导入 Codex 账号 (auth.json)…");
         importCodexAuthItem.Click += async (_, _) => await HandleImportCodexAuthJsonAsync();
+        var importCodexCockpitItem = new ToolStripMenuItem("🚀 从 Cockpit Tools 导入 Codex 账号");
+        importCodexCockpitItem.Click += async (_, _) => await HandleImportCodexFromCockpitToolsAsync();
         var loginCodexItem = new ToolStripMenuItem("浏览器登录 Codex 新账号…");
         loginCodexItem.Click += async (_, _) => await HandleCodexBrowserLoginAsync();
         var repairSessionsItem = new ToolStripMenuItem("修复 Codex 旧对话跨账号报错");
@@ -208,6 +212,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _menu.Items.Add(_agHeaderItem);
         _menu.Items.Add(_agAccountsSubMenu);
         _menu.Items.Add(agAddMenuItem);
+        _menu.Items.Add(agImportCockpitMenuItem);
         _menu.Items.Add(_geminiRelayMenuItem);
         _menu.Items.Add(agRestartMenuItem);
         _menu.Items.Add(new ToolStripSeparator());
@@ -216,6 +221,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _menu.Items.Add(_codexAccountsSubMenu);
         _menu.Items.Add(_gatewaysRootItem);
         _menu.Items.Add(importCodexAuthItem);
+        _menu.Items.Add(importCodexCockpitItem);
         _menu.Items.Add(loginCodexItem);
         _menu.Items.Add(repairSessionsItem);
         _menu.Items.Add(restartCodexItem);
@@ -653,6 +659,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         scanLocalItem.Click += async (_, _) => await HandleQuickScanLocalAntigravityAsync();
         target.Add(scanLocalItem);
 
+        var importCockpitAgItem = new ToolStripMenuItem("🚀 从 Cockpit Tools 一键导入账号");
+        importCockpitAgItem.Click += async (_, _) => await HandleImportAntigravityFromCockpitToolsAsync();
+        target.Add(importCockpitAgItem);
+
         var relayItem = new ToolStripMenuItem("⚡ 启动 Gemini 额度接力台（CLI / 网页 MCP / API）…");
         relayItem.Click += (_, _) => OpenGeminiRelayDialog(autoTriggered: false);
         target.Add(relayItem);
@@ -724,6 +734,123 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         {
             await RefreshAllStatusesAsync(probeNetwork: false, feedbackOverride: $"成功导入 {imported.Count} 个反重力账号！");
             _trayIcon.ShowBalloonTip(3000, "反重力账号导入成功", $"已添加 {imported.Count} 个反重力账号到保险箱。", ToolTipIcon.Info);
+        }
+    }
+
+    private async Task HandleImportAntigravityFromCockpitToolsAsync()
+    {
+        if (_isSwitching) return;
+
+        string? customDir = null;
+        var discovery = CockpitToolsImporter.InspectLocalInstallation();
+        if (!discovery.Found || discovery.AntigravityFileCount == 0)
+        {
+            _flyoutForm.SuppressAutoClose = true;
+            try
+            {
+                using var folderDialog = new FolderBrowserDialog
+                {
+                    Description = "未在默认路径 ~/.cockpit_tools 发现反重力账号，请选择 Cockpit Tools 数据目录",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = false
+                };
+                if (folderDialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(folderDialog.SelectedPath))
+                {
+                    return;
+                }
+
+                customDir = folderDialog.SelectedPath;
+            }
+            finally
+            {
+                _flyoutForm.SuppressAutoClose = false;
+            }
+        }
+
+        _isSwitching = true;
+        SyncFlyout("正在从 Cockpit Tools 导入反重力账号…");
+        try
+        {
+            var res = await Task.Run(() => CockpitToolsImporter.ImportAntigravityAccountsAsync(
+                _settings,
+                customDir,
+                _appDataOverride,
+                fetchLiveTokenAndQuota: true,
+                onProgress: (c, t, m) => _uiContext.Post(_ => SyncFlyout(m), null),
+                cancellationToken: _cts.Token));
+            _isSwitching = false;
+            var msg = res.ImportedCount > 0
+                ? (res.FailedCount == 0
+                    ? $"已从 Cockpit Tools 成功导入 {res.ImportedCount} 个反重力账号。"
+                    : $"已从 Cockpit Tools 导入 {res.ImportedCount} 个反重力账号（跳过 {res.FailedCount} 个）。")
+                : res.LastError ?? "未在 Cockpit Tools 中找到有效的反重力账号。";
+            await RefreshAllStatusesAsync(probeNetwork: false, feedbackOverride: msg);
+            _trayIcon.ShowBalloonTip(
+                3200,
+                res.ImportedCount > 0 ? "Cockpit Tools 导入成功" : "Cockpit Tools 导入提示",
+                msg,
+                res.ImportedCount > 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _isSwitching = false;
+        }
+    }
+
+    private async Task HandleImportCodexFromCockpitToolsAsync()
+    {
+        if (_isSwitching) return;
+
+        string? customDir = null;
+        var discovery = CockpitToolsImporter.InspectLocalInstallation();
+        if (!discovery.Found || discovery.CodexFileCount == 0)
+        {
+            _flyoutForm.SuppressAutoClose = true;
+            try
+            {
+                using var folderDialog = new FolderBrowserDialog
+                {
+                    Description = "未在默认路径 ~/.cockpit_tools 发现 Codex 账号，请选择 Cockpit Tools 数据目录",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = false
+                };
+                if (folderDialog.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(folderDialog.SelectedPath))
+                {
+                    return;
+                }
+
+                customDir = folderDialog.SelectedPath;
+            }
+            finally
+            {
+                _flyoutForm.SuppressAutoClose = false;
+            }
+        }
+
+        _isSwitching = true;
+        SyncFlyout("正在从 Cockpit Tools 导入 Codex 账号…");
+        try
+        {
+            var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
+            var res = await Task.Run(() => CockpitToolsImporter.ImportCodexAccounts(
+                codexHome,
+                _settings,
+                customDir,
+                _appDataOverride));
+            _isSwitching = false;
+            var msg = res.ImportedCount > 0
+                ? $"已从 Cockpit Tools 导入 {res.ImportedCount} 个 Codex 账号。"
+                : res.LastError ?? "未在 Cockpit Tools 中找到可导入的 Codex 账号。";
+            await RefreshAllStatusesAsync(probeNetwork: false, feedbackOverride: msg);
+            _trayIcon.ShowBalloonTip(
+                3200,
+                res.ImportedCount > 0 ? "Cockpit Tools 导入成功" : "Cockpit Tools 导入提示",
+                msg,
+                res.ImportedCount > 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _isSwitching = false;
         }
     }
 
@@ -1491,6 +1618,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         var importItem = new ToolStripMenuItem("➕ 导入新账号 (选择 auth.json)…");
         importItem.Click += async (_, _) => await HandleImportCodexAuthJsonAsync();
         target.Add(importItem);
+
+        var importCockpitCodexItem = new ToolStripMenuItem("🚀 从 Cockpit Tools 导入 Codex 账号");
+        importCockpitCodexItem.Click += async (_, _) => await HandleImportCodexFromCockpitToolsAsync();
+        target.Add(importCockpitCodexItem);
 
         var exportMenu = new ToolStripMenuItem("导出 auth.json") { Enabled = saved.Count > 0 };
         foreach (var account in saved)

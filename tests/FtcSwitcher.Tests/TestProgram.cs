@@ -109,6 +109,7 @@ internal static class TestProgram
         Run("Gemini 接力：反重力会话提取、敏感串脱敏、HANDOFF.md 打包与交回回执", GeminiRelayTranscriptRedactionAndHandoffPackTest);
         Run("Gemini 本地 MCP 桥：Streamable-HTTP JSON-RPC 读写替换与越权路径拦截", GeminiWebMcpServerProtocolAndPathSandboxTest);
         Run("Token 使用量：反重力 Protobuf/SQLite 与 Codex JSONL 30天统计、零重复计数与界面渲染", TokenUsageThirtyDayScannerDashboardAndCliTest);
+        Run("Cockpit Tools 导入：AES-256-GCM 加密/历史加密/明文反重力与 Codex 账号全量导入及 CLI", CockpitToolsEncryptedAndPlainImportTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -2249,6 +2250,147 @@ internal static class TestProgram
         Assert(requestedDetail.HasValue, "点击摘要区域应打开 Token 详情窗口");
         AssertEq(TokenUsageSourceFilter.Antigravity, requestedDetail!.Value.Source);
         AssertEq(TokenUsageRangePreset.Today, requestedDetail.Value.Range);
+    }
+
+    private static void CockpitToolsEncryptedAndPlainImportTest()
+    {
+        using var env = new TestEnv(SampleConfig);
+        var cockpitRoot = Path.Combine(env.Root, "cockpit-demo");
+        var agAccountsDir = Path.Combine(cockpitRoot, "accounts");
+        var codexAccountsDir = Path.Combine(cockpitRoot, "codex_accounts");
+        Directory.CreateDirectory(agAccountsDir);
+        Directory.CreateDirectory(codexAccountsDir);
+
+        // 1. Write random 32-byte AES-256-GCM key matching Cockpit Tools `secure-account-storage.key`
+        var keyBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        File.WriteAllText(Path.Combine(cockpitRoot, "secure-account-storage.key"), Convert.ToBase64String(keyBytes), new UTF8Encoding(false));
+
+        var futureExp = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds();
+
+        // 2. Modern AES-256-GCM encrypted Antigravity PRO account
+        var agProPlain = JsonSerializer.Serialize(new
+        {
+            id = "ag-pro-id",
+            email = "cockpit-pro@gmail.com",
+            name = "Cockpit Pro User",
+            pending_oauth = false,
+            token = new
+            {
+                access_token = "ya29.cockpit-pro-access",
+                refresh_token = "1//0eCockpitProRefreshToken11111111111",
+                expires_in = 3599,
+                expiry_timestamp = futureExp,
+                token_type = "Bearer",
+                email = "cockpit-pro@gmail.com",
+                project_id = "proj-cockpit-1",
+                is_gcp_tos = false,
+                oauth_client_key = AntigravityOAuthService.StandardClientKey,
+                granted_scopes = "openid https://www.googleapis.com/auth/aicode"
+            },
+            quota = new { subscription_tier = "PRO" }
+        });
+        var agProEncFile = Path.Combine(agAccountsDir, "ag-pro-id.json");
+        File.WriteAllText(agProEncFile, CockpitToolsImporter.EncryptAsCockpitEnvelope("antigravity_account", agProPlain, keyBytes), new UTF8Encoding(false));
+
+        // 3. Plaintext JSON Antigravity ULTRA account
+        var agUltraPlain = JsonSerializer.Serialize(new
+        {
+            id = "ag-ultra-id",
+            email = "cockpit-ultra@gmail.com",
+            token = new
+            {
+                access_token = "ya29.cockpit-ultra-access",
+                refresh_token = "1//0eCockpitUltraRefreshToken22222222",
+                expiry_timestamp = futureExp
+            },
+            quota = new { subscription_tier = "ULTRA" }
+        });
+        File.WriteAllText(Path.Combine(agAccountsDir, "ag-ultra-id.json"), agUltraPlain, new UTF8Encoding(false));
+
+        // 4. Pending OAuth placeholder card (must be skipped!)
+        var agPendingPlain = JsonSerializer.Serialize(new
+        {
+            id = "ag-pending-id",
+            email = "pending@gmail.com",
+            pending_oauth = true,
+            token = new { access_token = "", refresh_token = "" }
+        });
+        File.WriteAllText(
+            Path.Combine(agAccountsDir, "ag-pending-id.json"),
+            CockpitToolsImporter.EncryptAsCockpitEnvelope("antigravity_account", agPendingPlain, keyBytes),
+            new UTF8Encoding(false));
+
+        // 5. Modern AES-256-GCM encrypted Codex OAuth account
+        var sampleCodexAuth = JsonDocument.Parse(BuildChatGptAuthJson("cockpit-codex@gmail.com", "plus", "cx-cockpit-1")).RootElement;
+        var sampleTokens = sampleCodexAuth.GetProperty("tokens");
+        var cxOAuthPlain = JsonSerializer.Serialize(new
+        {
+            id = "cx-oauth-id",
+            email = "cockpit-codex@gmail.com",
+            auth_mode = "oauth",
+            account_id = sampleTokens.GetProperty("account_id").GetString(),
+            plan_type = "plus",
+            tokens = new
+            {
+                id_token = sampleTokens.GetProperty("id_token").GetString(),
+                access_token = sampleTokens.GetProperty("access_token").GetString(),
+                refresh_token = sampleTokens.GetProperty("refresh_token").GetString()
+            }
+        });
+        File.WriteAllText(
+            Path.Combine(codexAccountsDir, "cx-oauth-id.json"),
+            CockpitToolsImporter.EncryptAsCockpitEnvelope("codex_account", cxOAuthPlain, keyBytes),
+            new UTF8Encoding(false));
+
+        // 6. Codex API-Key account (must be skipped!)
+        var cxApiKeyPlain = JsonSerializer.Serialize(new
+        {
+            id = "cx-apikey-id",
+            email = "apikey@example.com",
+            auth_mode = "apikey",
+            openai_api_key = "demo-not-oauth"
+        });
+        File.WriteAllText(
+            Path.Combine(codexAccountsDir, "cx-apikey-id.json"),
+            CockpitToolsImporter.EncryptAsCockpitEnvelope("codex_account", cxApiKeyPlain, keyBytes),
+            new UTF8Encoding(false));
+
+        // Verify discovery
+        var discovery = CockpitToolsImporter.InspectLocalInstallation(cockpitRoot);
+        Assert(discovery.Found, "应识别指定 Cockpit Tools 目录");
+        AssertEq(3, discovery.AntigravityFileCount);
+        AssertEq(2, discovery.CodexFileCount);
+
+        // Verify CLI `--import-cockpit` imports 2 Antigravity accounts + 1 Codex OAuth account
+        using var sw = new StringWriter();
+        var rc = Program.ExecuteCliAsync(CliOptions.Parse(
+            ["--import-cockpit", cockpitRoot, "--no-live-refresh", "--codex-home", env.CodexHome, "--appdata", env.AppData]), sw)
+            .GetAwaiter().GetResult();
+        AssertEq(0, rc);
+        var cliJson = sw.ToString();
+        Assert(cliJson.Contains("\"totalImported\": 3", StringComparison.Ordinal), "CLI --import-cockpit 应合计导入 3 个账号（2 反重力 + 1 Codex）");
+
+        var savedAg = AntigravityVault.LoadAllRecords(env.AppData);
+        AssertEq(2, savedAg.Count);
+        var proAcc = savedAg.FirstOrDefault(a => a.Email == "cockpit-pro@gmail.com");
+        Assert(proAcc is not null && proAcc.SubscriptionTier == "PRO" && proAcc.ProjectId == "proj-cockpit-1", "应完整还原加密反重力账号的套餐与项目 ID");
+        var ultraAcc = savedAg.FirstOrDefault(a => a.Email == "cockpit-ultra@gmail.com");
+        Assert(ultraAcc is not null && ultraAcc.SubscriptionTier == "ULTRA", "应完整还原明文反重力账号");
+
+        var savedCodex = CodexAuthVault.ListSavedAccounts(null, env.AppData);
+        Assert(savedCodex.Any(a => string.Equals(a.Email, "cockpit-codex@gmail.com", StringComparison.OrdinalIgnoreCase)),
+            "应完整还原加密 Codex OAuth 账号并跳过 apikey 账号");
+
+        // Verify single encrypted Cockpit file picked via `ImportFromFileAsync` also decrypts cleanly
+        using var envSingle = new TestEnv(null);
+        var singleSettings = new SwitcherSettings();
+        var singleRes = AntigravitySwitchCoordinator.ImportFromFileAsync(
+            agProEncFile,
+            singleSettings,
+            envSingle.AppData,
+            fetchLiveTokenAndQuota: false).GetAwaiter().GetResult();
+        AssertEq(1, singleRes.ImportedCount);
+        AssertEq("cockpit-pro@gmail.com", singleRes.ImportedAccounts[0].Email);
     }
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]

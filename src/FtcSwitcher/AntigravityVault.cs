@@ -14,7 +14,9 @@ internal sealed record AntigravityImportCandidate(
     string? ProjectId = null,
     string? OAuthClientKey = null,
     bool? IsGcpTos = null,
-    string? GrantedScopes = null);
+    string? GrantedScopes = null,
+    string? DisplayName = null,
+    string? SubscriptionTier = null);
 
 internal sealed class AntigravityAccountRecord
 {

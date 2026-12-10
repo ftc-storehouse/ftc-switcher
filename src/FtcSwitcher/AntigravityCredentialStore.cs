@@ -425,6 +425,15 @@ internal static class AntigravityCredentialStore
             }
         }
 
+        // 5. Cockpit Tools (`~/.cockpit_tools/accounts/*.json` & legacy `~/.antigravity_cockpit`)
+        var cockpitOverride = !string.IsNullOrWhiteSpace(env.IsolatedRoot)
+            ? Path.Combine(env.IsolatedRoot, ".cockpit_tools")
+            : null;
+        foreach (var c in CockpitToolsImporter.ScanAntigravityAccounts(cockpitOverride, out _, out _, out _))
+        {
+            TryAdd(c);
+        }
+
         return results;
     }
 

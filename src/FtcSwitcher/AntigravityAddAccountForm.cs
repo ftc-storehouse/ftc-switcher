@@ -78,7 +78,8 @@ internal sealed class AntigravityAddAccountForm : Form
     // Import tab controls
     private readonly Panel _importTabPanel = new();
     private readonly Label _importDescLabel = new();
-    private readonly GradientPillButton _scanLocalButton = new();
+    private readonly GradientPillButton _importCockpitButton = new();
+    private readonly Button _scanLocalButton = new();
     private readonly Button _pickFileButton = new();
     private readonly Label _importStatusLabel = new();
 
@@ -587,31 +588,44 @@ internal sealed class AntigravityAddAccountForm : Form
         _importTabPanel.Dock = DockStyle.Fill;
         _importTabPanel.BackColor = _palette.Surface;
 
+        var cockpitInfo = string.IsNullOrWhiteSpace(_antigravityHomeOverride)
+            ? CockpitToolsImporter.InspectLocalInstallation()
+            : new CockpitToolsDiscoverySummary(null, 0, 0);
+
         _importDescLabel.Text =
-            "自动扫描本机反重力客户端凭据（Windows 凭据库 gemini:antigravity、~/.gemini/jetski-standalone-oauth-token、\r\n" +
-            "Antigravity state.vscdb 及 Antigravity Tools 账号目录），或手动选择 .vscdb / .json / .txt 文件导入。";
+            "支持一键从 Cockpit Tools（~/.cockpit_tools，自动解密本地账号库）导入全部账号，\r\n" +
+            "或扫描本机反重力凭据库 / state.vscdb，以及手动选择 .vscdb / .json 备份文件导入。";
         _importDescLabel.ForeColor = _palette.TextSecondary;
-        _importDescLabel.SetBounds(0, 6, _bodyPanel.Width, 44);
+        _importDescLabel.SetBounds(0, 4, _bodyPanel.Width, 40);
         _importDescLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
-        _scanLocalButton.Text = "📥 一键扫描并导入本机反重力账号";
-        _scanLocalButton.SetBounds(0, 66, _bodyPanel.Width, 44);
+        _importCockpitButton.Text = cockpitInfo.AntigravityFileCount > 0
+            ? $"🚀 一键从 Cockpit Tools 导入账号（检测到 {cockpitInfo.AntigravityFileCount} 个）"
+            : "🚀 从 Cockpit Tools 导入账号（自动检测或选目录）";
+        _importCockpitButton.SetBounds(0, 52, _bodyPanel.Width, 44);
+        _importCockpitButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _importCockpitButton.Click += async (_, _) => await HandleImportCockpitToolsAsync();
+
+        _scanLocalButton.Text = "📥 一键扫描并导入本机反重力客户端账号";
+        StyleSecondaryButton(_scanLocalButton);
+        _scanLocalButton.Font = UiTypography.CreatePointFont(9.5f, bold: true);
+        _scanLocalButton.SetBounds(0, 108, _bodyPanel.Width, 40);
         _scanLocalButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _scanLocalButton.Click += async (_, _) => await HandleScanLocalImportAsync();
 
         _pickFileButton.Text = "📂 选择本地数据库或备份文件 (state.vscdb / *.json)…";
         StyleSecondaryButton(_pickFileButton);
         _pickFileButton.Font = UiTypography.CreatePointFont(9.5f, bold: true);
-        _pickFileButton.SetBounds(0, 124, _bodyPanel.Width, 42);
+        _pickFileButton.SetBounds(0, 158, _bodyPanel.Width, 40);
         _pickFileButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _pickFileButton.Click += async (_, _) => await HandlePickFileImportAsync();
 
-        _importStatusLabel.SetBounds(0, 184, _bodyPanel.Width, 64);
+        _importStatusLabel.SetBounds(0, 210, _bodyPanel.Width, 64);
         _importStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _importStatusLabel.ForeColor = _palette.TextSecondary;
         _importStatusLabel.Font = UiTypography.CreatePointFont(9f);
 
-        _importTabPanel.Controls.AddRange([_importDescLabel, _scanLocalButton, _pickFileButton, _importStatusLabel]);
+        _importTabPanel.Controls.AddRange([_importDescLabel, _importCockpitButton, _scanLocalButton, _pickFileButton, _importStatusLabel]);
     }
 
     private void StyleSecondaryButton(Button btn)
@@ -971,6 +985,67 @@ internal sealed class AntigravityAddAccountForm : Form
         }
     }
 
+    private async Task HandleImportCockpitToolsAsync()
+    {
+        string? customDir = null;
+        var discovery = CockpitToolsImporter.InspectLocalInstallation();
+        if (!discovery.Found || discovery.AntigravityFileCount == 0)
+        {
+            using var folderDialog = new FolderBrowserDialog
+            {
+                Description = "未在默认路径 ~/.cockpit_tools 找到反重力账号，请选择 Cockpit Tools 数据目录",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false
+            };
+            if (folderDialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(folderDialog.SelectedPath))
+            {
+                return;
+            }
+
+            customDir = folderDialog.SelectedPath;
+        }
+
+        SetBusy(true);
+        _opCts = new CancellationTokenSource();
+        try
+        {
+            SetStatus(_importStatusLabel, "正在读取并解密 Cockpit Tools 反重力账号库…", isError: false, isSuccess: false);
+            var result = await Task.Run(() => CockpitToolsImporter.ImportAntigravityAccountsAsync(
+                _settings,
+                customDir,
+                _appDataOverride,
+                fetchLiveTokenAndQuota: true,
+                onProgress: (c, t, m) =>
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(() => SetStatus(_importStatusLabel, m, isError: false, isSuccess: false));
+                    }
+                },
+                cancellationToken: _opCts.Token));
+
+            if (result.ImportedCount > 0)
+            {
+                ImportedAccounts = result.ImportedAccounts;
+                var msg = result.FailedCount == 0
+                    ? $"已从 Cockpit Tools 成功导入 {result.ImportedCount} 个反重力账号！"
+                    : $"已从 Cockpit Tools 导入 {result.ImportedCount} 个，跳过/失败 {result.FailedCount} 个（{result.LastError}）。";
+                SetStatus(_importStatusLabel, msg, isError: false, isSuccess: true);
+                await Task.Delay(750);
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            else
+            {
+                SetStatus(_importStatusLabel, result.LastError ?? "未从 Cockpit Tools 导入到有效反重力账号。", isError: true, isSuccess: false);
+            }
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private async Task HandleScanLocalImportAsync()
     {
         SetBusy(true);
@@ -1073,6 +1148,7 @@ internal sealed class AntigravityAddAccountForm : Form
         _manualCodeBox.ReadOnly = busy;
         _personalRadio.Enabled = !busy;
         _enterpriseRadio.Enabled = !busy;
+        _importCockpitButton.Enabled = !busy;
         _scanLocalButton.Enabled = !busy;
         _pickFileButton.Enabled = !busy;
         _tokenTextBox.ReadOnly = busy;

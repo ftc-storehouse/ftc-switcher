@@ -184,6 +184,65 @@ internal static class CodexAuthVault
         }
     }
 
+    public static bool TryImportAuthJsonContent(
+        string jsonContent,
+        string codexHome,
+        string? appDataRootOverride,
+        SwitcherSettings? settings,
+        bool selectIfNoneSelected,
+        out string message)
+    {
+        if (string.IsNullOrWhiteSpace(jsonContent))
+        {
+            message = "空的 Codex 凭证内容。";
+            return false;
+        }
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"ftc-codex-import-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tempFile, jsonContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var parsed = ParseAuthFile(tempFile);
+            if (!parsed.IsChatGptAuthenticated)
+            {
+                message = "不是有效的 ChatGPT 登录凭证。";
+                return false;
+            }
+
+            var slotKey = EnsureAccountSlotStored(tempFile, appDataRootOverride);
+            if (string.IsNullOrWhiteSpace(slotKey))
+            {
+                message = "保存 Codex 账号到保险箱失败。";
+                return false;
+            }
+
+            var backupPath = GetBackupAuthPath(appDataRootOverride);
+            if (!File.Exists(backupPath))
+            {
+                AtomicCopyFile(tempFile, backupPath);
+            }
+
+            if (selectIfNoneSelected && settings is not null && string.IsNullOrWhiteSpace(settings.SelectedChatGptAccountKey))
+            {
+                settings.SelectedChatGptAccountKey = slotKey;
+                settings.TrySave(appDataRootOverride);
+            }
+
+            var detail = FormatAccountDetail(parsed.Email, parsed.PlanType);
+            message = string.IsNullOrWhiteSpace(detail) ? "已导入 Codex 账号。" : $"已导入 Codex 账号 ({detail})。";
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            message = $"导入 Codex 凭证失败：{ex.Message}";
+            return false;
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
+    }
+
     public static bool TryExportSavedAccount(
         string accountKey,
         string destinationPath,

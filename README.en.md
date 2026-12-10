@@ -22,7 +22,7 @@
 - **3-Mode Add Account Modal**:
   - **OAuth 授权**: Local loopback OAuth 2.0 browser flow (Standard &amp; Enterprise GCP / Vertex AI) with manual callback URL / code fallback.
   - **Token / JSON**: Batch paste &amp; deduplication for `[{"email":"xxx","refresh_token":"1//..."}]`, single/nested export JSON, or raw `1//...` refresh tokens, with collapsible examples and drag-and-drop file loading.
-  - **导入 (Import)**: One-click scan of Windows Credential Manager (`gemini:antigravity`), `~/.gemini` token files, `state.vscdb`, and `~/.antigravity_tools/accounts/`, or custom `.vscdb` / `.json` file import.
+  - **导入 (Import)**: One-click import from **Cockpit Tools** (`~/.cockpit_tools` with native AES-256-GCM decryption for both Antigravity &amp; Codex accounts), local scan of Windows Credential Manager (`gemini:antigravity`), `~/.gemini` token files, `state.vscdb`, and `~/.antigravity_tools/accounts/`, or custom `.vscdb` / `.json` file import.
 - **App Multi-Instance (应用多开)**: Launch isolated side-by-side windows for Codex (per-account or per-gateway with isolated `--user-data-dir` + `CODEX_HOME`), Antigravity (isolated `--user-data-dir` + `GEMINI_HOME` + `state.vscdb` + `app_storage.json`), or any custom Windows `.exe`.
 - **Antigravity → Gemini Quota Relay**: When all Antigravity accounts hit 0% quota, automatically extract the latest Antigravity conversation transcript + Git status with automatic secret redaction into `HANDOFF.md`, and hand off task execution to **Gemini CLI** (independent OAuth/free quota), **Gemini Web + built-in zero-dependency local HTTP MCP server** (`127.0.0.1:8787/mcp` + optional Cloudflare Tunnel), or **Gemini API**, plus one-click **Takeback** back to Antigravity.
 
@@ -42,6 +42,9 @@ FtcSwitcher.exe --import-auth "C:\path\to\auth.json"
 FtcSwitcher.exe --ag-status
 FtcSwitcher.exe --ag-import-token "C:\path\to\accounts.json"
 FtcSwitcher.exe --ag-import-local
+FtcSwitcher.exe --import-cockpit
+FtcSwitcher.exe --ag-import-cockpit
+FtcSwitcher.exe --codex-import-cockpit
 FtcSwitcher.exe --ag-switch user@gmail.com --hot-switch
 FtcSwitcher.exe --ag-switch-next --hot-switch
 FtcSwitcher.exe --ag-check-quota-failover --hot-switch

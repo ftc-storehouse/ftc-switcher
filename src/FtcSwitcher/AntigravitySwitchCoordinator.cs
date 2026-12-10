@@ -337,9 +337,9 @@ internal static class AntigravitySwitchCoordinator
                 var idToken = cand.IdToken;
                 var grantedScopes = cand.GrantedScopes;
                 var email = cand.Email ?? string.Empty;
-                string? displayName = null;
+                var displayName = cand.DisplayName;
                 var projectId = AntigravityVault.NormalizeProjectId(cand.ProjectId);
-                string? tier = null;
+                var tier = cand.SubscriptionTier;
                 bool? probedGcpTos = cand.IsGcpTos;
                 var isGcpTosProbed = cand.IsGcpTos.HasValue;
                 var isForbidden = false;
@@ -557,6 +557,19 @@ internal static class AntigravitySwitchCoordinator
 
             return await ImportCandidatesAsync(
                 [extracted],
+                AntigravityOAuthService.StandardClientKey,
+                settings,
+                appDataOverride,
+                fetchLiveTokenAndQuota,
+                onProgress,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Support encrypted or plain Cockpit Tools JSON files picked directly via file dialog.
+        if (CockpitToolsImporter.TryExtractAntigravityFromSingleFile(filePath, out var cockpitCandidates, out _))
+        {
+            return await ImportCandidatesAsync(
+                cockpitCandidates,
                 AntigravityOAuthService.StandardClientKey,
                 settings,
                 appDataOverride,

@@ -41,7 +41,7 @@
 - **三模式「添加账号」弹窗**：
   - **OAuth 授权**：内置随机本地端口回调服务（无需管理员权限），支持个人账号 / 企业 GCP (Vertex AI) 切换及手动粘贴回调 URL / `code` 兜底；
   - **Token / JSON**：支持粘贴 `[{"email":"xxx","refresh_token":"1//..."}]`、单对象、Antigravity Tools 导出 JSON 或直接粘贴多条 `1//...` Refresh Token，自动正则提取、去重并逐条拉取用户信息与实时额度；支持折叠 `▶ 示例` 与拖放文件；
-  - **导入**：一键扫描本机 Windows 凭据库、`~/.gemini`、`state.vscdb` 及 `~/.antigravity_tools/accounts/`，或手动选择 `.vscdb` / `.json` 文件导入。
+  - **导入**：一键从 **Cockpit Tools**（`~/.cockpit_tools` 自动 AES-256-GCM 解密导入全部反重力与 Codex 账号）、扫描本机 Windows 凭据库 / `~/.gemini` / `state.vscdb` / `~/.antigravity_tools/accounts/`，或手动选择 `.vscdb` / `.json` 文件导入。
 
 ### 2. OpenAI Codex 桌面端模式与多账号切换（100% 完整保留）
 - **零网关额度泄露**：切回官方账号时自动退出后台 `cc-switch`，并将 `[model_providers.*]` 与代理专用根配置物理剥离暂存到独立保险箱。
@@ -87,6 +87,9 @@ FtcSwitcher.exe --ag-status
 FtcSwitcher.exe --ag-import-token "C:\path\to\accounts.json"
 FtcSwitcher.exe --ag-import-token "[{\"email\":\"user@gmail.com\",\"refresh_token\":\"1//...\"}]"
 FtcSwitcher.exe --ag-import-local
+FtcSwitcher.exe --import-cockpit
+FtcSwitcher.exe --ag-import-cockpit
+FtcSwitcher.exe --codex-import-cockpit
 FtcSwitcher.exe --ag-switch user@gmail.com --hot-switch
 FtcSwitcher.exe --ag-switch-next --hot-switch
 FtcSwitcher.exe --ag-check-quota-failover --hot-switch
@@ -112,7 +115,7 @@ FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
 # 1. 编译解决方案
 dotnet build FtcSwitcher.sln -c Release
 
-# 2. 运行全部 40 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
+# 2. 运行全部 50 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
 # 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher

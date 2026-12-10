@@ -125,6 +125,9 @@ internal static class Program
             writer.WriteLine("  FtcSwitcher.exe --ag-switch-next                   一键切换到剩余额度最高的备用反重力账号");
             writer.WriteLine("  FtcSwitcher.exe --ag-import-token <token|json|file> 批量导入 refresh_token / JSON 账号");
             writer.WriteLine("  FtcSwitcher.exe --ag-import-local                  扫描本机凭据库与 state.vscdb 导入反重力账号");
+            writer.WriteLine("  FtcSwitcher.exe --import-cockpit [--cockpit-dir]   从 Cockpit Tools (~/.cockpit_tools) 导入全部反重力与 Codex 账号");
+            writer.WriteLine("  FtcSwitcher.exe --ag-import-cockpit [--cockpit-dir] 仅从 Cockpit Tools 导入反重力账号");
+            writer.WriteLine("  FtcSwitcher.exe --codex-import-cockpit [--cockpit-dir] 仅从 Cockpit Tools 导入 Codex 账号");
             writer.WriteLine("  FtcSwitcher.exe --ag-check-quota-failover          检测反重力额度，为 0% 时自动切换最佳账号");
             writer.WriteLine("  --- 反重力 → Gemini 额度接力命令 ---");
             writer.WriteLine("  FtcSwitcher.exe --gemini-relay-pack <workspace>    提取反重力最近会话与 Git 状态并脱敏生成 HANDOFF.md");
@@ -293,6 +296,80 @@ internal static class Program
                 accounts = importRes.ImportedAccounts.Select(a => new { a.AccountKey, a.Email, a.SubscriptionTier })
             }, jsonOptions));
             return importRes.ImportedCount > 0 ? 0 : 1;
+        }
+
+        if (options.ImportCockpitAll || options.AgImportCockpit || options.CodexImportCockpit)
+        {
+            if (options.ImportCockpitAll)
+            {
+                var combined = await CockpitToolsImporter.ImportAllAsync(
+                    settings,
+                    options.CodexHome,
+                    options.CockpitDataDir,
+                    options.AppDataRoot,
+                    fetchLiveTokenAndQuota: !options.SkipLiveRefresh).ConfigureAwait(false);
+
+                writer.WriteLine(JsonSerializer.Serialize(new
+                {
+                    success = combined.TotalImported > 0,
+                    dataDir = combined.DataDir,
+                    totalImported = combined.TotalImported,
+                    antigravity = new
+                    {
+                        totalCandidates = combined.Antigravity.TotalCandidates,
+                        importedCount = combined.Antigravity.ImportedCount,
+                        failedCount = combined.Antigravity.FailedCount,
+                        lastError = combined.Antigravity.LastError,
+                        accounts = combined.Antigravity.ImportedAccounts.Select(a => new { a.AccountKey, a.Email, a.SubscriptionTier })
+                    },
+                    codex = new
+                    {
+                        totalCandidates = combined.Codex.TotalCandidates,
+                        importedCount = combined.Codex.ImportedCount,
+                        skippedCount = combined.Codex.SkippedCount,
+                        lastError = combined.Codex.LastError,
+                        accounts = combined.Codex.ImportedLabels
+                    }
+                }, jsonOptions));
+                return combined.TotalImported > 0 ? 0 : 1;
+            }
+
+            if (options.AgImportCockpit)
+            {
+                var agRes = await CockpitToolsImporter.ImportAntigravityAccountsAsync(
+                    settings,
+                    options.CockpitDataDir,
+                    options.AppDataRoot,
+                    fetchLiveTokenAndQuota: !options.SkipLiveRefresh).ConfigureAwait(false);
+
+                writer.WriteLine(JsonSerializer.Serialize(new
+                {
+                    success = agRes.ImportedCount > 0,
+                    totalCandidates = agRes.TotalCandidates,
+                    importedCount = agRes.ImportedCount,
+                    failedCount = agRes.FailedCount,
+                    lastError = agRes.LastError,
+                    accounts = agRes.ImportedAccounts.Select(a => new { a.AccountKey, a.Email, a.SubscriptionTier })
+                }, jsonOptions));
+                return agRes.ImportedCount > 0 ? 0 : 1;
+            }
+
+            var codexHome = CodexConfigService.ResolveCodexHome(options.CodexHome);
+            var cxRes = CockpitToolsImporter.ImportCodexAccounts(
+                codexHome,
+                settings,
+                options.CockpitDataDir,
+                options.AppDataRoot);
+            writer.WriteLine(JsonSerializer.Serialize(new
+            {
+                success = cxRes.ImportedCount > 0,
+                totalCandidates = cxRes.TotalCandidates,
+                importedCount = cxRes.ImportedCount,
+                skippedCount = cxRes.SkippedCount,
+                lastError = cxRes.LastError,
+                accounts = cxRes.ImportedLabels
+            }, jsonOptions));
+            return cxRes.ImportedCount > 0 ? 0 : 1;
         }
 
         if (options.AgImportLocal)
@@ -746,6 +823,10 @@ internal sealed class CliOptions
     public bool AgSwitchNext { get; private set; }
     public string? AgImportToken { get; private set; }
     public bool AgImportLocal { get; private set; }
+    public bool ImportCockpitAll { get; private set; }
+    public bool AgImportCockpit { get; private set; }
+    public bool CodexImportCockpit { get; private set; }
+    public string? CockpitDataDir { get; private set; }
     public bool AgCheckQuotaFailover { get; private set; }
 
     // Gemini Quota Relay commands
@@ -773,6 +854,7 @@ internal sealed class CliOptions
         || !string.IsNullOrWhiteSpace(SwitchTarget)
         || !string.IsNullOrWhiteSpace(ImportAuthPath)
         || AgStatus || AgSwitchNext || AgImportLocal || AgCheckQuotaFailover
+        || ImportCockpitAll || AgImportCockpit || CodexImportCockpit
         || !string.IsNullOrWhiteSpace(AgSwitchTarget)
         || !string.IsNullOrWhiteSpace(AgImportToken)
         || !string.IsNullOrWhiteSpace(GeminiRelayPackWorkspace)
@@ -810,6 +892,22 @@ internal sealed class CliOptions
             else if (arg.Equals("--ag-switch-next", StringComparison.OrdinalIgnoreCase)) opts.AgSwitchNext = true;
             else if (arg.Equals("--ag-import-token", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.AgImportToken = args[++i];
             else if (arg.Equals("--ag-import-local", StringComparison.OrdinalIgnoreCase)) opts.AgImportLocal = true;
+            else if (arg.Equals("--import-cockpit", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.ImportCockpitAll = true;
+                if (i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) opts.CockpitDataDir = args[++i];
+            }
+            else if (arg.Equals("--ag-import-cockpit", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.AgImportCockpit = true;
+                if (i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) opts.CockpitDataDir = args[++i];
+            }
+            else if (arg.Equals("--codex-import-cockpit", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.CodexImportCockpit = true;
+                if (i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) opts.CockpitDataDir = args[++i];
+            }
+            else if (arg.Equals("--cockpit-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.CockpitDataDir = args[++i];
             else if (arg.Equals("--ag-check-quota-failover", StringComparison.OrdinalIgnoreCase)) opts.AgCheckQuotaFailover = true;
             else if (arg.Equals("--multi-list", StringComparison.OrdinalIgnoreCase)) opts.MultiList = true;
             else if (arg.Equals("--multi-launch", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count) opts.MultiLaunchId = args[++i];
