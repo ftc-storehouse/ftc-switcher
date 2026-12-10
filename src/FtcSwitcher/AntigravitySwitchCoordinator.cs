@@ -11,6 +11,13 @@ internal sealed record AntigravityStatusReport(
     DateTime CheckedAtLocal,
     bool HasUsableLocalCredential = false)
 {
+    public bool HasSavedRefreshToken => !string.IsNullOrWhiteSpace(ActiveAccount?.RefreshToken);
+
+    public bool CanSwitchToSavedAccount =>
+        !HasUsableLocalCredential && HasSavedRefreshToken && ActiveAccount?.HasUsableAccessTokenNow == true;
+
+    public string SavedCredentialLabel => CanSwitchToSavedAccount ? "已导入" : HasSavedRefreshToken ? "待刷新" : "待授权";
+
     public bool IsHealthy =>
         ActiveAccount is not null
         && HasUsableLocalCredential
@@ -23,7 +30,7 @@ internal sealed record AntigravityStatusReport(
         ActiveAccount is null
             ? "反重力 · 待导入"
             : !HasUsableLocalCredential
-                ? "反重力 · 待授权"
+                ? $"反重力 · {SavedCredentialLabel}"
                 : ActiveQuota is not null
                     ? $"反重力 · {ActiveQuota.FormatCompactBadgeSuffix()}"
                     : !string.IsNullOrWhiteSpace(ActiveAccount.SubscriptionTier)
@@ -37,7 +44,7 @@ internal sealed record AntigravityStatusReport(
             var detail = ActiveAccount is null
                 ? "待导入"
                 : !HasUsableLocalCredential
-                    ? "待授权"
+                    ? SavedCredentialLabel
                     : ActiveQuota is not null
                         ? $"{ActiveAccount.Email} ({ActiveQuota.FormatCompactBadgeSuffix()})"
                         : ActiveAccount.Email;
@@ -801,7 +808,9 @@ internal static class AntigravitySwitchCoordinator
                 var status = await QueryStatusAsync(settings, antigravityHomeOverride, appDataOverride,
                     probeQuotaLive: false, checkRealProcesses: syncRealSystemProcesses, cancellationToken).ConfigureAwait(false);
                 return new AntigravitySwitchResult(false,
-                    "目标账号缺少可用的访问令牌。请通过 OAuth 重新授权该账号后再切换。",
+                    string.IsNullOrWhiteSpace(record.RefreshToken)
+                        ? "目标账号缺少授权凭据，请先登录。"
+                        : "目标账号的访问令牌已过期或缺失。若来自 Cockpit Tools，请在 Cockpit 中刷新该账号后重新导入。",
                     false, false, status);
             }
 

@@ -293,6 +293,21 @@ internal static class TestProgram
         AssertEq(secondAuth, File.ReadAllText(activePath));
         AssertEq(secondAuth, File.ReadAllText(activeSlot));
         AssertEq(firstAuth, File.ReadAllText(exportedPath));
+
+        var encodedExport = Path.Combine(env.Root, "remote-auth.json");
+        File.WriteAllText(encodedExport, firstAuth, Encoding.Unicode);
+        var imported = CodexAuthVault.TryImportAuthFile(encodedExport, env.CodexHome,
+            CodexModeKind.ChatGptAccount, env.AppData, out var importMessage, saveOnly: true);
+        Assert(imported, importMessage);
+        AssertEq(secondAuth, File.ReadAllText(activePath));
+        AssertEq(secondKey, settings.SelectedChatGptAccountKey);
+        Assert(CodexAuthVault.TrySelectSavedAccount(firstKey, env.CodexHome, settings, env.AppData, out var switchMessage), switchMessage);
+        Assert(File.ReadAllBytes(activePath).SequenceEqual(Encoding.UTF8.GetBytes(firstAuth)), "跨电脑导入的 UTF-16 凭据应以无 BOM 的 UTF-8 切换到本机");
+
+        var incompletePath = Path.Combine(env.Root, "incomplete-auth.json");
+        File.WriteAllText(incompletePath, """{"auth_mode":"chatgpt","tokens":{}}""");
+        Assert(!CodexAuthVault.TryImportAuthFile(incompletePath, env.CodexHome,
+            CodexModeKind.ChatGptAccount, env.AppData, out _, saveOnly: true), "仅有模式字段的 JSON 不能作为账号导入");
     }
 
     private static void ImportAuthAndParkOnGateway()
@@ -1404,7 +1419,7 @@ internal static class TestProgram
             var result = AntigravitySwitchCoordinator.ExecuteSwitchAsync(
                 target.AccountKey, preferHotSwitch: true, restartRunningDesktop: true, launchDesktopIfClosed: false,
                 settings, agRoot, env.AppData, syncRealSystemProcesses: false).GetAwaiter().GetResult();
-            Assert(!result.Success && (result.Message.Contains("重新授权", StringComparison.Ordinal) || result.Message.Contains("刷新账号", StringComparison.Ordinal)), result.Message);
+            Assert(!result.Success && (result.Message.Contains("访问令牌已过期或缺失", StringComparison.Ordinal) || result.Message.Contains("刷新账号", StringComparison.Ordinal)), result.Message);
             Assert(!result.HotSwitched && !result.DesktopRestarted, "授权不足时不得重启客户端");
             AssertEq(original.AccountKey, settings.SelectedAntigravityAccountKey);
             Assert(settings.LastAntigravitySwitchUtc is null, "授权不足不得更新上次切换时间");
@@ -2391,6 +2406,28 @@ internal static class TestProgram
             fetchLiveTokenAndQuota: false).GetAwaiter().GetResult();
         AssertEq(1, singleRes.ImportedCount);
         AssertEq("cockpit-pro@gmail.com", singleRes.ImportedAccounts[0].Email);
+
+        var agHome = Path.Combine(envSingle.Root, "antigravity-client");
+        var status = AntigravitySwitchCoordinator.QueryStatusAsync(
+            singleSettings, agHome, envSingle.AppData, checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(!status.HasUsableLocalCredential && status.CanSwitchToSavedAccount,
+            "从 Cockpit 导入的有效凭据应可直接切换，同时尚未标记为当前客户端登录");
+        AssertEq("已导入", status.SavedCredentialLabel);
+
+        var account = singleRes.ImportedAccounts[0];
+        var switched = AntigravitySwitchCoordinator.ExecuteSwitchAsync(
+            account.AccountKey, preferHotSwitch: false, restartRunningDesktop: false, launchDesktopIfClosed: false,
+            singleSettings, agHome, envSingle.AppData, refreshTokenBeforeSwitch: false, syncRealSystemProcesses: false)
+            .GetAwaiter().GetResult();
+        Assert(switched.Success && switched.UpdatedStatus.HasUsableLocalCredential, switched.Message);
+
+        account.ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds();
+        AntigravityVault.SaveAccount(account, envSingle.AppData);
+        var expired = AntigravitySwitchCoordinator.QueryStatusAsync(
+            singleSettings, Path.Combine(envSingle.Root, "unused-client"), envSingle.AppData,
+            checkRealProcesses: false).GetAwaiter().GetResult();
+        Assert(!expired.CanSwitchToSavedAccount, "过期访问令牌不可标为可直接切换");
+        AssertEq("待刷新", expired.SavedCredentialLabel);
     }
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]

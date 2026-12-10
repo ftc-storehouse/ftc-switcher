@@ -135,6 +135,7 @@ internal sealed class SwitcherFlyoutForm : Form
     public event EventHandler<Rectangle>? AntigravityAccountMenuRequested;
     public event EventHandler? AntigravityAddAccountRequested;
     public event EventHandler? AntigravityAuthorizeRequested;
+    public event EventHandler<string>? SavedAntigravitySwitchRequested;
     public event EventHandler? AntigravityRestartRequested;
     public event EventHandler<bool>? AntigravityAutoRestartChanged;
     public event EventHandler<bool>? AntigravityAutoFailoverChanged;
@@ -672,7 +673,11 @@ internal sealed class SwitcherFlyoutForm : Form
                 AntigravityAccountMenuRequested?.Invoke(this, RectangleToScreen(_card1ActionRect));
                 break;
             case HoverZone.Card1:
-                if (_agStatus?.HasUsableLocalCredential != true)
+                if (_agStatus is { CanSwitchToSavedAccount: true, ActiveAccount: { } saved })
+                {
+                    SavedAntigravitySwitchRequested?.Invoke(this, saved.AccountKey);
+                }
+                else if (_agStatus is not { HasUsableLocalCredential: true } and not { HasSavedRefreshToken: true })
                 {
                     AntigravityAuthorizeRequested?.Invoke(this, EventArgs.Empty);
                 }
@@ -1002,8 +1007,14 @@ internal sealed class SwitcherFlyoutForm : Form
             ? "反重力尚未导入账号"
             : $"所选账号：{active.Email}" + (string.IsNullOrWhiteSpace(active.SubscriptionTier) ? string.Empty : $" · {active.SubscriptionTier}");
 
+        var savedCredentialHint = _agStatus switch
+        {
+            { CanSwitchToSavedAccount: true } => "已保存授权凭据，点击账号卡片切换到本机客户端",
+            { HasSavedRefreshToken: true } => "访问令牌待刷新，若来自 Cockpit Tools，请刷新后重新导入",
+            _ => "点击待授权打开 Google OAuth 授权，完成后自动写入凭据"
+        };
         var clientState = active is not null && _agStatus?.HasUsableLocalCredential != true
-            ? "点击待授权打开 Google OAuth 授权，完成后自动写入凭据"
+            ? savedCredentialHint
             : _agStatus?.IsDesktopRunning == true
                 ? $"{_agStatus.ClientLabel} 运行中 · 共 {_agStatus.SavedAccounts.Count} 个已存账号"
                 : $"{_agStatus?.ClientLabel ?? "反重力客户端"} 未启动 · 共 {_agStatus?.SavedAccounts.Count ?? 0} 个已存账号";
@@ -1019,7 +1030,7 @@ internal sealed class SwitcherFlyoutForm : Form
         var activeSub = active is null
             ? "点击下方「添加 / 导入账号」支持 Google OAuth 或 Token / JSON 批量导入"
             : _agStatus?.HasUsableLocalCredential != true
-                ? $"{active.Email} · 点击待授权完成 OAuth 登录"
+                ? savedCredentialHint
                 : _agStatus.ActiveQuota is { } q
                     ? $"{active.Email} · {q.FormatDetailedSummary()}"
                     : $"{active.Email} · 已登录并同步本机凭据";
@@ -1029,7 +1040,7 @@ internal sealed class SwitcherFlyoutForm : Form
             _card1Rect,
             title: "Antigravity 登录账号",
             subtitle: activeSub,
-            badge: _agStatus?.HasUsableLocalCredential == true ? "当前使用" : "待授权",
+            badge: _agStatus?.HasUsableLocalCredential == true ? "当前使用" : _agStatus?.SavedCredentialLabel ?? "待授权",
             isActive: _agStatus?.HasUsableLocalCredential == true,
             isHovered: _hoverZone == HoverZone.Card1,
             accentColor: _palette.AccentAntigravity,

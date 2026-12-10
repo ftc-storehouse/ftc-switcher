@@ -350,6 +350,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _flyoutForm.AntigravityAddAccountRequested += async (_, _) =>
             await OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth);
         _flyoutForm.AntigravityAuthorizeRequested += async (_, _) => await OpenAntigravityAuthorizationAsync();
+        _flyoutForm.SavedAntigravitySwitchRequested += async (_, key) => await ExecuteAntigravitySwitchAsync(key);
         _flyoutForm.AntigravityRestartRequested += async (_, _) =>
             await HandleManualRestartAntigravityAsync();
         _flyoutForm.AntigravityAutoRestartChanged += (_, enabled) =>
@@ -1692,14 +1693,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private async Task SwitchToSavedCodexAccountAsync(string accountKey)
     {
         if (_isSwitching) return;
-        var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
-        if (!CodexAuthVault.TrySelectSavedAccount(accountKey, codexHome, _settings, _appDataOverride, out var selectMsg))
-        {
-            SyncFlyout(selectMsg);
-            return;
-        }
-
-        await ExecuteCodexSwitchAsync(CodexModeKind.ChatGptAccount, null, prefixMessage: selectMsg);
+        await ExecuteCodexSwitchAsync(CodexModeKind.ChatGptAccount, null, savedAccountKey: accountKey);
     }
 
     private async Task HandleQuickToggleCodexAsync()
@@ -1716,7 +1710,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
-    private async Task ExecuteCodexSwitchAsync(CodexModeKind targetMode, string? providerId, string? prefixMessage = null)
+    private async Task ExecuteCodexSwitchAsync(CodexModeKind targetMode, string? providerId, string? savedAccountKey = null)
     {
         if (_isSwitching) return;
         var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
@@ -1750,6 +1744,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         SyncUiFromStatus("正在切换 Codex 配置并同步进程…");
         try
         {
+            string? prefixMessage = null;
+            if (savedAccountKey is not null
+                && !CodexAuthVault.TrySelectSavedAccount(savedAccountKey, codexHome, _settings, _appDataOverride, out prefixMessage))
+            {
+                _isSwitching = false;
+                SyncFlyout(prefixMessage);
+                return;
+            }
+
             var result = await Task.Run(() => SwitchCoordinator.ExecuteSwitchAsync(
                 targetMode,
                 providerId,
@@ -1846,15 +1849,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         if (string.IsNullOrWhiteSpace(selectedFile)) return;
         var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
-        var ok = CodexAuthVault.TryImportAuthFile(selectedFile, codexHome, CodexModeKind.ChatGptAccount, _appDataOverride, out var msg, _settings);
-        if (!ok)
-        {
-            await RefreshAllStatusesAsync(probeNetwork: false, feedbackOverride: msg);
-            _trayIcon.ShowBalloonTip(3500, "凭证导入失败", msg, ToolTipIcon.Error);
-            return;
-        }
-
-        await ExecuteCodexSwitchAsync(CodexModeKind.ChatGptAccount, null, prefixMessage: msg);
+        var ok = CodexAuthVault.TryImportAuthFile(selectedFile, codexHome, CodexModeKind.ChatGptAccount, _appDataOverride, out var msg, saveOnly: true);
+        await RefreshAllStatusesAsync(probeNetwork: false, feedbackOverride: msg);
+        _trayIcon.ShowBalloonTip(3500, ok ? "凭证已导入" : "凭证导入失败", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Error);
     }
 
     private async Task HandleCodexBrowserLoginAsync()
