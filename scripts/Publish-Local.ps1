@@ -4,6 +4,7 @@
     [switch]$SelfContained,
     [switch]$FrameworkDependent,
     [switch]$NoInstall,
+    [switch]$NoDesktopShortcut,
     [switch]$Offline,
     [string]$DotnetPath = "dotnet"
 )
@@ -95,3 +96,24 @@ for ($attempt = 1; $attempt -le 5; $attempt++) {
     }
 }
 Write-Host "已安装：$destExe"
+
+if (-not $NoDesktopShortcut) {
+    try {
+        $desktopDir = [Environment]::GetFolderPath("Desktop")
+        if (-not [string]::IsNullOrWhiteSpace($desktopDir) -and (Test-Path -LiteralPath $desktopDir)) {
+            $lnkPath = Join-Path $desktopDir "FTC Switcher.lnk"
+            $wsh = New-Object -ComObject WScript.Shell
+            $scLink = $wsh.CreateShortcut($lnkPath)
+            $scLink.TargetPath = $destExe
+            $scLink.WorkingDirectory = $installDir
+            $scLink.IconLocation = "$destExe,0"
+            $scLink.Description = "FTC Switcher · Codex & 反重力多账号一键切换与多开"
+            $scLink.Save()
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($scLink) | Out-Null
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($wsh) | Out-Null
+            Write-Host "已更新桌面快捷方式：$lnkPath"
+        }
+    } catch {
+        Write-Warning "创建桌面快捷方式失败：$($_.Exception.Message)"
+    }
+}

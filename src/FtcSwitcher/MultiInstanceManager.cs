@@ -2,15 +2,11 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace FtcSwitcher;
 
-internal enum MultiInstanceAppKind
-{
-    Codex = 0,
-    Antigravity = 1,
-    CustomApp = 2
-}
+internal enum MultiInstanceAppKind { Codex = 0, Antigravity = 1, CustomApp = 2 }
 
 internal sealed class MultiInstanceProfile
 {
@@ -29,184 +25,135 @@ internal sealed class MultiInstanceProfile
     public DateTime? LastLaunchedAtUtc { get; set; }
 }
 
-internal sealed record MultiInstanceRuntimeView(
-    MultiInstanceProfile Profile,
-    bool IsRunning,
-    int? RunningPid)
+internal sealed record MultiInstanceRuntimeView(MultiInstanceProfile Profile, bool IsRunning, int? RunningPid)
 {
-    public string AppBadgeText => Profile.AppKind switch
+    public string AppBadgeText => Profile.AppKind switch { MultiInstanceAppKind.Codex => "Codex", MultiInstanceAppKind.Antigravity => "反重力", _ => "自定义" };
+    public string BindingSummary => Profile.AppKind switch
     {
-        MultiInstanceAppKind.Codex => "Codex",
-        MultiInstanceAppKind.Antigravity => "反重力",
-        _ => "自定义"
+        MultiInstanceAppKind.Codex => !string.IsNullOrWhiteSpace(Profile.BoundGatewayProviderId) ? $"网关: {Profile.BoundGatewayProviderId}" : !string.IsNullOrWhiteSpace(Profile.BoundAccountLabel) ? $"账号: {Profile.BoundAccountLabel}" : "独立 Codex 实例",
+        MultiInstanceAppKind.Antigravity => !string.IsNullOrWhiteSpace(Profile.BoundAccountLabel) ? $"账号: {Profile.BoundAccountLabel}" : "独立反重力实例",
+        _ => !string.IsNullOrWhiteSpace(Profile.CustomExecutablePath) ? Path.GetFileName(Profile.CustomExecutablePath) : "自定义应用"
     };
-
-    public string BindingSummary
-    {
-        get
-        {
-            if (Profile.AppKind == MultiInstanceAppKind.Codex)
-            {
-                if (!string.IsNullOrWhiteSpace(Profile.BoundGatewayProviderId))
-                {
-                    return $"网关: {Profile.BoundGatewayProviderId}";
-                }
-
-                return !string.IsNullOrWhiteSpace(Profile.BoundAccountLabel)
-                    ? $"账号: {Profile.BoundAccountLabel}"
-                    : "独立 Codex 实例";
-            }
-
-            if (Profile.AppKind == MultiInstanceAppKind.Antigravity)
-            {
-                return !string.IsNullOrWhiteSpace(Profile.BoundAccountLabel)
-                    ? $"账号: {Profile.BoundAccountLabel}"
-                    : "独立反重力实例";
-            }
-
-            return !string.IsNullOrWhiteSpace(Profile.CustomExecutablePath)
-                ? Path.GetFileName(Profile.CustomExecutablePath)
-                : "自定义应用";
-        }
-    }
 }
 
-internal sealed record MultiInstanceActionResult(
-    bool Success,
-    string Message,
-    MultiInstanceProfile? Profile = null,
-    int? LaunchedPid = null);
+internal sealed record MultiInstanceActionResult(bool Success, string Message, MultiInstanceProfile? Profile = null, int? LaunchedPid = null);
 
-/// <summary>
-/// Manages isolated multi-instance profiles for Codex Desktop, Antigravity (2.0 / IDE), and arbitrary Windows apps.
-/// Each instance owns an isolated `--user-data-dir` (bypassing Chromium/Electron single-instance lockfiles)
-/// plus an isolated credential home (`CODEX_HOME` for Codex, `GEMINI_HOME` + `state.vscdb` + `app_storage.json` for Antigravity).
-/// </summary>
 internal static class MultiInstanceManager
 {
-    private const int SwRestore = 9;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
     private static readonly object RegistryLock = new();
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareAll = 0x00000007;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+    private const uint FileFlagOpenReparsePoint = 0x00200000;
+    private const uint FsctlSetReparsePoint = 0x000900A4;
+    private const uint IoReparseTagMountPoint = 0xA0000003;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsIconic(IntPtr hWnd);
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice, uint dwIoControlCode, byte[] lpInBuffer, int nInBufferSize,
+        IntPtr lpOutBuffer, int nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    private static readonly string[] AntigravityConfigJunctionDirs =
+    [
+        "plugins", "skills", "sidecars", "node_modules", "projects",
+        "rules", "agents", "workflows", "commands", "prompts", "hooks"
+    ];
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    private static readonly string[] AntigravityConfigSyncFiles =
+    [
+        "config.json", "mcp_config.json", "GEMINI.md", "hooks.json", ".migrated"
+    ];
 
-    public static string GetInstancesRoot(string? appDataOverride = null) =>
-        Path.Combine(SwitcherSettings.GetAppDataRoot(appDataOverride), "instances");
+    private static readonly string[] AntigravityHostHomeJunctionDirs =
+    [
+        ".agents", ".ssh", ".config", ".local", ".cache", ".platformio", ".android",
+        ".dotnet", ".nuget", ".cargo", ".rustup", ".bun", ".m2", ".gradle",
+        ".orca", ".claude", ".codex", ".vscode"
+    ];
 
-    public static string GetRegistryPath(string? appDataOverride = null) =>
-        Path.Combine(GetInstancesRoot(appDataOverride), "instances.json");
+    private static readonly string[] AntigravityHostRoamingJunctionDirs =
+    [
+        "npm", "npm-cache", "Python", "uv", "pip", "GitHub CLI", "gcloud", "gnupg", "NuGet", "orca", "Code", "Cursor"
+    ];
+
+    private static readonly string[] AntigravitySafeUiStorageKeys =
+    [
+        "ide-install-wizard-shown", "hubSurfaceBackgroundColor", "browserSubagentWebviewUx",
+        "onboardingPersonaId", "projectsOrder", "projectsGroupBy", "keepComputerAwake",
+        "runInBackground", "didAskForNotificationPermission", "enable-custom-window-controls",
+        "enable-agy-hub-cua-fg-screen-indicator", "enable-agy-hub-cua-bg-passthrough",
+        "enable-agy-hub-cua-bg-input", "enable-agy-hub-cua-ax-diff", "enable-agy-hub-cua-tray",
+        "auxPaneWidth", "new-convo-last-selected-project"
+    ];
+
+    private static readonly string[] CodexSharedJunctionDirs =
+    [
+        "skills", "plugins", "rules", "mcp-servers", "mcp-tools", "restored-marketplaces", "vendor_imports"
+    ];
+
+    private static readonly string[] CodexSharedSyncFiles = ["AGENTS.md", "hooks.json"];
+
+    public static string GetInstancesRoot(string? appDataOverride = null) => Path.Combine(SwitcherSettings.GetAppDataRoot(appDataOverride), "instances");
+    public static string GetRegistryPath(string? appDataOverride = null) => Path.Combine(GetInstancesRoot(appDataOverride), "instances.json");
 
     public static List<MultiInstanceProfile> LoadProfiles(string? appDataOverride = null)
     {
         lock (RegistryLock)
         {
-            var path = GetRegistryPath(appDataOverride);
-            try
-            {
-                if (!File.Exists(path))
-                {
-                    return [];
-                }
-
-                var json = File.ReadAllText(path, Encoding.UTF8);
-                return JsonSerializer.Deserialize<List<MultiInstanceProfile>>(json, JsonOptions) ?? [];
-            }
-            catch
-            {
-                return [];
-            }
+            var p = GetRegistryPath(appDataOverride);
+            try { return File.Exists(p) ? JsonSerializer.Deserialize<List<MultiInstanceProfile>>(AtomicIo.ReadTextShared(p), JsonRead.Indented) ?? [] : []; }
+            catch { return []; }
         }
     }
 
     public static void SaveProfiles(List<MultiInstanceProfile> profiles, string? appDataOverride = null)
     {
-        lock (RegistryLock)
-        {
-            var path = GetRegistryPath(appDataOverride);
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var temp = path + ".tmp." + Guid.NewGuid().ToString("N");
-            File.WriteAllText(temp, JsonSerializer.Serialize(profiles, JsonOptions), new UTF8Encoding(false));
-            File.Move(temp, path, overwrite: true);
-        }
+        lock (RegistryLock) AtomicIo.WriteText(GetRegistryPath(appDataOverride), JsonSerializer.Serialize(profiles, JsonRead.Indented));
     }
 
     public static IReadOnlyList<MultiInstanceRuntimeView> ListRuntimeViews(string? appDataOverride = null)
     {
-        var profiles = LoadProfiles(appDataOverride);
-        return profiles.Select(p =>
+        var snap = ProcessSnapshotCache.GetSnapshot();
+        var byPid = new Dictionary<int, string>(snap.Length);
+        foreach (var p in snap) byPid[p.Id] = p.Name;
+        return LoadProfiles(appDataOverride).Select(p =>
         {
-            var running = IsProcessAlive(p.LastPid, p.AppKind, p.CustomExecutablePath);
-            return new MultiInstanceRuntimeView(p, running, running ? p.LastPid : null);
+            var run = IsAliveFromMap(p.LastPid, p.AppKind, p.CustomExecutablePath, byPid);
+            return new MultiInstanceRuntimeView(p, run, run ? p.LastPid : null);
         }).ToArray();
     }
 
-    public static MultiInstanceProfile CreateOrGetProfile(
-        MultiInstanceAppKind appKind,
-        string name,
-        string? boundAccountKey = null,
-        string? boundAccountLabel = null,
-        string? boundGatewayProviderId = null,
-        string? customExePath = null,
-        string? extraArgs = null,
-        string? appDataOverride = null,
-        bool reuseExistingForBinding = true)
+    public static MultiInstanceProfile CreateOrGetProfile(MultiInstanceAppKind appKind, string name, string? boundAccountKey = null, string? boundAccountLabel = null, string? boundGatewayProviderId = null, string? customExePath = null, string? extraArgs = null, string? appDataOverride = null, bool reuseExistingForBinding = true)
     {
         var profiles = LoadProfiles(appDataOverride);
-
         if (reuseExistingForBinding && appKind != MultiInstanceAppKind.CustomApp)
         {
-            var existing = profiles.FirstOrDefault(p =>
-                p.AppKind == appKind
-                && string.Equals(p.BoundAccountKey ?? string.Empty, boundAccountKey ?? string.Empty, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(p.BoundGatewayProviderId ?? string.Empty, boundGatewayProviderId ?? string.Empty, StringComparison.OrdinalIgnoreCase));
-            if (existing is not null)
+            var ex = profiles.FirstOrDefault(p => p.AppKind == appKind && string.Equals(p.BoundAccountKey ?? "", boundAccountKey ?? "", StringComparison.OrdinalIgnoreCase) && string.Equals(p.BoundGatewayProviderId ?? "", boundGatewayProviderId ?? "", StringComparison.OrdinalIgnoreCase));
+            if (ex is not null)
             {
-                if (!string.IsNullOrWhiteSpace(boundAccountLabel))
-                {
-                    existing.BoundAccountLabel = boundAccountLabel;
-                    SaveProfiles(profiles, appDataOverride);
-                }
-
-                return existing;
+                if (!string.IsNullOrWhiteSpace(boundAccountLabel)) { ex.BoundAccountLabel = boundAccountLabel; SaveProfiles(profiles, appDataOverride); }
+                return ex;
             }
         }
 
-        var kindSlug = appKind switch
-        {
-            MultiInstanceAppKind.Codex => "codex",
-            MultiInstanceAppKind.Antigravity => "antigravity",
-            _ => "custom"
-        };
-        var id = $"{kindSlug}-{Guid.NewGuid().ToString("N")[..8]}";
-        var baseDir = Path.Combine(GetInstancesRoot(appDataOverride), kindSlug, id);
-
+        var slug = appKind switch { MultiInstanceAppKind.Codex => "codex", MultiInstanceAppKind.Antigravity => "antigravity", _ => "custom" };
+        var id = $"{slug}-{Guid.NewGuid().ToString("N")[..8]}";
+        var baseDir = Path.Combine(GetInstancesRoot(appDataOverride), slug, id);
         var profile = new MultiInstanceProfile
         {
-            InstanceId = id,
-            AppKind = appKind,
-            Name = string.IsNullOrWhiteSpace(name) ? $"{kindSlug} 实例 #{profiles.Count(p => p.AppKind == appKind) + 1}" : name.Trim(),
+            InstanceId = id, AppKind = appKind, Name = string.IsNullOrWhiteSpace(name) ? $"{slug} 实例 #{profiles.Count(p => p.AppKind == appKind) + 1}" : name.Trim(),
             BoundAccountKey = string.IsNullOrWhiteSpace(boundAccountKey) ? null : boundAccountKey.Trim(),
             BoundAccountLabel = string.IsNullOrWhiteSpace(boundAccountLabel) ? null : boundAccountLabel.Trim(),
             BoundGatewayProviderId = string.IsNullOrWhiteSpace(boundGatewayProviderId) ? null : boundGatewayProviderId.Trim(),
@@ -216,590 +163,625 @@ internal static class MultiInstanceManager
             IsolatedHomeDir = Path.Combine(baseDir, appKind == MultiInstanceAppKind.Codex ? "codex-home" : "gemini-home"),
             CreatedAtUtc = DateTime.UtcNow
         };
-
-        profiles.Add(profile);
-        SaveProfiles(profiles, appDataOverride);
+        profiles.Add(profile); SaveProfiles(profiles, appDataOverride);
         return profile;
     }
 
-    /// <summary>
-    /// Prepares all isolated directories, config files, and bound account credentials for the profile
-    /// without starting any process (fully unit-testable in isolated temp directories!).
-    /// </summary>
-    public static MultiInstanceActionResult PrepareInstanceEnvironment(
-        MultiInstanceProfile profile,
-        SwitcherSettings settings,
-        string? sourceCodexHome = null,
-        string? appDataOverride = null)
+    public static MultiInstanceActionResult PrepareInstanceEnvironment(MultiInstanceProfile profile, SwitcherSettings settings, string? sourceCodexHome = null, string? appDataOverride = null, string? sourceUserHomeOverride = null)
     {
         try
         {
-            Directory.CreateDirectory(profile.UserDataDir);
-            Directory.CreateDirectory(profile.IsolatedHomeDir);
-
-            if (profile.AppKind == MultiInstanceAppKind.Codex)
-            {
-                return PrepareCodexInstance(profile, settings, sourceCodexHome, appDataOverride);
-            }
-
-            if (profile.AppKind == MultiInstanceAppKind.Antigravity)
-            {
-                return PrepareAntigravityInstance(profile, appDataOverride);
-            }
-
-            return new MultiInstanceActionResult(true, $"已就绪自定义实例目录：{profile.UserDataDir}", profile);
+            Directory.CreateDirectory(profile.UserDataDir); Directory.CreateDirectory(profile.IsolatedHomeDir);
+            return profile.AppKind == MultiInstanceAppKind.Codex ? PrepareCodex(profile, settings, sourceCodexHome, appDataOverride)
+                : profile.AppKind == MultiInstanceAppKind.Antigravity ? PrepareAntigravity(profile, appDataOverride, sourceUserHomeOverride)
+                : new(true, $"已就绪自定义实例目录：{profile.UserDataDir}", profile);
         }
-        catch (Exception ex)
-        {
-            return new MultiInstanceActionResult(false, $"准备多开实例环境失败：{ex.Message}", profile);
-        }
+        catch (Exception ex) { return new(false, $"准备多开实例环境失败：{ex.Message}", profile); }
     }
 
-    public static async Task<MultiInstanceActionResult> LaunchInstanceAsync(
-        string instanceId,
-        SwitcherSettings settings,
-        string? sourceCodexHome = null,
-        string? appDataOverride = null,
-        bool syncAntigravityKeyringOnLaunch = true,
-        bool refreshAntigravityToken = true,
-        CancellationToken cancellationToken = default)
+    public static async Task<MultiInstanceActionResult> LaunchInstanceAsync(string instanceId, SwitcherSettings settings, string? sourceCodexHome = null, string? appDataOverride = null, bool syncAntigravityKeyringOnLaunch = false, bool refreshAntigravityToken = true, CancellationToken cancellationToken = default)
     {
+        _ = syncAntigravityKeyringOnLaunch; // Isolated multi-open instances must NEVER overwrite the main client's state.vscdb or global Windows Credential Manager.
         var profiles = LoadProfiles(appDataOverride);
         var profile = profiles.FirstOrDefault(p => p.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
-        if (profile is null)
-        {
-            return new MultiInstanceActionResult(false, $"找不到多开实例：{instanceId}");
-        }
+        if (profile is null) return new(false, $"找不到多开实例：{instanceId}");
 
         if (IsProcessAlive(profile.LastPid, profile.AppKind, profile.CustomExecutablePath))
         {
-            TryFocusProcessWindow(profile.LastPid!.Value);
-            return new MultiInstanceActionResult(
-                true,
-                $"实例「{profile.Name}」已在运行中 (PID {profile.LastPid})，已置顶窗口。",
-                profile,
-                profile.LastPid);
+            FocusPid(profile.LastPid!.Value);
+            return new(true, $"实例「{profile.Name}」已在运行中 (PID {profile.LastPid})，已置顶窗口。", profile, profile.LastPid);
         }
 
-        // Refresh Antigravity OAuth token before injecting if needed
-        if (profile.AppKind == MultiInstanceAppKind.Antigravity
-            && !string.IsNullOrWhiteSpace(profile.BoundAccountKey)
-            && refreshAntigravityToken)
+        if (profile.AppKind == MultiInstanceAppKind.Antigravity && !string.IsNullOrWhiteSpace(profile.BoundAccountKey) && refreshAntigravityToken)
         {
             var rec = AntigravityVault.LoadAccount(profile.BoundAccountKey, appDataOverride);
-            if (rec is not null
-                && !rec.IsAccessTokenFresh
-                && AntigravityOAuthService.HasConfiguredClient(rec.OAuthClientKey, appDataOverride))
+            if (rec is not null && !rec.IsAccessTokenFresh)
             {
-                var (tok, err) = await AntigravityOAuthService.RefreshAccessTokenAsync(
-                    rec.RefreshToken,
-                    rec.OAuthClientKey,
-                    cancellationToken,
-                    appDataOverride).ConfigureAwait(false);
-                if (tok is not null)
+                if (AntigravityOAuthService.HasConfiguredClient(rec.OAuthClientKey, appDataOverride))
                 {
-                    rec.AccessToken = tok.AccessToken;
-                    rec.ExpiryTimestampSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + tok.ExpiresInSeconds;
-                    rec.OAuthClientKey = tok.ClientKey;
-                    if (!string.IsNullOrWhiteSpace(tok.RefreshToken)) rec.RefreshToken = tok.RefreshToken;
-                    if (!string.IsNullOrWhiteSpace(tok.IdToken)) rec.IdToken = tok.IdToken;
-                    AntigravityVault.SaveAccount(rec, appDataOverride);
+                    var (tok, err) = await AntigravityOAuthService.RefreshAccessTokenAsync(rec.RefreshToken, rec.OAuthClientKey, cancellationToken, appDataOverride).ConfigureAwait(false);
+                    if (tok is not null)
+                    {
+                        rec.AccessToken = tok.AccessToken; rec.ExpiryTimestampSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + tok.ExpiresInSeconds; rec.OAuthClientKey = tok.ClientKey;
+                        if (!string.IsNullOrWhiteSpace(tok.RefreshToken)) rec.RefreshToken = tok.RefreshToken;
+                        if (!string.IsNullOrWhiteSpace(tok.IdToken)) rec.IdToken = tok.IdToken;
+                        AntigravityVault.SaveAccount(rec, appDataOverride);
+                    }
+                    else if (!AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride) && !string.IsNullOrWhiteSpace(err))
+                        return new(false, $"刷新反重力账号令牌失败：{err}", profile);
                 }
-                else if (!string.IsNullOrWhiteSpace(err))
+                else if (string.IsNullOrWhiteSpace(appDataOverride))
                 {
-                    return new MultiInstanceActionResult(false, $"刷新反重力账号令牌失败：{err}", profile);
+                    AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride);
                 }
             }
         }
 
         var prep = PrepareInstanceEnvironment(profile, settings, sourceCodexHome, appDataOverride);
-        if (!prep.Success)
-        {
-            return prep;
-        }
+        if (!prep.Success) return prep;
 
-        // For Antigravity 2.0 native app, optionally align Windows Keyring right before spawning the new window
-        // so the newly booted language_server signs in as the bound account while existing windows keep their live sessions.
-        if (profile.AppKind == MultiInstanceAppKind.Antigravity
-            && syncAntigravityKeyringOnLaunch
-            && !string.IsNullOrWhiteSpace(profile.BoundAccountKey)
-            && string.IsNullOrWhiteSpace(appDataOverride))
-        {
-            var rec = AntigravityVault.LoadAccount(profile.BoundAccountKey, appDataOverride);
-            if (rec is not null)
-            {
-                AntigravityCredentialStore.ApplyAccountCredentials(rec, new AntigravityEnvironmentPaths(isolatedRoot: null));
-            }
-        }
-
-        var startInfo = BuildLaunchProcessStartInfo(profile, out var resolveError);
-        if (startInfo is null)
-        {
-            return new MultiInstanceActionResult(false, resolveError, profile);
-        }
-
+        var psi = BuildLaunchProcessStartInfo(profile, out var resolveErr);
+        if (psi is null) return new(false, resolveErr, profile);
         try
         {
-            var proc = Process.Start(startInfo);
-            if (proc is null)
-            {
-                return new MultiInstanceActionResult(false, $"无法启动进程：{startInfo.FileName}", profile);
-            }
-
-            profile.LastPid = proc.Id;
-            profile.LastLaunchedAtUtc = DateTime.UtcNow;
-            SaveProfiles(profiles, appDataOverride);
-
-            return new MultiInstanceActionResult(
-                true,
-                $"已启动多开实例「{profile.Name}」(PID {proc.Id})。",
-                profile,
-                proc.Id);
+            var proc = Process.Start(psi);
+            if (proc is null) return new(false, $"无法启动进程：{psi.FileName}", profile);
+            profile.LastPid = proc.Id; profile.LastLaunchedAtUtc = DateTime.UtcNow; SaveProfiles(profiles, appDataOverride);
+            ProcessSnapshotCache.Invalidate();
+            var accNote = profile.AppKind == MultiInstanceAppKind.Antigravity && !string.IsNullOrWhiteSpace(profile.BoundAccountLabel)
+                ? $"（独立凭据隔离：{profile.BoundAccountLabel}，不影响原窗口）"
+                : string.Empty;
+            return new(true, $"已启动多开实例「{profile.Name}」(PID {proc.Id}){accNote}。", profile, proc.Id);
         }
-        catch (Exception ex)
-        {
-            return new MultiInstanceActionResult(false, $"启动多开实例失败：{ex.Message}", profile);
-        }
+        catch (Exception ex) { return new(false, $"启动多开实例失败：{ex.Message}", profile); }
     }
 
     public static MultiInstanceActionResult StopInstance(string instanceId, string? appDataOverride = null)
     {
         var profiles = LoadProfiles(appDataOverride);
-        var profile = profiles.FirstOrDefault(p => p.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
-        if (profile is null)
-        {
-            return new MultiInstanceActionResult(false, $"找不到多开实例：{instanceId}");
-        }
-
-        if (!IsProcessAlive(profile.LastPid, profile.AppKind, profile.CustomExecutablePath))
-        {
-            profile.LastPid = null;
-            SaveProfiles(profiles, appDataOverride);
-            return new MultiInstanceActionResult(true, $"实例「{profile.Name}」当前未运行。", profile);
-        }
-
+        var p = profiles.FirstOrDefault(x => x.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
+        if (p is null) return new(false, $"找不到多开实例：{instanceId}");
+        if (!IsProcessAlive(p.LastPid, p.AppKind, p.CustomExecutablePath)) { p.LastPid = null; SaveProfiles(profiles, appDataOverride); return new(true, $"实例「{p.Name}」当前未运行。", p); }
         try
         {
-            using var proc = Process.GetProcessById(profile.LastPid!.Value);
-            proc.Kill(entireProcessTree: true);
-            proc.WaitForExit(1500);
-            profile.LastPid = null;
-            SaveProfiles(profiles, appDataOverride);
-            return new MultiInstanceActionResult(true, $"已停止实例「{profile.Name}」。", profile);
+            using var proc = Process.GetProcessById(p.LastPid!.Value); proc.Kill(true); proc.WaitForExit(1500);
+            p.LastPid = null; SaveProfiles(profiles, appDataOverride); ProcessSnapshotCache.Invalidate();
+            return new(true, $"已停止实例「{p.Name}」。", p);
         }
-        catch (Exception ex)
-        {
-            return new MultiInstanceActionResult(false, $"停止实例失败：{ex.Message}", profile);
-        }
+        catch (Exception ex) { return new(false, $"停止实例失败：{ex.Message}", p); }
     }
 
-    public static MultiInstanceActionResult DeleteInstance(
-        string instanceId,
-        bool deleteDataDirectory = true,
-        string? appDataOverride = null)
+    public static MultiInstanceActionResult DeleteInstance(string instanceId, bool deleteDataDirectory = true, string? appDataOverride = null)
     {
         var profiles = LoadProfiles(appDataOverride);
         var idx = profiles.FindIndex(p => p.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
-        if (idx < 0)
-        {
-            return new MultiInstanceActionResult(false, $"找不到多开实例：{instanceId}");
-        }
-
-        var profile = profiles[idx];
-        if (IsProcessAlive(profile.LastPid, profile.AppKind, profile.CustomExecutablePath))
-        {
-            StopInstance(instanceId, appDataOverride);
-            profiles = LoadProfiles(appDataOverride);
-            idx = profiles.FindIndex(p => p.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
-        }
-
-        if (idx >= 0)
-        {
-            profiles.RemoveAt(idx);
-            SaveProfiles(profiles, appDataOverride);
-        }
-
-        if (deleteDataDirectory && !string.IsNullOrWhiteSpace(profile.UserDataDir))
-        {
-            var instanceFolder = Path.GetDirectoryName(profile.UserDataDir);
-            if (!string.IsNullOrWhiteSpace(instanceFolder)
-                && Directory.Exists(instanceFolder)
-                && instanceFolder.StartsWith(GetInstancesRoot(appDataOverride), StringComparison.OrdinalIgnoreCase))
-            {
-                try { Directory.Delete(instanceFolder, recursive: true); } catch { }
-            }
-        }
-
-        return new MultiInstanceActionResult(true, $"已删除多开实例「{profile.Name}」。");
+        if (idx < 0) return new(false, $"找不到多开实例：{instanceId}");
+        var p = profiles[idx];
+        if (IsProcessAlive(p.LastPid, p.AppKind, p.CustomExecutablePath)) { StopInstance(instanceId, appDataOverride); profiles = LoadProfiles(appDataOverride); idx = profiles.FindIndex(x => x.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase)); }
+        if (idx >= 0) { profiles.RemoveAt(idx); SaveProfiles(profiles, appDataOverride); }
+        if (deleteDataDirectory && Path.GetDirectoryName(p.UserDataDir) is { Length: > 0 } dir && Directory.Exists(dir) && dir.StartsWith(GetInstancesRoot(appDataOverride), StringComparison.OrdinalIgnoreCase))
+            try { RemoveDirectoryJunctionsSafely(dir); Directory.Delete(dir, true); } catch { }
+        return new(true, $"已删除多开实例「{p.Name}」。");
     }
 
     public static string? FindCodexDesktopExecutablePath()
     {
-        // 1. Check WindowsApps\OpenAI.Codex_* for newest installed Codex.exe / ChatGPT.exe
         try
         {
-            var winApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-            if (Directory.Exists(winApps))
-            {
-                foreach (var pkgDir in Directory.EnumerateDirectories(winApps, "OpenAI.Codex_*")
-                             .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+            var wa = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+            if (Directory.Exists(wa))
+                foreach (var d in Directory.EnumerateDirectories(wa, "OpenAI.Codex_*").OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase))
                 {
-                    var codexExe = Path.Combine(pkgDir, "app", "Codex.exe");
-                    if (File.Exists(codexExe)) return codexExe;
-                    var chatGptExe = Path.Combine(pkgDir, "app", "ChatGPT.exe");
-                    if (File.Exists(chatGptExe)) return chatGptExe;
+                    if (File.Exists(Path.Combine(d, "app", "Codex.exe"))) return Path.Combine(d, "app", "Codex.exe");
+                    if (File.Exists(Path.Combine(d, "app", "ChatGPT.exe"))) return Path.Combine(d, "app", "ChatGPT.exe");
                 }
-            }
         }
-        catch
-        {
-        }
-
-        // 2. Fallback: scan currently running Codex process
-        try
-        {
-            foreach (var proc in Process.GetProcessesByName("Codex"))
-            {
-                using (proc)
-                {
-                    try
-                    {
-                        var path = proc.MainModule?.FileName;
-                        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return path;
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-        }
-        catch
-        {
-        }
-
+        catch { }
+        foreach (var p in ProcessSnapshotCache.GetSnapshot())
+            if (p.Name.Equals("Codex", StringComparison.OrdinalIgnoreCase) && DesktopWin32.TryGetProcessImagePath((uint)p.Id) is { Length: > 0 } ep && File.Exists(ep)) return ep;
         return null;
     }
 
-    internal static ProcessStartInfo? BuildLaunchProcessStartInfo(
-        MultiInstanceProfile profile,
-        out string error)
+    internal static bool IsAntigravityHubV2Executable(string? exePath)
     {
-        error = string.Empty;
-        string? exePath;
-
-        if (profile.AppKind == MultiInstanceAppKind.Codex)
+        if (string.IsNullOrWhiteSpace(exePath)) return false;
+        try
         {
-            exePath = !string.IsNullOrWhiteSpace(profile.CustomExecutablePath) && File.Exists(profile.CustomExecutablePath)
-                ? profile.CustomExecutablePath
-                : FindCodexDesktopExecutablePath();
-            if (string.IsNullOrWhiteSpace(exePath))
-            {
-                error = "未找到 Codex 桌面端可执行文件（Codex.exe）。";
-                return null;
-            }
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = exePath,
-                WorkingDirectory = Path.GetDirectoryName(exePath) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                UseShellExecute = false
-            };
-            psi.ArgumentList.Add($"--user-data-dir={profile.UserDataDir}");
-            AppendExtraArguments(psi, profile.ExtraArguments);
-            psi.Environment["CODEX_HOME"] = profile.IsolatedHomeDir;
-            return psi;
+            var dir = Path.GetDirectoryName(exePath);
+            return !string.IsNullOrWhiteSpace(dir) && File.Exists(Path.Combine(dir, "resources", "bin", "language_server.exe"));
         }
-
-        if (profile.AppKind == MultiInstanceAppKind.Antigravity)
-        {
-            exePath = !string.IsNullOrWhiteSpace(profile.CustomExecutablePath) && File.Exists(profile.CustomExecutablePath)
-                ? profile.CustomExecutablePath
-                : AntigravityDesktopController.FindInstalledExecutablePath();
-            if (string.IsNullOrWhiteSpace(exePath))
-            {
-                error = "未找到反重力客户端可执行文件（Antigravity.exe）。";
-                return null;
-            }
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = exePath,
-                WorkingDirectory = Path.GetDirectoryName(exePath) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                UseShellExecute = false
-            };
-            psi.ArgumentList.Add($"--user-data-dir={profile.UserDataDir}");
-            psi.ArgumentList.Add("--new-window");
-            AppendExtraArguments(psi, profile.ExtraArguments);
-            psi.Environment["GEMINI_HOME"] = profile.IsolatedHomeDir;
-            return psi;
-        }
-
-        // Custom Windows App
-        exePath = profile.CustomExecutablePath;
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
-        {
-            error = "自定义应用可执行文件不存在，请重新选择 .exe 路径。";
-            return null;
-        }
-
-        var customPsi = new ProcessStartInfo
-        {
-            FileName = exePath,
-            WorkingDirectory = Path.GetDirectoryName(exePath) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            UseShellExecute = false
-        };
-        if (!string.IsNullOrWhiteSpace(profile.UserDataDir))
-        {
-            customPsi.ArgumentList.Add($"--user-data-dir={profile.UserDataDir}");
-        }
-
-        AppendExtraArguments(customPsi, profile.ExtraArguments);
-        return customPsi;
+        catch { return false; }
     }
 
-    private static MultiInstanceActionResult PrepareCodexInstance(
-        MultiInstanceProfile profile,
-        SwitcherSettings settings,
-        string? sourceCodexHome,
-        string? appDataOverride)
+    internal static ProcessStartInfo? BuildLaunchProcessStartInfo(MultiInstanceProfile p, out string error)
     {
-        var realCodexHome = CodexConfigService.ResolveCodexHome(sourceCodexHome);
-        var srcConfig = Path.Combine(realCodexHome, "config.toml");
-        var dstConfig = Path.Combine(profile.IsolatedHomeDir, "config.toml");
-
-        // Copy base config.toml on first launch (so plugins / mcp_servers / preferences carry over)
-        if (!File.Exists(dstConfig) && File.Exists(srcConfig))
+        error = string.Empty;
+        string? exe = p.AppKind switch
         {
-            File.Copy(srcConfig, dstConfig, overwrite: true);
-        }
-
-        var instanceSettings = new SwitcherSettings
-        {
-            PreferredGatewayProviderId = profile.BoundGatewayProviderId ?? settings.PreferredGatewayProviderId
+            MultiInstanceAppKind.Codex => !string.IsNullOrWhiteSpace(p.CustomExecutablePath) && File.Exists(p.CustomExecutablePath) ? p.CustomExecutablePath : FindCodexDesktopExecutablePath(),
+            MultiInstanceAppKind.Antigravity => !string.IsNullOrWhiteSpace(p.CustomExecutablePath) && File.Exists(p.CustomExecutablePath) ? p.CustomExecutablePath : AntigravityDesktopController.FindInstalledExecutablePath(),
+            _ => !string.IsNullOrWhiteSpace(p.CustomExecutablePath) && File.Exists(p.CustomExecutablePath) ? p.CustomExecutablePath : null
         };
-
-        var targetMode = !string.IsNullOrWhiteSpace(profile.BoundGatewayProviderId)
-            ? CodexModeKind.CustomGateway
-            : CodexModeKind.ChatGptAccount;
-
-        // If gateway mode is requested and source config had stashed gateways, ensure providers are available in isolated config.
-        if (targetMode == CodexModeKind.CustomGateway)
+        if (string.IsNullOrWhiteSpace(exe))
         {
-            var srcSnap = CodexConfigService.ReadSnapshot(realCodexHome, appDataOverride);
-            if (File.Exists(dstConfig))
-            {
-                var dstText = File.ReadAllText(dstConfig, Encoding.UTF8);
-                if (!dstText.Contains("[model_providers.", StringComparison.Ordinal))
-                {
-                    var stashPath = Path.Combine(SwitcherSettings.GetAppDataRoot(appDataOverride), "vault", "gateway-stash.json");
-                    if (File.Exists(stashPath))
-                    {
-                        var tempAppData = Path.Combine(profile.IsolatedHomeDir, ".ftc-instance-appdata");
-                        Directory.CreateDirectory(Path.Combine(tempAppData, "vault"));
-                        File.Copy(stashPath, Path.Combine(tempAppData, "vault", "gateway-stash.json"), overwrite: true);
-                        CodexConfigService.SwitchMode(
-                            CodexModeKind.CustomGateway,
-                            profile.BoundGatewayProviderId,
-                            instanceSettings,
-                            profile.IsolatedHomeDir,
-                            tempAppData,
-                            validateWithCodexCli: false,
-                            isolateGatewayBlocksInAccountMode: true);
-                    }
-                    else if (srcSnap.CustomProviders.Count > 0)
-                    {
-                        CodexConfigService.SwitchMode(
-                            CodexModeKind.CustomGateway,
-                            profile.BoundGatewayProviderId,
-                            instanceSettings,
-                            profile.IsolatedHomeDir,
-                            appDataOverride,
-                            validateWithCodexCli: false,
-                            isolateGatewayBlocksInAccountMode: false);
-                    }
-                }
-                else
-                {
-                    CodexConfigService.SwitchMode(
-                        CodexModeKind.CustomGateway,
-                        profile.BoundGatewayProviderId,
-                        instanceSettings,
-                        profile.IsolatedHomeDir,
-                        Path.Combine(profile.IsolatedHomeDir, ".ftc-instance-appdata"),
-                        validateWithCodexCli: false,
-                        isolateGatewayBlocksInAccountMode: true);
-                }
-            }
+            error = p.AppKind == MultiInstanceAppKind.Codex ? "未找到 Codex 桌面端可执行文件（Codex.exe）。" : p.AppKind == MultiInstanceAppKind.Antigravity ? "未找到反重力客户端可执行文件（Antigravity.exe）。" : "自定义应用可执行文件不存在，请重新选择 .exe 路径。";
+            return null;
+        }
+        var psi = new ProcessStartInfo { FileName = exe, WorkingDirectory = Path.GetDirectoryName(exe) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), UseShellExecute = false };
+        if (!string.IsNullOrWhiteSpace(p.UserDataDir)) psi.ArgumentList.Add($"--user-data-dir={p.UserDataDir}");
+        if (p.AppKind == MultiInstanceAppKind.Antigravity)
+        {
+            psi.ArgumentList.Add("--new-window");
+            var profileRoot = Path.GetFullPath(p.IsolatedHomeDir);
+            var roamingDir = Path.Combine(profileRoot, "AppData", "Roaming");
+            var dotGeminiDir = Path.Combine(profileRoot, ".gemini");
+            Directory.CreateDirectory(roamingDir);
+            Directory.CreateDirectory(dotGeminiDir);
 
-            // Remove auth.json inside gateway instance so it never accidentally hits ChatGPT account
-            var gwAuth = Path.Combine(profile.IsolatedHomeDir, "auth.json");
-            if (File.Exists(gwAuth))
+            // Isolate USERPROFILE / HOME / APPDATA + trigger file-based token storage in language_server.exe
+            // so each Antigravity 2.0 Hub instance authenticates from its own <profile>\.gemini\jetski-standalone-oauth-token
+            // without touching the global Windows Credential Manager (`gemini:antigravity`) or disturbing the main window!
+            psi.Environment["USERPROFILE"] = profileRoot;
+            psi.Environment["HOME"] = profileRoot;
+            if (profileRoot.Length >= 2 && profileRoot[1] == ':')
             {
-                try { File.Delete(gwAuth); } catch { }
+                psi.Environment["HOMEDRIVE"] = profileRoot[..2];
+                psi.Environment["HOMEPATH"] = profileRoot[2..];
             }
+            psi.Environment["APPDATA"] = roamingDir;
+            psi.Environment["GEMINI_HOME"] = dotGeminiDir;
+            psi.Environment["ANTIGRAVITY_CLI_CONFIG_DIR"] = Path.Combine(dotGeminiDir, "antigravity-cli");
+            psi.Environment["SSH_CONNECTION"] = "127.0.0.1 1234 127.0.0.1 22";
+        }
+        else if (p.AppKind == MultiInstanceAppKind.Codex) psi.Environment["CODEX_HOME"] = p.IsolatedHomeDir;
+        if (!string.IsNullOrWhiteSpace(p.ExtraArguments)) foreach (var t in SplitCommandLineArgs(p.ExtraArguments)) psi.ArgumentList.Add(t);
+        return psi;
+    }
+
+    private static MultiInstanceActionResult PrepareCodex(MultiInstanceProfile p, SwitcherSettings s, string? srcHome, string? appDataOverride)
+    {
+        var realHome = CodexConfigService.ResolveCodexHome(srcHome);
+        var isolatedRoot = Path.GetFullPath(p.IsolatedHomeDir);
+        SyncCodexExtensionsAndRules(realHome, isolatedRoot);
+
+        var (srcCfg, dstCfg) = (Path.Combine(realHome, "config.toml"), Path.Combine(isolatedRoot, "config.toml"));
+        var stashPath = Path.Combine(SwitcherSettings.GetAppDataRoot(appDataOverride), "vault", "gateway-stash.json");
+        var canRefreshConfig = File.Exists(srcCfg) && (
+            !File.Exists(dstCfg)
+            || string.IsNullOrWhiteSpace(p.BoundGatewayProviderId)
+            || File.Exists(stashPath)
+            || SafeFileContains(srcCfg, "[model_providers."));
+        if (canRefreshConfig) AtomicIo.CopyFile(srcCfg, dstCfg);
+
+        var instSet = new SwitcherSettings { PreferredGatewayProviderId = p.BoundGatewayProviderId ?? s.PreferredGatewayProviderId };
+        var instAppData = Path.Combine(isolatedRoot, ".ftc-instance-appdata");
+
+        if (!string.IsNullOrWhiteSpace(p.BoundGatewayProviderId))
+        {
+            var srcSnap = CodexConfigService.ReadSnapshot(realHome, appDataOverride);
+            if (File.Exists(dstCfg))
+            {
+                if (!File.ReadAllText(dstCfg, Encoding.UTF8).Contains("[model_providers.", StringComparison.Ordinal))
+                {
+                    if (File.Exists(stashPath)) { AtomicIo.CopyFile(stashPath, Path.Combine(instAppData, "vault", "gateway-stash.json")); CodexConfigService.SwitchMode(CodexModeKind.CustomGateway, p.BoundGatewayProviderId, instSet, isolatedRoot, instAppData, false, true); }
+                    else if (srcSnap.CustomProviders.Count > 0) CodexConfigService.SwitchMode(CodexModeKind.CustomGateway, p.BoundGatewayProviderId, instSet, isolatedRoot, appDataOverride, false, false);
+                }
+                else CodexConfigService.SwitchMode(CodexModeKind.CustomGateway, p.BoundGatewayProviderId, instSet, isolatedRoot, instAppData, false, true);
+            }
+            if (Path.Combine(isolatedRoot, "auth.json") is var gAuth && File.Exists(gAuth)) try { File.Delete(gAuth); } catch { }
         }
         else
         {
-            CodexConfigService.SwitchMode(
-                CodexModeKind.ChatGptAccount,
-                null,
-                instanceSettings,
-                profile.IsolatedHomeDir,
-                Path.Combine(profile.IsolatedHomeDir, ".ftc-instance-appdata"),
-                validateWithCodexCli: false,
-                isolateGatewayBlocksInAccountMode: true);
-
-            // Seed bound ChatGPT account auth.json from main vault
-            if (!string.IsNullOrWhiteSpace(profile.BoundAccountKey))
-            {
-                var slotFile = Path.Combine(CodexAuthVault.GetAccountsDir(appDataOverride), profile.BoundAccountKey + ".json");
-                if (File.Exists(slotFile))
-                {
-                    File.Copy(slotFile, Path.Combine(profile.IsolatedHomeDir, "auth.json"), overwrite: true);
-                }
-            }
+            CodexConfigService.SwitchMode(CodexModeKind.ChatGptAccount, null, instSet, isolatedRoot, instAppData, false, true);
+            if (!string.IsNullOrWhiteSpace(p.BoundAccountKey) && Path.Combine(CodexAuthVault.GetAccountsDir(appDataOverride), p.BoundAccountKey + ".json") is var sf && File.Exists(sf))
+                AtomicIo.CopyFile(sf, Path.Combine(isolatedRoot, "auth.json"));
         }
-
-        return new MultiInstanceActionResult(true, $"已准备 Codex 多开环境：{profile.Name}", profile);
+        return new(true, $"已准备 Codex 多开环境（已同步原版 Skills/插件/MCP）：{p.Name}", p);
     }
 
-    private static MultiInstanceActionResult PrepareAntigravityInstance(
-        MultiInstanceProfile profile,
-        string? appDataOverride)
+    private static MultiInstanceActionResult PrepareAntigravity(MultiInstanceProfile p, string? appDataOverride, string? sourceUserHomeOverride = null)
     {
-        if (string.IsNullOrWhiteSpace(profile.BoundAccountKey))
+        var profileRoot = Path.GetFullPath(p.IsolatedHomeDir);
+        var dotGeminiDir = Path.Combine(profileRoot, ".gemini");
+        var roamingDir = Path.Combine(profileRoot, "AppData", "Roaming");
+        Directory.CreateDirectory(dotGeminiDir);
+        Directory.CreateDirectory(roamingDir);
+
+        var hostHome = !string.IsNullOrWhiteSpace(sourceUserHomeOverride)
+            ? Path.GetFullPath(sourceUserHomeOverride)
+            : string.IsNullOrWhiteSpace(appDataOverride)
+                ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                : null;
+        var hostRoamingAppData = !string.IsNullOrWhiteSpace(sourceUserHomeOverride)
+            ? Path.Combine(Path.GetFullPath(sourceUserHomeOverride), "AppData", "Roaming")
+            : string.IsNullOrWhiteSpace(appDataOverride)
+                ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
+                : null;
+
+        if (!string.IsNullOrWhiteSpace(hostHome) && Directory.Exists(hostHome) && !PathsEqual(hostHome, profileRoot))
+            SyncAntigravityHostPluginsSkillsAndMcp(hostHome, hostRoamingAppData, profileRoot, p.UserDataDir);
+
+        if (string.IsNullOrWhiteSpace(p.BoundAccountKey))
         {
-            return new MultiInstanceActionResult(true, $"已准备纯净反重力多开目录：{profile.Name}", profile);
+            MergeSafeAntigravityAppStorage(hostRoamingAppData, p.UserDataDir, roamingDir, boundEmail: null, boundIsGcp: false);
+            return new(true, $"已准备反重力多开目录（已同步原版插件/Skills/MCP）：{p.Name}", p);
         }
 
-        var account = AntigravityVault.LoadAccount(profile.BoundAccountKey, appDataOverride);
-        if (account is null)
-        {
-            return new MultiInstanceActionResult(false, $"未找到绑定的反重力账号：{profile.BoundAccountKey}", profile);
-        }
+        var acc = AntigravityVault.LoadAccount(p.BoundAccountKey, appDataOverride);
+        if (acc is null) return new(false, $"未找到绑定的反重力账号：{p.BoundAccountKey}", p);
+        var isGcp = AntigravityOAuthService.IsGcpEnterpriseClient(acc.OAuthClientKey) || acc.IsGcpTos;
+        var payload = AntigravityCredentialStore.BuildKeyringPayloadJson(acc);
 
-        var isGcpTos = AntigravityOAuthService.IsGcpEnterpriseClient(account.OAuthClientKey) || account.IsGcpTos;
-        var payloadJson = AntigravityCredentialStore.BuildKeyringPayloadJson(account);
-        var utf8NoBom = new UTF8Encoding(false);
+        // Antigravity 2.0 Hub (file-based token storage under isolated USERPROFILE\.gemini\)
+        AtomicIo.WriteText(Path.Combine(dotGeminiDir, "jetski-standalone-oauth-token"), payload);
+        AtomicIo.WriteText(Path.Combine(dotGeminiDir, "antigravity", "antigravity-oauth-token"), payload);
+        AtomicIo.WriteText(Path.Combine(dotGeminiDir, "antigravity-cli", "antigravity-oauth-token"), payload);
 
-        // 1. Write isolated GEMINI_HOME fallback token files
-        var hubSubDir = Path.Combine(profile.IsolatedHomeDir, "antigravity");
-        Directory.CreateDirectory(hubSubDir);
-        File.WriteAllText(Path.Combine(profile.IsolatedHomeDir, "jetski-standalone-oauth-token"), payloadJson, utf8NoBom);
-        File.WriteAllText(Path.Combine(hubSubDir, "antigravity-oauth-token"), payloadJson, utf8NoBom);
+        // Legacy GEMINI_HOME layout compatibility
+        AtomicIo.WriteText(Path.Combine(profileRoot, "jetski-standalone-oauth-token"), payload);
+        AtomicIo.WriteText(Path.Combine(profileRoot, "antigravity", "antigravity-oauth-token"), payload);
+        AtomicIo.WriteText(Path.Combine(profileRoot, "antigravity-cli", "antigravity-oauth-token"), payload);
 
-        // 2. Seed isolated Electron `app_storage.json` onboarding flags
-        var appStoragePath = Path.Combine(profile.UserDataDir, "app_storage.json");
-        var tosStr = isGcpTos ? "true" : "false";
-        var appStorageObj = new Dictionary<string, string>
-        {
-            ["agy.onboarding.lastLoginUsername"] = account.Email,
-            ["agy.onboarding.lastLoginIsGcpTos"] = tosStr,
-            ["jetski.onboarding.lastLoginUsername"] = account.Email,
-            ["jetski.onboarding.lastLoginIsGcpTos"] = tosStr,
-            ["ide-install-wizard-shown"] = "true"
-        };
-        File.WriteAllText(appStoragePath, JsonSerializer.Serialize(appStorageObj, JsonOptions), utf8NoBom);
-
-        // 3. Seed isolated `User\globalStorage\state.vscdb` for VS Code / IDE architecture
-        var stateDbPath = Path.Combine(profile.UserDataDir, "User", "globalStorage", "state.vscdb");
-        AntigravityCredentialStore.InjectIntoStateDb(stateDbPath, account, isGcpTos, out _, createIfMissing: true);
-
-        return new MultiInstanceActionResult(true, $"已准备反重力多开环境：{profile.Name} ({account.Email})", profile);
+        MergeSafeAntigravityAppStorage(hostRoamingAppData, p.UserDataDir, roamingDir, acc.Email, isGcp);
+        AntigravityCredentialStore.InjectIntoStateDb(Path.Combine(p.UserDataDir, "User", "globalStorage", "state.vscdb"), acc, isGcp, out _, true);
+        return new(true, $"已准备反重力多开独立账号环境（已同步原版插件/Skills/MCP）：{p.Name} ({acc.Email})", p);
     }
 
-    private static bool IsProcessAlive(int? pid, MultiInstanceAppKind kind, string? customExe)
+    private static void SyncCodexExtensionsAndRules(string realCodexHome, string isolatedCodexHome)
     {
-        if (pid is not > 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            using var proc = Process.GetProcessById(pid.Value);
-            if (proc.HasExited) return false;
-            var name = proc.ProcessName;
-            return kind switch
-            {
-                MultiInstanceAppKind.Codex => name.Equals("Codex", StringComparison.OrdinalIgnoreCase)
-                    || name.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase),
-                MultiInstanceAppKind.Antigravity => name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase),
-                _ => string.IsNullOrWhiteSpace(customExe)
-                    || name.Equals(Path.GetFileNameWithoutExtension(customExe), StringComparison.OrdinalIgnoreCase)
-            };
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static void TryFocusProcessWindow(int pid)
-    {
-        try
-        {
-            using var proc = Process.GetProcessById(pid);
-            var hwnd = proc.MainWindowHandle;
-            if (hwnd != IntPtr.Zero)
-            {
-                if (IsIconic(hwnd))
-                {
-                    ShowWindow(hwnd, SwRestore);
-                }
-
-                SetForegroundWindow(hwnd);
-            }
-        }
-        catch
-        {
-        }
-    }
-
-    private static void AppendExtraArguments(ProcessStartInfo psi, string? extraArgs)
-    {
-        if (string.IsNullOrWhiteSpace(extraArgs))
-        {
+        if (string.IsNullOrWhiteSpace(realCodexHome) || !Directory.Exists(realCodexHome) || PathsEqual(realCodexHome, isolatedCodexHome))
             return;
+
+        foreach (var dirName in CodexSharedJunctionDirs)
+        {
+            var srcDir = Path.Combine(realCodexHome, dirName);
+            if (Directory.Exists(srcDir))
+                TryEnsureDirectoryJunction(Path.Combine(isolatedCodexHome, dirName), srcDir, isolatedCodexHome);
         }
 
-        foreach (var token in SplitCommandLineArgs(extraArgs))
+        foreach (var fileName in CodexSharedSyncFiles)
+            TrySyncFileIfChanged(Path.Combine(realCodexHome, fileName), Path.Combine(isolatedCodexHome, fileName));
+    }
+
+    private static void SyncAntigravityHostPluginsSkillsAndMcp(string hostHome, string? hostRoamingAppData, string profileRoot, string userDataDir)
+    {
+        var hostGemini = Path.Combine(hostHome, ".gemini");
+        var hostConfig = Path.Combine(hostGemini, "config");
+        var hostAg = Path.Combine(hostGemini, "antigravity");
+
+        var isoGemini = Path.Combine(profileRoot, ".gemini");
+        var isoConfig = Path.Combine(isoGemini, "config");
+        var isoAg = Path.Combine(isoGemini, "antigravity");
+        var isoRoaming = Path.Combine(profileRoot, "AppData", "Roaming");
+
+        Directory.CreateDirectory(isoConfig);
+        Directory.CreateDirectory(isoAg);
+        Directory.CreateDirectory(isoRoaming);
+
+        // 1. Zero-copy real-time directory junctions for Antigravity plugins, skills, sidecars, node_modules, projects, rules & hooks
+        foreach (var dirName in AntigravityConfigJunctionDirs)
         {
-            psi.ArgumentList.Add(token);
+            var srcDir = Path.Combine(hostConfig, dirName);
+            if (Directory.Exists(srcDir))
+                TryEnsureDirectoryJunction(Path.Combine(isoConfig, dirName), srcDir, profileRoot);
         }
+
+        // 2. Sync Antigravity config files (plugins registry, MCP servers, global rules, hooks, settings) via atomic copy to avoid cross-instance locks
+        foreach (var fileName in AntigravityConfigSyncFiles)
+            TrySyncFileIfChanged(Path.Combine(hostConfig, fileName), Path.Combine(isoConfig, fileName));
+
+        TrySyncFileIfChanged(Path.Combine(hostGemini, "settings.json"), Path.Combine(isoGemini, "settings.json"));
+        TrySyncFileIfChanged(Path.Combine(hostGemini, "GEMINI.md"), Path.Combine(isoGemini, "GEMINI.md"));
+        TrySyncFileIfChanged(Path.Combine(hostHome, ".gitconfig"), Path.Combine(profileRoot, ".gitconfig"));
+        TrySyncFileIfChanged(Path.Combine(hostHome, ".npmrc"), Path.Combine(profileRoot, ".npmrc"));
+
+        // 3. Share plugin_data & annotations (settings/state only; conversations, brain, daemon, sidecar_data & oauth tokens stay strictly isolated!)
+        if (Directory.Exists(Path.Combine(hostAg, "plugin_data")))
+            TryEnsureDirectoryJunction(Path.Combine(isoAg, "plugin_data"), Path.Combine(hostAg, "plugin_data"), profileRoot);
+        if (Directory.Exists(Path.Combine(hostAg, "annotations")))
+            TryEnsureDirectoryJunction(Path.Combine(isoAg, "annotations"), Path.Combine(hostAg, "annotations"), profileRoot);
+
+        // Seed cached MCP tool schemas via non-locking copy so schemas are available immediately without cross-instance write contention
+        var hostMcpSchemas = Path.Combine(hostAg, "mcp");
+        if (Directory.Exists(hostMcpSchemas))
+            CopyDirectoryFilesNonLocking(hostMcpSchemas, Path.Combine(isoAg, "mcp"));
+
+        // 4. Share Antigravity IDE extensions (VS Code fork layout, if installed)
+        var hostIdeExt = Path.Combine(hostHome, ".antigravity", "extensions");
+        if (Directory.Exists(hostIdeExt))
+            TryEnsureDirectoryJunction(Path.Combine(profileRoot, ".antigravity", "extensions"), hostIdeExt, profileRoot);
+
+        // 5. Share global Agent Skills (.agents) and common CLI/dev tool dot-dirs so MCP servers, skills, hooks & compilers work identically
+        foreach (var dotDir in AntigravityHostHomeJunctionDirs)
+        {
+            var srcDir = Path.Combine(hostHome, dotDir);
+            if (Directory.Exists(srcDir))
+                TryEnsureDirectoryJunction(Path.Combine(profileRoot, dotDir), srcDir, profileRoot);
+        }
+
+        // 6. Share non-Antigravity Roaming CLI tool directories (uv, npm, Python, GitHub CLI, etc.) while keeping Roaming\Antigravity isolated
+        if (!string.IsNullOrWhiteSpace(hostRoamingAppData) && Directory.Exists(hostRoamingAppData))
+        {
+            foreach (var toolDir in AntigravityHostRoamingJunctionDirs)
+            {
+                var srcDir = Path.Combine(hostRoamingAppData, toolDir);
+                if (Directory.Exists(srcDir))
+                    TryEnsureDirectoryJunction(Path.Combine(isoRoaming, toolDir), srcDir, profileRoot);
+            }
+
+            // Copy non-auth Antigravity IDE User settings/keybindings/mcp.json if present (NEVER state.vscdb!)
+            var hostIdeUser = Path.Combine(hostRoamingAppData, "Antigravity", "User");
+            if (Directory.Exists(hostIdeUser))
+            {
+                var isoIdeUser = Path.Combine(userDataDir, "User");
+                foreach (var f in new[] { "settings.json", "keybindings.json", "mcp.json" })
+                    TrySyncFileIfChanged(Path.Combine(hostIdeUser, f), Path.Combine(isoIdeUser, f));
+                if (Directory.Exists(Path.Combine(hostIdeUser, "snippets")))
+                    CopyDirectoryFilesNonLocking(Path.Combine(hostIdeUser, "snippets"), Path.Combine(isoIdeUser, "snippets"));
+            }
+        }
+    }
+
+    private static void MergeSafeAntigravityAppStorage(string? hostRoamingAppData, string userDataDir, string isoRoamingDir, string? boundEmail, bool boundIsGcp)
+    {
+        var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+        var existingUserDataStorage = Path.Combine(userDataDir, "app_storage.json");
+        var existingRoamingStorage = Path.Combine(isoRoamingDir, "Antigravity", "app_storage.json");
+
+        // 1. Pull safe non-auth UI preferences from host Antigravity first (theme, projects order, persona, CUA prefs)
+        if (!string.IsNullOrWhiteSpace(hostRoamingAppData))
+        {
+            var hostStorage = ReadStringMapSafe(Path.Combine(hostRoamingAppData, "Antigravity", "app_storage.json"));
+            foreach (var key in AntigravitySafeUiStorageKeys)
+                if (hostStorage.TryGetValue(key, out var val)) merged[key] = val;
+        }
+
+        // 2. Preserve existing instance-local non-auth keys on subsequent launches
+        foreach (var (k, v) in ReadStringMapSafe(existingUserDataStorage))
+        {
+            if (IsAuthStorageKey(k)) continue;
+            merged[k] = v;
+        }
+
+        merged["ide-install-wizard-shown"] = "true";
+
+        // 3. Enforce bound account identity (strictly isolated from host login)
+        if (!string.IsNullOrWhiteSpace(boundEmail))
+        {
+            var tos = boundIsGcp ? "true" : "false";
+            merged["agy.onboarding.lastLoginUsername"] = boundEmail;
+            merged["agy.onboarding.lastLoginIsGcpTos"] = tos;
+            merged["jetski.onboarding.lastLoginUsername"] = boundEmail;
+            merged["jetski.onboarding.lastLoginIsGcpTos"] = tos;
+        }
+
+        var json = JsonSerializer.Serialize(merged, JsonRead.Indented);
+        AtomicIo.WriteText(existingUserDataStorage, json);
+        AtomicIo.WriteText(existingRoamingStorage, json);
+    }
+
+    private static bool IsAuthStorageKey(string key) =>
+        key.Contains("lastLogin", StringComparison.OrdinalIgnoreCase)
+        || key.Contains("token", StringComparison.OrdinalIgnoreCase)
+        || key.Contains("oauth", StringComparison.OrdinalIgnoreCase);
+
+    private static Dictionary<string, string> ReadStringMapSafe(string path)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!File.Exists(path)) return map;
+        try
+        {
+            using var doc = JsonDocument.Parse(AtomicIo.ReadTextShared(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return map;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+                map[prop.Name] = prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() ?? "" : prop.Value.GetRawText();
+        }
+        catch { }
+        return map;
+    }
+
+    private static void TrySyncFileIfChanged(string srcPath, string dstPath)
+    {
+        try
+        {
+            if (!File.Exists(srcPath) || PathsEqual(srcPath, dstPath)) return;
+            var srcBytes = AtomicIo.ReadBytesShared(srcPath);
+            if (File.Exists(dstPath))
+            {
+                try
+                {
+                    var dstBytes = AtomicIo.ReadBytesShared(dstPath);
+                    if (srcBytes.AsSpan().SequenceEqual(dstBytes)) return;
+                }
+                catch { }
+            }
+            AtomicIo.WriteBytes(dstPath, srcBytes);
+        }
+        catch { }
+    }
+
+    private static void CopyDirectoryFilesNonLocking(string srcDir, string dstDir)
+    {
+        try
+        {
+            if (!Directory.Exists(srcDir) || PathsEqual(srcDir, dstDir)) return;
+            Directory.CreateDirectory(dstDir);
+            foreach (var file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(srcDir, file);
+                if (string.IsNullOrWhiteSpace(rel) || rel.StartsWith("..", StringComparison.Ordinal)) continue;
+                TrySyncFileIfChanged(file, Path.Combine(dstDir, rel));
+            }
+        }
+        catch { }
+    }
+
+    private static bool SafeFileContains(string path, string needle)
+    {
+        try { return File.Exists(path) && AtomicIo.ReadTextShared(path).Contains(needle, StringComparison.Ordinal); }
+        catch { return false; }
+    }
+
+    internal static bool TryEnsureDirectoryJunction(string linkPath, string targetPath, string allowedSandboxRoot)
+    {
+        try
+        {
+            var fullLink = NormalizeDirPath(linkPath);
+            var fullTarget = NormalizeDirPath(targetPath);
+            var fullSandbox = NormalizeDirPath(allowedSandboxRoot);
+
+            if (!Directory.Exists(fullTarget) || PathsEqual(fullLink, fullTarget)) return false;
+            if (!IsPathInside(fullLink, fullSandbox) || IsPathInside(fullTarget, fullLink)) return false;
+
+            if (Directory.Exists(fullLink))
+            {
+                var attrs = File.GetAttributes(fullLink);
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                {
+                    var existingTarget = NormalizeReparseTarget(new DirectoryInfo(fullLink).LinkTarget);
+                    if (!string.IsNullOrWhiteSpace(existingTarget) && PathsEqual(existingTarget, fullTarget))
+                        return true;
+
+                    // Unlink stale junction only (NEVER touches target)
+                    Directory.Delete(fullLink, false);
+                }
+                else
+                {
+                    // Replace auto-generated empty/stub dir inside the isolated sandbox with a live junction
+                    RemoveDirectoryJunctionsSafely(fullLink);
+                    Directory.Delete(fullLink, true);
+                }
+            }
+            else if (File.Exists(fullLink))
+            {
+                File.Delete(fullLink);
+            }
+
+            if (Path.GetDirectoryName(fullLink) is { Length: > 0 } parent)
+                Directory.CreateDirectory(parent);
+
+            return CreateNtfsDirectoryJunction(fullLink, fullTarget);
+        }
+        catch { return false; }
+    }
+
+    private static bool CreateNtfsDirectoryJunction(string fullLink, string fullTarget)
+    {
+        Directory.CreateDirectory(fullLink);
+        var cleanTarget = fullTarget.Length == 2 && fullTarget[1] == ':' ? fullTarget + "\\" : fullTarget;
+        var substituteName = cleanTarget.StartsWith(@"\\?\", StringComparison.Ordinal)
+            ? @"\??\" + cleanTarget[4..]
+            : @"\??\" + cleanTarget;
+        var printName = cleanTarget;
+
+        var subBytes = Encoding.Unicode.GetBytes(substituteName);
+        var printBytes = Encoding.Unicode.GetBytes(printName);
+        var reparseDataLength = checked((ushort)(8 + subBytes.Length + 2 + printBytes.Length + 2));
+        var buffer = new byte[8 + reparseDataLength];
+
+        BitConverter.TryWriteBytes(buffer.AsSpan(0, 4), IoReparseTagMountPoint);
+        BitConverter.TryWriteBytes(buffer.AsSpan(4, 2), reparseDataLength);
+        BitConverter.TryWriteBytes(buffer.AsSpan(6, 2), (ushort)0);
+        BitConverter.TryWriteBytes(buffer.AsSpan(8, 2), (ushort)0);
+        BitConverter.TryWriteBytes(buffer.AsSpan(10, 2), checked((ushort)subBytes.Length));
+        BitConverter.TryWriteBytes(buffer.AsSpan(12, 2), checked((ushort)(subBytes.Length + 2)));
+        BitConverter.TryWriteBytes(buffer.AsSpan(14, 2), checked((ushort)printBytes.Length));
+        Buffer.BlockCopy(subBytes, 0, buffer, 16, subBytes.Length);
+        Buffer.BlockCopy(printBytes, 0, buffer, 16 + subBytes.Length + 2, printBytes.Length);
+
+        using var handle = CreateFileW(
+            fullLink, GenericWrite, FileShareAll, IntPtr.Zero,
+            OpenExisting, FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+        if (!handle.IsInvalid && DeviceIoControl(handle, FsctlSetReparsePoint, buffer, buffer.Length, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            return true;
+
+        try { Directory.Delete(fullLink, false); } catch { }
+        return false;
+    }
+
+    internal static void RemoveDirectoryJunctionsSafely(string rootDir)
+    {
+        if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir)) return;
+        var stack = new Stack<string>();
+        stack.Push(rootDir);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            try
+            {
+                if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
+                {
+                    // Unlink the mount point ONLY — never recurse into host target directory!
+                    Directory.Delete(cur, false);
+                    continue;
+                }
+                foreach (var sub in Directory.EnumerateDirectories(cur))
+                    stack.Push(sub);
+            }
+            catch { }
+        }
+    }
+
+    private static string NormalizeDirPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        return full.Length > 3 ? full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) : full;
+    }
+
+    private static string? NormalizeReparseTarget(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        if (s.StartsWith(@"\??\", StringComparison.Ordinal) || s.StartsWith(@"\\?\", StringComparison.Ordinal))
+            s = s[4..];
+        try { return NormalizeDirPath(s); }
+        catch { return s.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+    }
+
+    private static bool PathsEqual(string a, string b) =>
+        string.Equals(NormalizeDirPath(a), NormalizeDirPath(b), StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPathInside(string candidate, string root)
+    {
+        var normCand = NormalizeDirPath(candidate);
+        var normRoot = NormalizeDirPath(root);
+        if (string.Equals(normCand, normRoot, StringComparison.OrdinalIgnoreCase)) return false;
+        var prefix = normRoot.EndsWith(Path.DirectorySeparatorChar) ? normRoot : normRoot + Path.DirectorySeparatorChar;
+        return normCand.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAliveFromMap(int? pid, MultiInstanceAppKind kind, string? exe, Dictionary<int, string> map) =>
+        pid is > 0 && map.TryGetValue(pid.Value, out var n) && NameMatches(n, kind, exe);
+
+    private static bool IsProcessAlive(int? pid, MultiInstanceAppKind kind, string? exe)
+    {
+        if (pid is not > 0) return false;
+        try { using var p = Process.GetProcessById(pid.Value); return !p.HasExited && NameMatches(p.ProcessName, kind, exe); }
+        catch { return false; }
+    }
+
+    private static bool NameMatches(string name, MultiInstanceAppKind kind, string? exe) => kind switch
+    {
+        MultiInstanceAppKind.Codex => name.Equals("Codex", StringComparison.OrdinalIgnoreCase) || name.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase),
+        MultiInstanceAppKind.Antigravity => name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase),
+        _ => string.IsNullOrWhiteSpace(exe) || name.Equals(Path.GetFileNameWithoutExtension(exe), StringComparison.OrdinalIgnoreCase)
+    };
+
+    private static void FocusPid(int pid)
+    {
+        try { using var p = Process.GetProcessById(pid); var h = p.MainWindowHandle; if (h != IntPtr.Zero) { if (IsIconic(h)) ShowWindow(h, 9); SetForegroundWindow(h); } } catch { }
     }
 
     internal static List<string> SplitCommandLineArgs(string input)
     {
-        var result = new List<string>();
-        var current = new StringBuilder();
-        var inQuotes = false;
-
+        var res = new List<string>(); var cur = new StringBuilder(); bool inQ = false;
         foreach (var ch in input)
         {
-            if (ch == '"')
-            {
-                inQuotes = !inQuotes;
-            }
-            else if (char.IsWhiteSpace(ch) && !inQuotes)
-            {
-                if (current.Length > 0)
-                {
-                    result.Add(current.ToString());
-                    current.Clear();
-                }
-            }
-            else
-            {
-                current.Append(ch);
-            }
+            if (ch == '"') inQ = !inQ;
+            else if (char.IsWhiteSpace(ch) && !inQ) { if (cur.Length > 0) { res.Add(cur.ToString()); cur.Clear(); } }
+            else cur.Append(ch);
         }
-
-        if (current.Length > 0)
-        {
-            result.Add(current.ToString());
-        }
-
-        return result;
+        if (cur.Length > 0) res.Add(cur.ToString());
+        return res;
     }
 }

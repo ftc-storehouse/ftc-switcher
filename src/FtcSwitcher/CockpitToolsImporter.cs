@@ -4,863 +4,374 @@ using System.Text.Json;
 
 namespace FtcSwitcher;
 
-internal sealed record CockpitToolsDiscoverySummary(
-    string? DataDir,
-    int AntigravityFileCount,
-    int CodexFileCount)
-{
-    public bool Found => !string.IsNullOrWhiteSpace(DataDir);
-}
+internal sealed record CockpitToolsDiscoverySummary(string? DataDir, int AntigravityFileCount, int CodexFileCount) { public bool Found => !string.IsNullOrWhiteSpace(DataDir); }
+internal sealed record CockpitToolsCodexImportResult(int TotalCandidates, int ImportedCount, int SkippedCount, string? LastError, IReadOnlyList<string> ImportedLabels);
+internal sealed record CockpitToolsCombinedImportResult(string? DataDir, AntigravityBatchImportResult Antigravity, CockpitToolsCodexImportResult Codex) { public int TotalImported => Antigravity.ImportedCount + Codex.ImportedCount; }
 
-internal sealed record CockpitToolsCodexImportResult(
-    int TotalCandidates,
-    int ImportedCount,
-    int SkippedCount,
-    string? LastError,
-    IReadOnlyList<string> ImportedLabels);
-
-internal sealed record CockpitToolsCombinedImportResult(
-    string? DataDir,
-    AntigravityBatchImportResult Antigravity,
-    CockpitToolsCodexImportResult Codex)
-{
-    public int TotalImported => Antigravity.ImportedCount + Codex.ImportedCount;
-}
-
-/// <summary>
-/// Read-only importer for Cockpit Tools (`jlcodes99/cockpit-tools`) local account vaults.
-/// Supports:
-/// - Default directories: `%USERPROFILE%\.cockpit_tools` and legacy `%USERPROFILE%\.antigravity_cockpit`
-/// - Modern AES-256-GCM envelope (`secure-account-storage.key`), legacy `token_encrypted` (`account-token.key`),
-///   and plaintext JSON exports
-/// - Both Antigravity accounts (`accounts/*.json`) and Codex OAuth accounts (`codex_accounts/*.json`).
-/// Never mutates or locks Cockpit Tools files.
-/// </summary>
 internal static class CockpitToolsImporter
 {
-    private const string StorageKeyFileName = "secure-account-storage.key";
-    private const string LegacyTokenKeyFileName = "account-token.key";
-    private const int GcmNonceBytes = 12;
-    private const int GcmTagBytes = 16;
+    private const string StorageKeyFile = "secure-account-storage.key", LegacyKeyFile = "account-token.key";
+    private const int NonceLen = 12, TagLen = 16;
+    private static readonly object SyncCacheLock = new();
+    private static DateTime _syncCacheAtUtc = DateTime.MinValue;
+    private static string? _syncCacheDir;
+    private static List<AntigravityImportCandidate> _syncCacheItems = [];
 
-    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    /// <summary>
+    /// Fast 5-second TTL lookup into local Cockpit Tools decrypted accounts so FtcSwitcher
+    /// silently picks up freshly renewed access tokens without forcing manual re-imports.
+    /// </summary>
+    public static bool TryFindFreshAntigravityCandidate(string? email, string? refreshToken, out AntigravityImportCandidate? match, string? customDir = null)
     {
-        WriteIndented = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+        match = null;
+        if (string.IsNullOrWhiteSpace(email) && string.IsNullOrWhiteSpace(refreshToken)) return false;
 
-    public static IReadOnlyList<string> ResolveCandidateDataDirs(string? customDirOverride = null)
-    {
-        var dirs = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAddDir(string? path)
+        List<AntigravityImportCandidate> snapshot;
+        lock (SyncCacheLock)
         {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            try
+            var sameDir = string.Equals(_syncCacheDir, customDir, StringComparison.OrdinalIgnoreCase);
+            if (!sameDir || DateTime.UtcNow - _syncCacheAtUtc > TimeSpan.FromSeconds(5))
             {
-                var full = Path.GetFullPath(path.Trim()).TrimEnd('\\', '/');
-                if (Directory.Exists(full) && seen.Add(full))
-                {
-                    dirs.Add(full);
-                }
+                _syncCacheItems = ScanAntigravityAccounts(customDir, out _, out _, out _);
+                _syncCacheDir = customDir;
+                _syncCacheAtUtc = DateTime.UtcNow;
             }
-            catch
-            {
-            }
+            snapshot = _syncCacheItems;
         }
 
-        if (!string.IsNullOrWhiteSpace(customDirOverride))
-        {
-            var normalized = Path.GetFullPath(customDirOverride.Trim()).TrimEnd('\\', '/');
-            TryAddDir(normalized);
-            // If caller pointed directly at `accounts` or `codex_accounts`, also recognize its parent data root.
-            var leaf = Path.GetFileName(normalized);
-            if (leaf.Equals("accounts", StringComparison.OrdinalIgnoreCase)
-                || leaf.Equals("codex_accounts", StringComparison.OrdinalIgnoreCase))
-            {
-                TryAddDir(Path.GetDirectoryName(normalized));
-            }
+        if (snapshot.Count == 0) return false;
+        var normRt = refreshToken?.Trim();
+        var normEmail = email?.Trim();
+        match = snapshot.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(normRt) && string.Equals(c.RefreshToken?.Trim(), normRt, StringComparison.Ordinal))
+            || (!string.IsNullOrWhiteSpace(normEmail) && string.Equals(c.Email?.Trim(), normEmail, StringComparison.OrdinalIgnoreCase)));
+        return match is not null;
+    }
 
+    public static IReadOnlyList<string> ResolveCandidateDataDirs(string? customDir = null)
+    {
+        var dirs = new List<string>(); var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? p) { if (string.IsNullOrWhiteSpace(p)) return; try { var f = Path.GetFullPath(p.Trim()).TrimEnd('\\', '/'); if (Directory.Exists(f) && seen.Add(f)) dirs.Add(f); } catch { } }
+        if (!string.IsNullOrWhiteSpace(customDir))
+        {
+            var norm = Path.GetFullPath(customDir.Trim()).TrimEnd('\\', '/'); Add(norm);
+            if (Path.GetFileName(norm) is var leaf && (leaf.Equals("accounts", StringComparison.OrdinalIgnoreCase) || leaf.Equals("codex_accounts", StringComparison.OrdinalIgnoreCase))) Add(Path.GetDirectoryName(norm));
             return dirs;
         }
-
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        TryAddDir(Path.Combine(userProfile, ".cockpit_tools"));
-        TryAddDir(Path.Combine(userProfile, ".antigravity_cockpit"));
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Add(Path.Combine(home, ".cockpit_tools")); Add(Path.Combine(home, ".antigravity_cockpit"));
         return dirs;
     }
 
-    public static CockpitToolsDiscoverySummary InspectLocalInstallation(string? customDirOverride = null)
+    public static CockpitToolsDiscoverySummary InspectLocalInstallation(string? customDir = null)
     {
-        foreach (var root in ResolveCandidateDataDirs(customDirOverride))
+        foreach (var root in ResolveCandidateDataDirs(customDir))
         {
-            var agDir = ResolveAccountsSubDir(root, "accounts");
-            var cxDir = ResolveAccountsSubDir(root, "codex_accounts");
-            var agCount = CountJsonAccountFiles(agDir);
-            var cxCount = CountJsonAccountFiles(cxDir);
-            if (agCount > 0 || cxCount > 0 || File.Exists(Path.Combine(root, StorageKeyFileName)))
-            {
-                return new CockpitToolsDiscoverySummary(root, agCount, cxCount);
-            }
+            int ag = CountJson(SubDir(root, "accounts")), cx = CountJson(SubDir(root, "codex_accounts"));
+            if (ag > 0 || cx > 0 || File.Exists(Path.Combine(root, StorageKeyFile))) return new(root, ag, cx);
         }
-
-        return new CockpitToolsDiscoverySummary(null, 0, 0);
+        return new(null, 0, 0);
     }
 
-    public static List<AntigravityImportCandidate> ScanAntigravityAccounts(
-        string? customDirOverride,
-        out string? resolvedDataDir,
-        out int skippedCount,
-        out string? lastError)
+    public static List<AntigravityImportCandidate> ScanAntigravityAccounts(string? customDir, out string? resolvedDataDir, out int skippedCount, out string? lastError)
     {
-        resolvedDataDir = null;
-        skippedCount = 0;
-        lastError = null;
-
-        var results = new List<AntigravityImportCandidate>();
-        var seenRefreshTokens = new HashSet<string>(StringComparer.Ordinal);
-        var dirs = ResolveCandidateDataDirs(customDirOverride);
-        if (dirs.Count == 0)
-        {
-            lastError = "未在本机发现 Cockpit Tools 数据目录（~/.cockpit_tools 或 ~/.antigravity_cockpit）。";
-            return results;
-        }
+        resolvedDataDir = lastError = null; skippedCount = 0;
+        var res = new List<AntigravityImportCandidate>(); var seen = new HashSet<string>(StringComparer.Ordinal);
+        var dirs = ResolveCandidateDataDirs(customDir);
+        if (dirs.Count == 0) { lastError = "未在本机发现 Cockpit Tools 数据目录（~/.cockpit_tools 或 ~/.antigravity_cockpit）。"; return res; }
 
         foreach (var root in dirs)
         {
-            var accountsDir = ResolveAccountsSubDir(root, "accounts");
-            if (accountsDir is null || !Directory.Exists(accountsDir))
-            {
-                continue;
-            }
-
+            if (SubDir(root, "accounts") is not { } dir) continue;
             resolvedDataDir ??= root;
-            var keyRoot = FindKeyRoot(root, accountsDir);
-
-            foreach (var file in EnumerateAccountJsonFiles(accountsDir))
+            var keyRoot = FindKeyRoot(root, dir);
+            foreach (var file in EnumAccountFiles(dir))
             {
-                if (!TryDecodeAccountJsonFile(keyRoot, file, out var plaintextJson, out var decodeErr))
-                {
-                    skippedCount++;
-                    lastError = decodeErr;
-                    continue;
-                }
-
-                if (TryExtractAntigravityCandidatesFromPlaintext(plaintextJson, out var extracted, out var skippedHere))
-                {
-                    foreach (var cand in extracted)
-                    {
-                        if (!string.IsNullOrWhiteSpace(cand.RefreshToken)
-                            && seenRefreshTokens.Add(cand.RefreshToken.Trim()))
-                        {
-                            results.Add(cand);
-                        }
-                    }
-
-                    skippedCount += skippedHere;
-                }
-                else
-                {
-                    skippedCount++;
-                }
+                if (!TryDecodeAccountJsonFile(keyRoot, file, out var plain, out var err)) { skippedCount++; lastError = err; continue; }
+                if (ExtractAgCandidates(plain, out var ext, out var sk))
+                { foreach (var c in ext) if (!string.IsNullOrWhiteSpace(c.RefreshToken) && seen.Add(c.RefreshToken.Trim())) res.Add(c); skippedCount += sk; }
+                else skippedCount++;
             }
         }
-
-        if (results.Count == 0 && string.IsNullOrWhiteSpace(lastError))
-        {
-            lastError = resolvedDataDir is null
-                ? "未在 Cockpit Tools 目录中找到 accounts 文件夹。"
-                : "Cockpit Tools 中未找到包含有效 OAuth 刷新令牌的反重力账号。";
-        }
-
-        return results;
+        if (res.Count == 0 && string.IsNullOrWhiteSpace(lastError))
+            lastError = resolvedDataDir is null ? "未在 Cockpit Tools 目录中找到 accounts 文件夹。" : "Cockpit Tools 中未找到包含有效 OAuth 刷新令牌的反重力账号。";
+        return res;
     }
 
-    public static bool TryExtractAntigravityFromSingleFile(
-        string filePath,
-        out List<AntigravityImportCandidate> candidates,
-        out string? error)
+    public static bool TryExtractAntigravityFromSingleFile(string filePath, out List<AntigravityImportCandidate> candidates, out string? error)
     {
-        candidates = [];
-        error = null;
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
-        {
-            return false;
-        }
-
+        candidates = []; error = null;
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
         var parent = Path.GetDirectoryName(Path.GetFullPath(filePath));
-        var keyRoot = FindKeyRoot(parent, parent);
-        if (!TryDecodeAccountJsonFile(keyRoot, filePath, out var plaintextJson, out error))
-        {
-            return false;
-        }
-
-        return TryExtractAntigravityCandidatesFromPlaintext(plaintextJson, out candidates, out _)
-            && candidates.Count > 0;
+        return TryDecodeAccountJsonFile(FindKeyRoot(parent, parent), filePath, out var plain, out error) && ExtractAgCandidates(plain, out candidates, out _) && candidates.Count > 0;
     }
 
-    public static CockpitToolsCodexImportResult ImportCodexAccounts(
-        string codexHome,
-        SwitcherSettings settings,
-        string? customDirOverride = null,
-        string? appDataOverride = null)
+    public static CockpitToolsCodexImportResult ImportCodexAccounts(string codexHome, SwitcherSettings settings, string? customDir = null, string? appDataOverride = null)
     {
-        var dirs = ResolveCandidateDataDirs(customDirOverride);
-        if (dirs.Count == 0)
-        {
-            return new CockpitToolsCodexImportResult(
-                0, 0, 0,
-                "未在本机发现 Cockpit Tools 数据目录（~/.cockpit_tools）。",
-                []);
-        }
-
-        var importedLabels = new List<string>();
-        var totalCandidates = 0;
-        var skipped = 0;
-        string? lastError = null;
-        var seenEmailsOrTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dirs = ResolveCandidateDataDirs(customDir);
+        if (dirs.Count == 0) return new(0, 0, 0, "未在本机发现 Cockpit Tools 数据目录（~/.cockpit_tools）。", []);
+        var labels = new List<string>(); int total = 0, skipped = 0; string? lastErr = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var root in dirs)
         {
-            var codexDir = ResolveAccountsSubDir(root, "codex_accounts");
-            if (codexDir is null || !Directory.Exists(codexDir))
+            if (SubDir(root, "codex_accounts") is not { } dir) continue;
+            var keyRoot = FindKeyRoot(root, dir);
+            foreach (var file in EnumAccountFiles(dir))
             {
-                continue;
-            }
-
-            var keyRoot = FindKeyRoot(root, codexDir);
-            foreach (var file in EnumerateAccountJsonFiles(codexDir))
-            {
-                if (!TryDecodeAccountJsonFile(keyRoot, file, out var plaintextJson, out var decodeErr))
+                if (!TryDecodeAccountJsonFile(keyRoot, file, out var plain, out var err)) { skipped++; lastErr = err; continue; }
+                if (!ConvertCodexJson(plain, out var authJson, out var dk, out var lbl, out var notes, out var tags)) { skipped++; continue; }
+                if (!seen.Add(dk)) continue;
+                total++;
+                if (CodexAuthVault.TryImportAuthJsonContent(authJson, codexHome, appDataOverride, settings, string.IsNullOrWhiteSpace(settings.SelectedChatGptAccountKey), out var msg, out var slotKey))
                 {
-                    skipped++;
-                    lastError = decodeErr;
-                    continue;
+                    if (!string.IsNullOrWhiteSpace(slotKey) && (!string.IsNullOrWhiteSpace(notes) || tags.Count > 0)) CodexAuthVault.UpdateAccountMetadata(slotKey, notes, tags, appDataOverride);
+                    labels.Add(string.IsNullOrWhiteSpace(lbl) ? msg : lbl);
                 }
-
-                if (!TryConvertCodexPlaintextToAuthJson(plaintextJson, out var authJson, out var dedupeKey, out var label))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                if (!seenEmailsOrTokens.Add(dedupeKey))
-                {
-                    continue;
-                }
-
-                totalCandidates++;
-                var shouldSelect = string.IsNullOrWhiteSpace(settings.SelectedChatGptAccountKey);
-                if (CodexAuthVault.TryImportAuthJsonContent(
-                    authJson,
-                    codexHome,
-                    appDataOverride,
-                    settings,
-                    selectIfNoneSelected: shouldSelect,
-                    out var msg))
-                {
-                    importedLabels.Add(string.IsNullOrWhiteSpace(label) ? msg : label);
-                }
-                else
-                {
-                    skipped++;
-                    lastError = msg;
-                }
+                else { skipped++; lastErr = msg; }
             }
         }
-
-        if (totalCandidates == 0 && string.IsNullOrWhiteSpace(lastError))
-        {
-            lastError = "Cockpit Tools 中未找到可导入的 Codex OAuth 登录账号。";
-        }
-
-        return new CockpitToolsCodexImportResult(
-            totalCandidates,
-            importedLabels.Count,
-            skipped,
-            lastError,
-            importedLabels);
+        if (total == 0 && string.IsNullOrWhiteSpace(lastErr)) lastErr = "Cockpit Tools 中未找到可导入的 Codex OAuth 登录账号。";
+        return new(total, labels.Count, skipped, lastErr, labels);
     }
 
-    public static async Task<AntigravityBatchImportResult> ImportAntigravityAccountsAsync(
-        SwitcherSettings settings,
-        string? customDirOverride = null,
-        string? appDataOverride = null,
-        bool fetchLiveTokenAndQuota = true,
-        Action<int, int, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+    public static Task<AntigravityBatchImportResult> ImportAntigravityAccountsAsync(SwitcherSettings settings, string? customDirOverride = null, string? appDataOverride = null, bool fetchLiveTokenAndQuota = true, Action<int, int, string>? onProgress = null, CancellationToken cancellationToken = default)
     {
-        var candidates = ScanAntigravityAccounts(customDirOverride, out _, out _, out var scanError);
-        if (candidates.Count == 0)
-        {
-            return new AntigravityBatchImportResult(0, 0, 0, scanError ?? "Cockpit Tools 中未发现可导入的反重力账号。", []);
-        }
-
-        return await AntigravitySwitchCoordinator.ImportCandidatesAsync(
-            candidates,
-            AntigravityOAuthService.StandardClientKey,
-            settings,
-            appDataOverride,
-            fetchLiveTokenAndQuota,
-            onProgress,
-            cancellationToken).ConfigureAwait(false);
+        var cands = ScanAntigravityAccounts(customDirOverride, out _, out _, out var err);
+        return cands.Count == 0 ? Task.FromResult(new AntigravityBatchImportResult(0, 0, 0, err ?? "Cockpit Tools 中未发现可导入的反重力账号。", []))
+            : AntigravitySwitchCoordinator.ImportCandidatesAsync(cands, AntigravityOAuthService.StandardClientKey, settings, appDataOverride, fetchLiveTokenAndQuota, onProgress, cancellationToken);
     }
 
-    public static async Task<CockpitToolsCombinedImportResult> ImportAllAsync(
-        SwitcherSettings settings,
-        string? codexHomeOverride = null,
-        string? customDirOverride = null,
-        string? appDataOverride = null,
-        bool fetchLiveTokenAndQuota = true,
-        Action<int, int, string>? onProgress = null,
-        CancellationToken cancellationToken = default)
+    public static async Task<CockpitToolsCombinedImportResult> ImportAllAsync(SwitcherSettings settings, string? codexHomeOverride = null, string? customDirOverride = null, string? appDataOverride = null, bool fetchLiveTokenAndQuota = true, Action<int, int, string>? onProgress = null, CancellationToken cancellationToken = default)
     {
-        var discovery = InspectLocalInstallation(customDirOverride);
-        var agRes = await ImportAntigravityAccountsAsync(
-            settings,
-            customDirOverride,
-            appDataOverride,
-            fetchLiveTokenAndQuota,
-            onProgress,
-            cancellationToken).ConfigureAwait(false);
-
-        var codexHome = CodexConfigService.ResolveCodexHome(codexHomeOverride);
-        var cxRes = ImportCodexAccounts(codexHome, settings, customDirOverride, appDataOverride);
-
-        return new CockpitToolsCombinedImportResult(discovery.DataDir, agRes, cxRes);
+        var disc = InspectLocalInstallation(customDirOverride);
+        var ag = await ImportAntigravityAccountsAsync(settings, customDirOverride, appDataOverride, fetchLiveTokenAndQuota, onProgress, cancellationToken).ConfigureAwait(false);
+        var cx = ImportCodexAccounts(CodexConfigService.ResolveCodexHome(codexHomeOverride), settings, customDirOverride, appDataOverride);
+        return new(disc.DataDir, ag, cx);
     }
 
-    /// <summary>
-    /// Helper exposed for unit tests and encryption compatibility checks: encrypts a JSON string using
-    /// Cockpit Tools' exact AES-256-GCM envelope format (`version=1, algorithm=AES-256-GCM`).
-    /// </summary>
-    internal static string EncryptAsCockpitEnvelope(string kind, string plaintextJson, byte[] key32)
+    internal static string EncryptAsCockpitEnvelope(string kind, string plainJson, byte[] key32)
     {
-        if (key32.Length != 32)
-        {
-            throw new ArgumentException("AES-256 key must be 32 bytes.", nameof(key32));
-        }
-
-        var plainBytes = Encoding.UTF8.GetBytes(plaintextJson);
-        var nonce = RandomNumberGenerator.GetBytes(GcmNonceBytes);
-        var cipher = new byte[plainBytes.Length];
-        var tag = new byte[GcmTagBytes];
-
-        using (var aesGcm = new AesGcm(key32, GcmTagBytes))
-        {
-            aesGcm.Encrypt(nonce, plainBytes, cipher, tag);
-        }
-
-        var combined = new byte[cipher.Length + tag.Length];
-        Buffer.BlockCopy(cipher, 0, combined, 0, cipher.Length);
-        Buffer.BlockCopy(tag, 0, combined, cipher.Length, tag.Length);
-
-        return JsonSerializer.Serialize(new
-        {
-            version = 1,
-            kind,
-            algorithm = "AES-256-GCM",
-            key_id = "local-secure-account-storage-v1",
-            nonce = Convert.ToBase64String(nonce),
-            ciphertext = Convert.ToBase64String(combined),
-            encrypted_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-        }, CompactJsonOptions);
+        if (key32.Length != 32) throw new ArgumentException("AES-256 key must be 32 bytes.", nameof(key32));
+        var plain = Encoding.UTF8.GetBytes(plainJson); var nonce = RandomNumberGenerator.GetBytes(NonceLen);
+        var cipher = new byte[plain.Length]; var tag = new byte[TagLen];
+        using (var gcm = new AesGcm(key32, TagLen)) gcm.Encrypt(nonce, plain, cipher, tag);
+        var comb = new byte[cipher.Length + tag.Length]; Buffer.BlockCopy(cipher, 0, comb, 0, cipher.Length); Buffer.BlockCopy(tag, 0, comb, cipher.Length, tag.Length);
+        return JsonSerializer.Serialize(new { version = 1, kind, algorithm = "AES-256-GCM", key_id = "local-secure-account-storage-v1", nonce = Convert.ToBase64String(nonce), ciphertext = Convert.ToBase64String(comb), encrypted_at = DateTimeOffset.UtcNow.ToUnixTimeSeconds() }, JsonRead.Indented);
     }
 
-    internal static bool TryDecodeAccountJsonFile(
-        string? keyRoot,
-        string filePath,
-        out string plaintextJson,
-        out string? error)
+    internal static bool TryDecodeAccountJsonFile(string? keyRoot, string filePath, out string plaintextJson, out string? error)
     {
-        plaintextJson = string.Empty;
-        error = null;
-
-        if (TryDecodeRawFile(keyRoot, filePath, out plaintextJson, out error))
-        {
-            return true;
-        }
-
-        // Read-only recovery fallback matching Cockpit's `secure_account_storage.rs` `.bak` behavior.
-        var bakPath = filePath + ".bak";
-        if (File.Exists(bakPath) && TryDecodeRawFile(keyRoot, bakPath, out plaintextJson, out _))
-        {
-            error = null;
-            return true;
-        }
-
+        if (TryDecodeRaw(keyRoot, filePath, out plaintextJson, out error)) return true;
+        if (File.Exists(filePath + ".bak") && TryDecodeRaw(keyRoot, filePath + ".bak", out plaintextJson, out _)) { error = null; return true; }
         return false;
     }
 
-    private static bool TryDecodeRawFile(
-        string? keyRoot,
-        string filePath,
-        out string plaintextJson,
-        out string? error)
+    private static bool TryDecodeRaw(string? keyRoot, string path, out string plain, out string? error)
     {
-        plaintextJson = string.Empty;
-        error = null;
-
+        plain = ""; error = null;
         try
         {
-            string raw;
-            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var sr = new StreamReader(fs, Encoding.UTF8))
-            {
-                raw = sr.ReadToEnd();
-            }
-
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                error = "账号文件为空。";
-                return false;
-            }
-
-            raw = raw.TrimStart('\uFEFF').Trim();
+            var raw = AtomicIo.ReadTextShared(path).Trim();
+            if (raw.Length == 0) { error = "账号文件为空。"; return false; }
             using var doc = JsonDocument.Parse(raw);
-            var root = doc.RootElement;
+            var r = doc.RootElement;
 
-            // Case 1: Modern Cockpit Tools AES-256-GCM full-file envelope
-            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("ciphertext", out var ctEl))
+            if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("ciphertext", out var ctEl))
             {
-                var version = root.TryGetProperty("version", out var vEl) && vEl.TryGetInt32(out var v) ? v : 0;
-                var alg = ReadStr(root, "algorithm") ?? string.Empty;
-                var nonceB64 = ReadStr(root, "nonce") ?? string.Empty;
-                var ctB64 = ctEl.ValueKind == JsonValueKind.String ? ctEl.GetString() ?? string.Empty : string.Empty;
-
-                if (version != 1 || !alg.Equals("AES-256-GCM", StringComparison.OrdinalIgnoreCase))
-                {
-                    error = $"不支持的 Cockpit 加密格式（version={version}, algorithm={alg}）。";
-                    return false;
-                }
-
-                if (string.IsNullOrWhiteSpace(keyRoot)
-                    || !TryReadAes256Key(Path.Combine(keyRoot, StorageKeyFileName), out var keyBytes, out error))
-                {
-                    error ??= "找不到 Cockpit Tools 加密密钥文件 secure-account-storage.key。";
-                    return false;
-                }
-
-                return TryDecryptAes256GcmToString(keyBytes, nonceB64, ctB64, out plaintextJson, out error);
+                var ver = JsonRead.Long(r, "version") ?? 0; var alg = JsonRead.Str(r, "algorithm") ?? "";
+                if (ver != 1 || !alg.Equals("AES-256-GCM", StringComparison.OrdinalIgnoreCase)) { error = $"不支持的 Cockpit 加密格式（version={ver}, algorithm={alg}）。"; return false; }
+                if (string.IsNullOrWhiteSpace(keyRoot) || !ReadKey(Path.Combine(keyRoot, StorageKeyFile), out var key, out error)) { error ??= "找不到 Cockpit Tools 加密密钥文件 secure-account-storage.key。"; return false; }
+                return DecryptGcm(key, JsonRead.Str(r, "nonce") ?? "", ctEl.ValueKind == JsonValueKind.String ? ctEl.GetString() ?? "" : "", out plain, out error);
             }
 
-            // Case 2: Legacy Cockpit Tools `token_encrypted` field inside plaintext account JSON
-            if (root.ValueKind == JsonValueKind.Object
-                && !root.TryGetProperty("token", out _)
-                && root.TryGetProperty("token_encrypted", out var legacyEl)
-                && legacyEl.ValueKind == JsonValueKind.Object)
+            if (r.ValueKind == JsonValueKind.Object && !r.TryGetProperty("token", out _) && r.TryGetProperty("token_encrypted", out var leg) && leg.ValueKind == JsonValueKind.Object)
             {
-                var legacyVersion = legacyEl.TryGetProperty("version", out var lvEl) && lvEl.TryGetInt32(out var lv) ? lv : 0;
-                var nonceB64 = ReadStr(legacyEl, "nonce") ?? string.Empty;
-                var ctB64 = ReadStr(legacyEl, "ciphertext") ?? string.Empty;
-
-                if (legacyVersion != 1)
-                {
-                    error = "不支持的历史 Cockpit token 加密版本。";
-                    return false;
-                }
-
-                if (string.IsNullOrWhiteSpace(keyRoot)
-                    || !TryReadAes256Key(Path.Combine(keyRoot, LegacyTokenKeyFileName), out var legacyKey, out error))
-                {
-                    error ??= "找不到历史 Cockpit 加密密钥文件 account-token.key。";
-                    return false;
-                }
-
-                if (!TryDecryptAes256GcmToString(legacyKey, nonceB64, ctB64, out var tokenPlainJson, out error))
-                {
-                    return false;
-                }
-
-                // Merge decrypted `token` back alongside top-level account fields.
-                using var tokenDoc = JsonDocument.Parse(tokenPlainJson);
+                if ((JsonRead.Long(leg, "version") ?? 0) != 1) { error = "不支持的历史 Cockpit token 加密版本。"; return false; }
+                if (string.IsNullOrWhiteSpace(keyRoot) || !ReadKey(Path.Combine(keyRoot, LegacyKeyFile), out var lKey, out error)) { error ??= "找不到历史 Cockpit 加密密钥文件 account-token.key。"; return false; }
+                if (!DecryptGcm(lKey, JsonRead.Str(leg, "nonce") ?? "", JsonRead.Str(leg, "ciphertext") ?? "", out var tokJson, out error)) return false;
+                using var td = JsonDocument.Parse(tokJson);
                 var merged = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-                foreach (var prop in root.EnumerateObject())
-                {
-                    if (!prop.Name.Equals("token_encrypted", StringComparison.OrdinalIgnoreCase))
-                    {
-                        merged[prop.Name] = prop.Value.Clone();
-                    }
-                }
-
-                merged["token"] = tokenDoc.RootElement.Clone();
-                plaintextJson = JsonSerializer.Serialize(merged);
+                foreach (var p in r.EnumerateObject()) if (!p.Name.Equals("token_encrypted", StringComparison.OrdinalIgnoreCase)) merged[p.Name] = p.Value.Clone();
+                merged["token"] = td.RootElement.Clone();
+                plain = JsonSerializer.Serialize(merged);
                 return true;
             }
 
-            // Case 3: Plaintext JSON (older Cockpit versions or exported JSON files)
-            plaintextJson = raw;
-            return true;
+            plain = raw; return true;
         }
-        catch (Exception ex)
-        {
-            error = $"读取 Cockpit 账号文件失败 ({Path.GetFileName(filePath)})：{ex.Message}";
-            return false;
-        }
+        catch (Exception ex) { error = $"读取 Cockpit 账号文件失败 ({Path.GetFileName(path)})：{ex.Message}"; return false; }
     }
 
-    private static bool TryReadAes256Key(string keyPath, out byte[] keyBytes, out string? error)
+    private static bool ReadKey(string keyPath, out byte[] key, out string? error)
     {
-        keyBytes = [];
-        error = null;
-        if (!File.Exists(keyPath))
-        {
-            error = $"缺少密钥文件：{Path.GetFileName(keyPath)}";
-            return false;
-        }
+        key = []; error = null;
+        if (!File.Exists(keyPath)) { error = $"缺少密钥文件：{Path.GetFileName(keyPath)}"; return false; }
+        try { key = Convert.FromBase64String(AtomicIo.ReadTextShared(keyPath).Trim()); if (key.Length != 32) { error = $"密钥长度无效（期望 32 字节，实际 {key.Length} 字节）。"; return false; } return true; }
+        catch (Exception ex) { error = $"解析 Cockpit 密钥失败：{ex.Message}"; return false; }
+    }
 
+    private static bool DecryptGcm(byte[] key32, string nonceB64, string ctB64, out string plain, out string? error)
+    {
+        plain = ""; error = null;
         try
         {
-            string raw;
-            using (var fs = new FileStream(keyPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var sr = new StreamReader(fs, Encoding.UTF8))
-            {
-                raw = sr.ReadToEnd().Trim();
-            }
-
-            var decoded = Convert.FromBase64String(raw);
-            if (decoded.Length != 32)
-            {
-                error = $"密钥长度无效（期望 32 字节，实际 {decoded.Length} 字节）。";
-                return false;
-            }
-
-            keyBytes = decoded;
-            return true;
+            var nonce = Convert.FromBase64String(nonceB64.Trim()); if (nonce.Length != NonceLen) { error = "AES-GCM nonce 长度无效。"; return false; }
+            var raw = Convert.FromBase64String(ctB64.Trim()); if (raw.Length < TagLen) { error = "AES-GCM 密文长度无效。"; return false; }
+            var pBytes = new byte[raw.Length - TagLen];
+            using var gcm = new AesGcm(key32, TagLen); gcm.Decrypt(nonce, raw.AsSpan(0, pBytes.Length), raw.AsSpan(pBytes.Length, TagLen), pBytes);
+            plain = Encoding.UTF8.GetString(pBytes); return true;
         }
-        catch (Exception ex)
-        {
-            error = $"解析 Cockpit 密钥失败：{ex.Message}";
-            return false;
-        }
+        catch (Exception ex) { error = $"解密 Cockpit 账号密文失败：{ex.Message}"; return false; }
     }
 
-    private static bool TryDecryptAes256GcmToString(
-        byte[] key32,
-        string nonceB64,
-        string ciphertextB64,
-        out string plaintext,
-        out string? error)
+    private static bool ExtractAgCandidates(string json, out List<AntigravityImportCandidate> cands, out int skipped)
     {
-        plaintext = string.Empty;
-        error = null;
-        try
-        {
-            var nonce = Convert.FromBase64String(nonceB64.Trim());
-            if (nonce.Length != GcmNonceBytes)
-            {
-                error = "AES-GCM nonce 长度无效。";
-                return false;
-            }
-
-            var rawCipher = Convert.FromBase64String(ciphertextB64.Trim());
-            if (rawCipher.Length < GcmTagBytes)
-            {
-                error = "AES-GCM 密文长度无效。";
-                return false;
-            }
-
-            var cipherLen = rawCipher.Length - GcmTagBytes;
-            var cipherSpan = rawCipher.AsSpan(0, cipherLen);
-            var tagSpan = rawCipher.AsSpan(cipherLen, GcmTagBytes);
-            var plainBytes = new byte[cipherLen];
-
-            using var aesGcm = new AesGcm(key32, GcmTagBytes);
-            aesGcm.Decrypt(nonce, cipherSpan, tagSpan, plainBytes);
-            plaintext = Encoding.UTF8.GetString(plainBytes);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = $"解密 Cockpit 账号密文失败：{ex.Message}";
-            return false;
-        }
-    }
-
-    private static bool TryExtractAntigravityCandidatesFromPlaintext(
-        string json,
-        out List<AntigravityImportCandidate> candidates,
-        out int skippedCount)
-    {
-        candidates = [];
-        skippedCount = 0;
-
+        cands = []; skipped = 0;
         try
         {
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (root.ValueKind == JsonValueKind.Array)
+            var r = doc.RootElement;
+            if (r.ValueKind == JsonValueKind.Array) foreach (var it in r.EnumerateArray()) CollectAg(it, cands, ref skipped);
+            else if (r.ValueKind == JsonValueKind.Object)
             {
-                foreach (var item in root.EnumerateArray())
-                {
-                    TryCollectOneAntigravityObject(item, candidates, ref skippedCount);
-                }
-
-                return candidates.Count > 0;
+                if (r.TryGetProperty("accounts", out var arr) && arr.ValueKind == JsonValueKind.Array) foreach (var it in arr.EnumerateArray()) CollectAg(it, cands, ref skipped);
+                else CollectAg(r, cands, ref skipped);
             }
-
-            if (root.ValueKind == JsonValueKind.Object)
-            {
-                if (root.TryGetProperty("accounts", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in arr.EnumerateArray())
-                    {
-                        TryCollectOneAntigravityObject(item, candidates, ref skippedCount);
-                    }
-
-                    return candidates.Count > 0;
-                }
-
-                TryCollectOneAntigravityObject(root, candidates, ref skippedCount);
-                return candidates.Count > 0;
-            }
+            return cands.Count > 0;
         }
-        catch
-        {
-        }
-
-        return false;
+        catch { return false; }
     }
 
-    private static void TryCollectOneAntigravityObject(
-        JsonElement obj,
-        List<AntigravityImportCandidate> bucket,
-        ref int skippedCount)
+    private static void CollectAg(JsonElement obj, List<AntigravityImportCandidate> list, ref int skipped)
     {
-        if (obj.ValueKind != JsonValueKind.Object) return;
+        if (obj.ValueKind != JsonValueKind.Object || JsonRead.Bool(obj, "pending_oauth") == true) { skipped++; return; }
+        var tok = obj.TryGetProperty("token", out var te) && te.ValueKind == JsonValueKind.Object ? te : obj;
+        var rt = JsonRead.Str(tok, "refresh_token", "refreshToken");
+        if (string.IsNullOrWhiteSpace(rt)) { skipped++; return; }
 
-        // Skip pending-OAuth placeholder cards in Cockpit Tools.
-        if (ReadBool(obj, "pending_oauth") == true)
-        {
-            skippedCount++;
-            return;
-        }
+        var email = JsonRead.Str(obj, "email") ?? JsonRead.Str(tok, "email");
+        var proj = AntigravityVault.NormalizeProjectId(JsonRead.Str(tok, "project_id", "projectId") ?? JsonRead.Str(obj, "project_id", "projectId"));
+        var isGcp = JsonRead.Bool(tok, "is_gcp_tos", "isGcpTos") ?? JsonRead.Bool(obj, "is_gcp_tos", "isGcpTos");
+        var tags = JsonRead.StrList(obj, "tags");
 
-        var tokenEl = obj.TryGetProperty("token", out var tEl) && tEl.ValueKind == JsonValueKind.Object
-            ? tEl
-            : obj;
-
-        var refreshToken = ReadStr(tokenEl, "refresh_token", "refreshToken");
-        if (string.IsNullOrWhiteSpace(refreshToken))
-        {
-            skippedCount++;
-            return;
-        }
-
-        var email = ReadStr(obj, "email") ?? ReadStr(tokenEl, "email");
-        var displayName = ReadStr(obj, "name", "display_name", "displayName");
-        var accessToken = ReadStr(tokenEl, "access_token", "accessToken");
-        var expiry = ReadLong(tokenEl, "expiry_timestamp", "expiryTimestamp", "expires_at", "expiresAt");
-        var idToken = ReadStr(tokenEl, "id_token", "idToken");
-        var projectId = AntigravityVault.NormalizeProjectId(ReadStr(tokenEl, "project_id", "projectId") ?? ReadStr(obj, "project_id", "projectId"));
-        var oauthClientKey = ReadStr(tokenEl, "oauth_client_key", "oauthClientKey") ?? ReadStr(obj, "oauth_client_key", "oauthClientKey");
-        var isGcpTos = ReadBool(tokenEl, "is_gcp_tos", "isGcpTos") ?? ReadBool(obj, "is_gcp_tos", "isGcpTos");
-        var grantedScopes = ReadStr(tokenEl, "granted_scopes", "grantedScopes");
-
-        string? subscriptionTier = null;
+        string? valUrl = null, lastErr = null, tier = null; long? credits = null; AntigravityQuotaSnapshot? initQ = null;
+        if ((obj.TryGetProperty("quota_error", out var qe) || obj.TryGetProperty("quotaError", out qe)) && qe.ValueKind == JsonValueKind.Object)
+        { valUrl = JsonRead.Str(qe, "validation_url", "validationUrl"); lastErr = JsonRead.Str(qe, "message", "error", "reason"); }
         if (obj.TryGetProperty("quota", out var qEl) && qEl.ValueKind == JsonValueKind.Object)
         {
-            subscriptionTier = NormalizeCockpitTier(ReadStr(qEl, "subscription_tier", "subscriptionTier"));
+            tier = NormTier(JsonRead.Str(qEl, "subscription_tier", "subscriptionTier"));
+            valUrl ??= JsonRead.Str(qEl, "validation_url", "validationUrl");
+            credits = ExtractCockpitCredits(qEl);
+            initQ = ExtractCockpitQuota(qEl, tier, proj, isGcp, credits, valUrl, email);
         }
+        if (!string.IsNullOrWhiteSpace(valUrl)) valUrl = AntigravityQuotaService.FormatGoogleValidationUrl(valUrl, email);
 
-        bucket.Add(new AntigravityImportCandidate(
-            RefreshToken: refreshToken.Trim(),
-            Email: string.IsNullOrWhiteSpace(email) ? null : email.Trim(),
-            AccessToken: string.IsNullOrWhiteSpace(accessToken) ? null : accessToken.Trim(),
-            ExpiryTimestampSeconds: expiry,
-            IdToken: string.IsNullOrWhiteSpace(idToken) ? null : idToken.Trim(),
-            ProjectId: projectId,
-            OAuthClientKey: string.IsNullOrWhiteSpace(oauthClientKey) ? null : oauthClientKey.Trim(),
-            IsGcpTos: isGcpTos,
-            GrantedScopes: string.IsNullOrWhiteSpace(grantedScopes) ? null : grantedScopes.Trim(),
-            DisplayName: string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim(),
-            SubscriptionTier: subscriptionTier));
+        list.Add(new(rt.Trim(), email?.Trim(), JsonRead.Str(tok, "access_token", "accessToken")?.Trim(), JsonRead.Long(tok, "expiry_timestamp", "expiryTimestamp", "expires_at", "expiresAt"),
+            JsonRead.Str(tok, "id_token", "idToken")?.Trim(), proj, (JsonRead.Str(tok, "oauth_client_key", "oauthClientKey") ?? JsonRead.Str(obj, "oauth_client_key", "oauthClientKey"))?.Trim(),
+            isGcp, JsonRead.Str(tok, "granted_scopes", "grantedScopes")?.Trim(), JsonRead.Str(obj, "name", "display_name", "displayName")?.Trim(), tier,
+            JsonRead.Str(obj, "notes", "note")?.Trim(), tags.Count > 0 ? tags : null, valUrl, lastErr?.Trim(), credits, initQ));
     }
 
-    private static bool TryConvertCodexPlaintextToAuthJson(
-        string json,
-        out string authJson,
-        out string dedupeKey,
-        out string label)
+    private static long? ExtractCockpitCredits(JsonElement q)
     {
-        authJson = string.Empty;
-        dedupeKey = string.Empty;
-        label = string.Empty;
+        foreach (var an in new[] { "credits", "available_credits", "availableCredits" })
+        {
+            if (!q.TryGetProperty(an, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+            long sum = 0; bool any = false;
+            foreach (var it in arr.EnumerateArray())
+                if (it.ValueKind == JsonValueKind.Object)
+                    foreach (var f in new[] { "credit_amount", "creditAmount", "amount" })
+                        if (it.TryGetProperty(f, out var ve))
+                        {
+                            if (ve.ValueKind == JsonValueKind.Number && ve.TryGetInt64(out var n)) { sum += n; any = true; break; }
+                            if (ve.ValueKind == JsonValueKind.String && long.TryParse(ve.GetString()?.Trim(), out var p)) { sum += p; any = true; break; }
+                        }
+            if (any) return sum;
+        }
+        return null;
+    }
 
+    private static AntigravityQuotaSnapshot? ExtractCockpitQuota(JsonElement q, string? tier, string? proj, bool? gcp, long? credits, string? valUrl, string? email)
+    {
+        bool forb = JsonRead.Bool(q, "is_forbidden", "isForbidden") ?? false;
+        var forbRsn = JsonRead.Str(q, "forbidden_reason", "forbiddenReason");
+        var lu = JsonRead.UnixSeconds(q, "last_updated", "lastUpdated");
+        var sampled = lu is > 0 ? DateTimeOffset.FromUnixTimeSeconds(lu.Value).UtcDateTime : DateTime.UtcNow;
+        var buckets = new List<AntigravityQuotaBucket>();
+
+        foreach (var gp in new[] { "quota_summary_groups", "quotaSummaryGroups" })
+            if (q.TryGetProperty(gp, out var gs) && gs.ValueKind == JsonValueKind.Array)
+                foreach (var g in gs.EnumerateArray())
+                {
+                    var gk = (JsonRead.Str(g, "group_key", "groupKey", "id") ?? "").Trim().ToLowerInvariant();
+                    if (gk.Contains("argon") || !g.TryGetProperty("windows", out var ws) || ws.ValueKind != JsonValueKind.Array) continue;
+                    var dn = JsonRead.Str(g, "display_name", "displayName") ?? gk;
+                    foreach (var w in ws.EnumerateArray())
+                    {
+                        var wk = JsonRead.Str(w, "window_key", "windowKey", "window") ?? "";
+                        var bid = JsonRead.Str(w, "bucket_id", "bucketId") ?? (gk.Length == 0 ? wk : $"{gk}:{wk}");
+                        if (bid.Contains("argon", StringComparison.OrdinalIgnoreCase) || JsonRead.Double(w, "remaining_percentage", "remainingPercentage", "percentage") is not { } pct) continue;
+                        buckets.Add(new(bid, wk.Length > 0 ? wk : bid, Math.Round(Math.Clamp(pct, 0, 100), 1), JsonRead.UnixSeconds(w, "reset_time", "resetTime", "resets_at", "resetsAt"), dn));
+                    }
+                }
+
+        double? primPct = null; long? primRst = null;
+        if (q.TryGetProperty("models", out var ms) && ms.ValueKind == JsonValueKind.Array)
+        {
+            double? gP = null, cP = null; long? gR = null, cR = null;
+            foreach (var m in ms.EnumerateArray())
+            {
+                if (JsonRead.Double(m, "percentage", "remaining_percentage", "remainingPercentage") is not { } p) continue;
+                var cl = Math.Round(Math.Clamp(p, 0, 100), 1); var r = JsonRead.UnixSeconds(m, "reset_time", "resetTime", "resets_at");
+                if (primPct is null || cl < primPct) { primPct = cl; primRst = r; }
+                var nm = (JsonRead.Str(m, "name", "id", "model") ?? "").ToLowerInvariant();
+                if (nm.Contains("claude") && (cP is null || cl < cP)) { cP = cl; cR = r; }
+                else if (nm.Contains("gemini") && (gP is null || cl < gP)) { gP = cl; gR = r; }
+            }
+            if (buckets.Count == 0) { if (gP.HasValue) buckets.Add(new("gemini:5h", "5h", gP.Value, gR, "Gemini")); if (cP.HasValue) buckets.Add(new("claude:5h", "5h", cP.Value, cR, "Claude")); }
+        }
+
+        var fUrl = !string.IsNullOrWhiteSpace(valUrl) ? AntigravityQuotaService.FormatGoogleValidationUrl(valUrl, email) : null;
+        if (!string.IsNullOrWhiteSpace(fUrl)) { forb = true; forbRsn ??= "需要人机验证"; }
+        if (buckets.Count == 0 && !primPct.HasValue && !forb && !credits.HasValue && string.IsNullOrWhiteSpace(tier)) return null;
+        var (fh, fhR, wk2, wkR) = AntigravityQuotaService.SummarizeBuckets(buckets);
+        return new(fh, fhR, wk2, wkR, primPct, primRst, tier, proj, forb, forbRsn, sampled, buckets.Count > 0 ? buckets : null, gcp, credits, fUrl);
+    }
+
+    private static bool ConvertCodexJson(string json, out string authJson, out string dedupeKey, out string label, out string? notes, out List<string> tags)
+    {
+        authJson = dedupeKey = label = ""; notes = null; tags = [];
         try
         {
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return false;
-
-            var authMode = ReadStr(root, "auth_mode");
-            if (string.Equals(authMode, "apikey", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (!root.TryGetProperty("tokens", out var tokensEl) || tokensEl.ValueKind != JsonValueKind.Object)
-            {
-                return false;
-            }
-
-            var accessToken = ReadStr(tokensEl, "access_token");
-            var idToken = ReadStr(tokensEl, "id_token");
-            var refreshToken = ReadStr(tokensEl, "refresh_token");
-            if (string.IsNullOrWhiteSpace(accessToken) || string.IsNullOrWhiteSpace(idToken))
-            {
-                return false;
-            }
-
-            var accountId = ReadStr(root, "account_id") ?? ReadStr(tokensEl, "account_id");
-            var email = ReadStr(root, "email");
-            var planType = ReadStr(root, "plan_type", "auth_file_plan_type");
-
-            var tokensObj = new Dictionary<string, object?>
-            {
-                ["id_token"] = idToken.Trim(),
-                ["access_token"] = accessToken.Trim()
-            };
-            if (!string.IsNullOrWhiteSpace(refreshToken))
-            {
-                tokensObj["refresh_token"] = refreshToken.Trim();
-            }
-
-            if (!string.IsNullOrWhiteSpace(accountId))
-            {
-                tokensObj["account_id"] = accountId.Trim();
-            }
-
-            authJson = JsonSerializer.Serialize(new Dictionary<string, object?>
-            {
-                ["auth_mode"] = "chatgpt",
-                ["OPENAI_API_KEY"] = null,
-                ["tokens"] = tokensObj,
-                ["last_refresh"] = DateTime.UtcNow.ToString("O")
-            }, CompactJsonOptions);
-
-            dedupeKey = !string.IsNullOrWhiteSpace(email)
-                ? email.Trim()
-                : (!string.IsNullOrWhiteSpace(accountId) ? accountId.Trim() : accessToken.Trim());
-            label = !string.IsNullOrWhiteSpace(email)
-                ? (string.IsNullOrWhiteSpace(planType) ? email.Trim() : $"{email.Trim()} ({planType.Trim()})")
-                : "Codex 账号";
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object || string.Equals(JsonRead.Str(r, "auth_mode"), "apikey", StringComparison.OrdinalIgnoreCase) || !r.TryGetProperty("tokens", out var t) || t.ValueKind != JsonValueKind.Object) return false;
+            var (at, idt, rt) = (JsonRead.Str(t, "access_token"), JsonRead.Str(t, "id_token"), JsonRead.Str(t, "refresh_token"));
+            if (string.IsNullOrWhiteSpace(at) || string.IsNullOrWhiteSpace(idt)) return false;
+            var accId = JsonRead.Str(r, "account_id") ?? JsonRead.Str(t, "account_id");
+            var email = JsonRead.Str(r, "email"); var plan = JsonRead.Str(r, "plan_type", "auth_file_plan_type");
+            notes = JsonRead.Str(r, "notes", "note"); tags = JsonRead.StrList(r, "tags");
+            var tokObj = new Dictionary<string, object?> { ["id_token"] = idt.Trim(), ["access_token"] = at.Trim() };
+            if (!string.IsNullOrWhiteSpace(rt)) tokObj["refresh_token"] = rt.Trim();
+            if (!string.IsNullOrWhiteSpace(accId)) tokObj["account_id"] = accId.Trim();
+            authJson = JsonSerializer.Serialize(new Dictionary<string, object?> { ["auth_mode"] = "chatgpt", ["OPENAI_API_KEY"] = null, ["tokens"] = tokObj, ["last_refresh"] = DateTime.UtcNow.ToString("O") }, JsonRead.Indented);
+            dedupeKey = email?.Trim() ?? accId?.Trim() ?? at.Trim();
+            label = !string.IsNullOrWhiteSpace(email) ? (string.IsNullOrWhiteSpace(plan) ? email.Trim() : $"{email.Trim()} ({plan.Trim()})") : "Codex 账号";
             return true;
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 
-    private static string? ResolveAccountsSubDir(string root, string subDirName)
+    private static string? SubDir(string root, string sub) => Directory.Exists(Path.Combine(root, sub)) ? Path.Combine(root, sub) : Path.GetFileName(root).Equals(sub, StringComparison.OrdinalIgnoreCase) ? root : null;
+    private static string? FindKeyRoot(string? pref, string? fb)
     {
-        var direct = Path.Combine(root, subDirName);
-        if (Directory.Exists(direct))
-        {
-            return direct;
-        }
-
-        if (Path.GetFileName(root).Equals(subDirName, StringComparison.OrdinalIgnoreCase))
-        {
-            return root;
-        }
-
-        return null;
+        foreach (var start in new[] { pref, fb })
+            for (var (cur, d) = (start, 0); d < 3 && !string.IsNullOrWhiteSpace(cur); cur = Path.GetDirectoryName(cur), d++)
+                if (File.Exists(Path.Combine(cur, StorageKeyFile)) || File.Exists(Path.Combine(cur, LegacyKeyFile))) return cur;
+        return pref ?? fb;
     }
-
-    private static string? FindKeyRoot(string? preferredRoot, string? fallbackDir)
-    {
-        foreach (var start in new[] { preferredRoot, fallbackDir })
-        {
-            var cur = start;
-            for (var depth = 0; depth < 3 && !string.IsNullOrWhiteSpace(cur); depth++)
-            {
-                if (File.Exists(Path.Combine(cur, StorageKeyFileName))
-                    || File.Exists(Path.Combine(cur, LegacyTokenKeyFileName)))
-                {
-                    return cur;
-                }
-
-                cur = Path.GetDirectoryName(cur);
-            }
-        }
-
-        return preferredRoot ?? fallbackDir;
-    }
-
-    private static IEnumerable<string> EnumerateAccountJsonFiles(string dir)
-    {
-        if (!Directory.Exists(dir)) yield break;
-        foreach (var file in Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly))
-        {
-            var name = Path.GetFileName(file);
-            if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
-                || name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            yield return file;
-        }
-    }
-
-    private static int CountJsonAccountFiles(string? dir) =>
-        string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) ? 0 : EnumerateAccountJsonFiles(dir).Count();
-
-    private static string? NormalizeCockpitTier(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var upper = raw.Trim().ToUpperInvariant();
-        if (upper.Contains("ULTRA", StringComparison.Ordinal)) return "ULTRA";
-        if (upper.Contains("PRO", StringComparison.Ordinal)) return "PRO";
-        if (upper.Contains("PLUS", StringComparison.Ordinal)) return "PLUS";
-        if (upper.Contains("FREE", StringComparison.Ordinal)) return "FREE";
-        return raw.Trim();
-    }
-
-    private static string? ReadStr(JsonElement obj, params string[] names)
-    {
-        if (obj.ValueKind != JsonValueKind.Object) return null;
-        foreach (var n in names)
-        {
-            if (obj.TryGetProperty(n, out var el) && el.ValueKind == JsonValueKind.String)
-            {
-                var s = el.GetString();
-                if (!string.IsNullOrWhiteSpace(s)) return s;
-            }
-        }
-
-        return null;
-    }
-
-    private static long? ReadLong(JsonElement obj, params string[] names)
-    {
-        if (obj.ValueKind != JsonValueKind.Object) return null;
-        foreach (var n in names)
-        {
-            if (obj.TryGetProperty(n, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var val))
-            {
-                return val;
-            }
-        }
-
-        return null;
-    }
-
-    private static bool? ReadBool(JsonElement obj, params string[] names)
-    {
-        if (obj.ValueKind != JsonValueKind.Object) return null;
-        foreach (var n in names)
-        {
-            if (obj.TryGetProperty(n, out var el))
-            {
-                if (el.ValueKind == JsonValueKind.True) return true;
-                if (el.ValueKind == JsonValueKind.False) return false;
-            }
-        }
-
-        return null;
-    }
+    private static IEnumerable<string> EnumAccountFiles(string dir) => Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.json", SearchOption.TopDirectoryOnly).Where(f => !f.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".lock", StringComparison.OrdinalIgnoreCase)) : [];
+    private static int CountJson(string? dir) => string.IsNullOrWhiteSpace(dir) ? 0 : EnumAccountFiles(dir).Count();
+    private static string? NormTier(string? raw) { if (string.IsNullOrWhiteSpace(raw)) return null; var u = raw.Trim().ToUpperInvariant(); return u.Contains("ULTRA") ? "ULTRA" : u.Contains("PRO") ? "PRO" : u.Contains("PLUS") ? "PLUS" : u.Contains("FREE") ? "FREE" : raw.Trim(); }
 }

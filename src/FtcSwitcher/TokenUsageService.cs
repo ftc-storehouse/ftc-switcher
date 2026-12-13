@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -5,1755 +6,560 @@ using System.Text.Json.Serialization;
 
 namespace FtcSwitcher;
 
-internal enum TokenUsageSourceFilter
+internal enum TokenUsageSourceFilter { All = 0, Antigravity = 1, Codex = 2 }
+internal enum TokenUsageRangePreset { Today = 0, Days7 = 1, Days30 = 2, Month = 3, All = 4 }
+
+internal readonly record struct TokenBreakdown(ulong InputTokens, ulong OutputTokens, ulong ThinkingTokens, ulong CacheReadTokens, ulong CacheWriteTokens)
 {
-    All = 0,
-    Antigravity = 1,
-    Codex = 2
+    public ulong TotalTokens => SatAdd(SatAdd(InputTokens, OutputTokens), SatAdd(ThinkingTokens, SatAdd(CacheReadTokens, CacheWriteTokens)));
+    public ulong CacheTokens => SatAdd(CacheReadTokens, CacheWriteTokens);
+    public double? CacheHitRatePercent { get { var d = SatAdd(InputTokens, SatAdd(CacheWriteTokens, CacheReadTokens)); return d == 0 ? null : Math.Round((double)CacheReadTokens * 100.0 / d, 1); } }
+    public TokenBreakdown Add(TokenBreakdown o) => new(SatAdd(InputTokens, o.InputTokens), SatAdd(OutputTokens, o.OutputTokens), SatAdd(ThinkingTokens, o.ThinkingTokens), SatAdd(CacheReadTokens, o.CacheReadTokens), SatAdd(CacheWriteTokens, o.CacheWriteTokens));
+    internal static ulong SatAdd(ulong a, ulong b) => a + b < a ? ulong.MaxValue : a + b;
 }
 
-internal enum TokenUsageRangePreset
-{
-    Today = 0,
-    Days7 = 1,
-    Days30 = 2,
-    Month = 3,
-    All = 4
-}
+internal sealed record TokenUsageBucketPoint(string BucketKey, string Label, string DateKey, TokenBreakdown Tokens, int TurnCount, int SessionCount, double EstimatedCostUsd, double CacheSavingsUsd);
+internal sealed record TokenUsageModelRow(string ModelId, string DisplayName, string SourceTag, TokenBreakdown Tokens, int TurnCount, int SessionCount, double SharePercent, double EstimatedCostUsd, double CacheSavingsUsd);
+internal sealed record TokenUsageSummaryReport(TokenUsageSourceFilter Source, TokenUsageRangePreset Range, bool IsHourly, DateOnly StartDateLocal, DateOnly EndDateLocal, TokenBreakdown Totals, int TotalTurns, int TotalSessions, int ActiveDays, double EstimatedCostUsd, double CacheSavingsUsd, IReadOnlyList<TokenUsageBucketPoint> Series, IReadOnlyList<TokenUsageModelRow> ByModel, DateTime ScannedAtUtc, long ScanDurationMs, int FilesScanned, int CacheHits);
 
-internal readonly record struct TokenBreakdown(
-    ulong InputTokens,
-    ulong OutputTokens,
-    ulong ThinkingTokens,
-    ulong CacheReadTokens,
-    ulong CacheWriteTokens)
-{
-    public ulong TotalTokens =>
-        SaturatingAdd(
-            SaturatingAdd(InputTokens, OutputTokens),
-            SaturatingAdd(ThinkingTokens, SaturatingAdd(CacheReadTokens, CacheWriteTokens)));
-
-    public ulong CacheTokens => SaturatingAdd(CacheReadTokens, CacheWriteTokens);
-
-    public double? CacheHitRatePercent
-    {
-        get
-        {
-            var denom = SaturatingAdd(InputTokens, SaturatingAdd(CacheWriteTokens, CacheReadTokens));
-            if (denom == 0)
-            {
-                return null;
-            }
-
-            return Math.Round((double)CacheReadTokens * 100.0 / denom, 1);
-        }
-    }
-
-    public TokenBreakdown Add(TokenBreakdown other) => new(
-        SaturatingAdd(InputTokens, other.InputTokens),
-        SaturatingAdd(OutputTokens, other.OutputTokens),
-        SaturatingAdd(ThinkingTokens, other.ThinkingTokens),
-        SaturatingAdd(CacheReadTokens, other.CacheReadTokens),
-        SaturatingAdd(CacheWriteTokens, other.CacheWriteTokens));
-
-    private static ulong SaturatingAdd(ulong a, ulong b)
-    {
-        var sum = a + b;
-        return sum < a ? ulong.MaxValue : sum;
-    }
-}
-
-internal sealed record TokenUsageBucketPoint(
-    string BucketKey,
-    string Label,
-    string DateKey,
-    TokenBreakdown Tokens,
-    int TurnCount,
-    int SessionCount,
-    double EstimatedCostUsd,
-    double CacheSavingsUsd);
-
-internal sealed record TokenUsageModelRow(
-    string ModelId,
-    string DisplayName,
-    string SourceTag,
-    TokenBreakdown Tokens,
-    int TurnCount,
-    int SessionCount,
-    double SharePercent,
-    double EstimatedCostUsd,
-    double CacheSavingsUsd);
-
-internal sealed record TokenUsageSummaryReport(
-    TokenUsageSourceFilter Source,
-    TokenUsageRangePreset Range,
-    bool IsHourly,
-    DateOnly StartDateLocal,
-    DateOnly EndDateLocal,
-    TokenBreakdown Totals,
-    int TotalTurns,
-    int TotalSessions,
-    int ActiveDays,
-    double EstimatedCostUsd,
-    double CacheSavingsUsd,
-    IReadOnlyList<TokenUsageBucketPoint> Series,
-    IReadOnlyList<TokenUsageModelRow> ByModel,
-    DateTime ScannedAtUtc,
-    long ScanDurationMs,
-    int FilesScanned,
-    int CacheHits);
-
-/// <summary>
-/// Cockpit-inspired local token usage scanner and 30-day aggregator for both
-/// Google Antigravity (`~/.gemini/antigravity/conversations/*.db`) and OpenAI Codex
-/// (`~/.codex/sessions/**/*.jsonl` + `archived_sessions`).
-/// Strictly read-only against source files, zero double-counting of thinking/cached tokens,
-/// with an incremental fingerprint cache in `%LOCALAPPDATA%\FtcSwitcher\cache`.
-/// </summary>
 internal static class TokenUsageService
 {
     private const int CacheSchemaVersion = 1;
-    private const ulong MaxPositiveInt64 = 0x7FFF_FFFF_FFFF_FFFF;
-    private const long TsDec1_2026Ms = 1_796_083_200_000;
-    private const long TsJan1_2027Ms = 1_798_761_600_000;
-    private const long TsJan12_2027Ms = 1_799_712_000_000;
-
+    private const ulong MaxPosI64 = 0x7FFF_FFFF_FFFF_FFFF;
+    private const long TsDec1_2026Ms = 1_796_083_200_000, TsJan1_2027Ms = 1_798_761_600_000, TsJan12_2027Ms = 1_799_712_000_000;
     private static readonly object CacheGate = new();
-    private static readonly JsonSerializerOptions CacheJsonOptions = new()
-    {
-        WriteIndented = false,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
-    private static readonly Dictionary<string, string> BuiltInAntigravityEnumModels = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["246"] = "gemini-2.5-pro", ["327"] = "gemini-2.5-pro", ["331"] = "gemini-2.5-pro",
-        ["281"] = "claude-sonnet-4", ["282"] = "claude-sonnet-4",
-        ["290"] = "claude-opus-4", ["291"] = "claude-opus-4",
-        ["312"] = "gemini-2.5-flash", ["313"] = "gemini-2.5-flash", ["329"] = "gemini-2.5-flash", ["332"] = "gemini-2.5-flash",
-        ["330"] = "gemini-2.5-flash-lite",
-        ["333"] = "claude-sonnet-4-5-thinking", ["334"] = "claude-sonnet-4-5-thinking",
-        ["340"] = "claude-haiku-4-5", ["341"] = "claude-haiku-4-5",
-        ["342"] = "gpt-oss-120b-medium", ["MODEL_OPENAI_GPT_OSS_120B_MEDIUM"] = "gpt-oss-120b-medium",
-        ["1007"] = "gemini-3-pro-high", ["MODEL_PLACEHOLDER_M7"] = "gemini-3-pro-high",
-        ["1008"] = "gemini-3-pro-low", ["MODEL_PLACEHOLDER_M8"] = "gemini-3-pro-low",
-        ["1012"] = "claude-opus-4-5-thinking", ["MODEL_PLACEHOLDER_M12"] = "claude-opus-4-5-thinking",
-        ["1018"] = "gemini-3-flash", ["MODEL_PLACEHOLDER_M18"] = "gemini-3-flash",
-        ["1026"] = "claude-opus-4-6-thinking", ["MODEL_PLACEHOLDER_M26"] = "claude-opus-4-6-thinking",
-        ["1035"] = "claude-sonnet-4-6-thinking", ["MODEL_PLACEHOLDER_M35"] = "claude-sonnet-4-6-thinking",
-        ["1036"] = "gemini-3.1-pro-low", ["MODEL_PLACEHOLDER_M36"] = "gemini-3.1-pro-low",
-        ["1037"] = "gemini-3.1-pro-high", ["MODEL_PLACEHOLDER_M37"] = "gemini-3.1-pro-high",
-        ["1318"] = "gemini-3.8-flash-high", ["1319"] = "gemini-3.8-flash-high", ["1320"] = "gemini-3.8-flash-high",
-        ["MODEL_PLACEHOLDER_M318"] = "gemini-3.8-flash-high", ["MODEL_PLACEHOLDER_M319"] = "gemini-3.8-flash-high", ["MODEL_PLACEHOLDER_M320"] = "gemini-3.8-flash-high",
-        ["1322"] = "gemini-3.8-flash-tiered", ["MODEL_PLACEHOLDER_M322"] = "gemini-3.8-flash-tiered",
-        ["1400"] = "claude-opus-5-5-low", ["MODEL_PLACEHOLDER_M400"] = "claude-opus-5-5-low",
-        ["1401"] = "claude-opus-5-5-medium", ["MODEL_PLACEHOLDER_M401"] = "claude-opus-5-5-medium",
-        ["1402"] = "claude-opus-5-5-high", ["MODEL_PLACEHOLDER_M402"] = "claude-opus-5-5-high",
-        ["1403"] = "claude-sonnet-5-5-low", ["MODEL_PLACEHOLDER_M403"] = "claude-sonnet-5-5-low",
-        ["1404"] = "claude-sonnet-5-5-medium", ["MODEL_PLACEHOLDER_M404"] = "claude-sonnet-5-5-medium",
-        ["1405"] = "claude-sonnet-5-5-high", ["MODEL_PLACEHOLDER_M405"] = "claude-sonnet-5-5-high",
-        ["1417"] = "gemini-4-argon-high", ["MODEL_PLACEHOLDER_M417"] = "gemini-4-argon-high",
-        ["1418"] = "gemini-4-argon-medium", ["MODEL_PLACEHOLDER_M418"] = "gemini-4-argon-medium",
-        ["1419"] = "gemini-4-argon-low", ["MODEL_PLACEHOLDER_M419"] = "gemini-4-argon-low",
-        ["1427"] = "gemini-4-carbon-high", ["1670"] = "gemini-4-carbon-high",
-        ["MODEL_PLACEHOLDER_M427"] = "gemini-4-carbon-high", ["MODEL_PLACEHOLDER_M670"] = "gemini-4-carbon-high",
-        ["1437"] = "gemini-4-neon-high", ["MODEL_PLACEHOLDER_M437"] = "gemini-4-neon-high",
-        ["1438"] = "gemini-4-neon-medium", ["MODEL_PLACEHOLDER_M438"] = "gemini-4-neon-medium",
-        ["1525"] = "gemini-4-hydrogen-high", ["1530"] = "gemini-4-hydrogen-high",
-        ["MODEL_PLACEHOLDER_M525"] = "gemini-4-hydrogen-high", ["MODEL_PLACEHOLDER_M530"] = "gemini-4-hydrogen-high",
-        ["1526"] = "gemini-4-hydrogen-medium", ["MODEL_PLACEHOLDER_M526"] = "gemini-4-hydrogen-medium",
-        ["1527"] = "gemini-4-hydrogen-low", ["MODEL_PLACEHOLDER_M527"] = "gemini-4-hydrogen-low",
-        ["1528"] = "gemini-4-hydrogen", ["1578"] = "gemini-4-hydrogen",
-        ["MODEL_PLACEHOLDER_M528"] = "gemini-4-hydrogen", ["MODEL_PLACEHOLDER_M578"] = "gemini-4-hydrogen",
-        ["1531"] = "gemini-4-hydrogen-xhigh", ["MODEL_PLACEHOLDER_M531"] = "gemini-4-hydrogen-xhigh",
-        ["1532"] = "gemini-4-neon-high", ["1533"] = "gemini-4-neon-medium", ["1535"] = "gemini-4-neon-xhigh",
-        ["1667"] = "gemini-pro-orchestrator", ["MODEL_PLACEHOLDER_M667"] = "gemini-pro-orchestrator",
-        ["1668"] = "gemini-argon-orchestrator", ["1681"] = "gemini-argon-orchestrator",
-        ["MODEL_PLACEHOLDER_M668"] = "gemini-argon-orchestrator", ["MODEL_PLACEHOLDER_M681"] = "gemini-argon-orchestrator",
-        ["1669"] = "gemini-flash-worker-agy", ["MODEL_PLACEHOLDER_M669"] = "gemini-flash-worker-agy"
-    };
-
+    private static readonly JsonSerializerOptions CacheJsonOptions = new() { WriteIndented = false, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private static PersistedUsageCache? _memoryCache;
     private static string? _memoryCachePath;
 
-    public static TokenUsageSummaryReport QueryUsage(
-        TokenUsageSourceFilter source = TokenUsageSourceFilter.All,
-        TokenUsageRangePreset range = TokenUsageRangePreset.Days30,
-        string? antigravityDataDirOverride = null,
-        string? codexHomeOverride = null,
-        string? appDataOverride = null,
-        DateTime? nowLocalOverride = null,
-        bool forceRescan = false)
+    private static readonly Dictionary<string, string> BuiltInEnumModels = new(StringComparer.OrdinalIgnoreCase)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var nowLocal = nowLocalOverride ?? DateTime.Now;
-        var todayLocal = DateOnly.FromDateTime(nowLocal);
+        ["246"] = "gemini-2.5-pro", ["327"] = "gemini-2.5-pro", ["331"] = "gemini-2.5-pro",
+        ["281"] = "claude-sonnet-4", ["282"] = "claude-sonnet-4", ["290"] = "claude-opus-4", ["291"] = "claude-opus-4",
+        ["312"] = "gemini-2.5-flash", ["313"] = "gemini-2.5-flash", ["329"] = "gemini-2.5-flash", ["332"] = "gemini-2.5-flash", ["330"] = "gemini-2.5-flash-lite",
+        ["333"] = "claude-sonnet-4-5-thinking", ["334"] = "claude-sonnet-4-5-thinking", ["340"] = "claude-haiku-4-5", ["341"] = "claude-haiku-4-5",
+        ["342"] = "gpt-oss-120b-medium", ["MODEL_OPENAI_GPT_OSS_120B_MEDIUM"] = "gpt-oss-120b-medium",
+        ["1007"] = "gemini-3-pro-high", ["MODEL_PLACEHOLDER_M7"] = "gemini-3-pro-high", ["1008"] = "gemini-3-pro-low", ["MODEL_PLACEHOLDER_M8"] = "gemini-3-pro-low",
+        ["1012"] = "claude-opus-4-5-thinking", ["MODEL_PLACEHOLDER_M12"] = "claude-opus-4-5-thinking", ["1018"] = "gemini-3-flash", ["MODEL_PLACEHOLDER_M18"] = "gemini-3-flash",
+        ["1026"] = "claude-opus-4-6-thinking", ["MODEL_PLACEHOLDER_M26"] = "claude-opus-4-6-thinking", ["1035"] = "claude-sonnet-4-6-thinking", ["MODEL_PLACEHOLDER_M35"] = "claude-sonnet-4-6-thinking",
+        ["1036"] = "gemini-3.1-pro-low", ["MODEL_PLACEHOLDER_M36"] = "gemini-3.1-pro-low", ["1037"] = "gemini-3.1-pro-high", ["MODEL_PLACEHOLDER_M37"] = "gemini-3.1-pro-high",
+        ["1318"] = "gemini-3.8-flash-high", ["1319"] = "gemini-3.8-flash-high", ["1320"] = "gemini-3.8-flash-high", ["MODEL_PLACEHOLDER_M318"] = "gemini-3.8-flash-high", ["MODEL_PLACEHOLDER_M319"] = "gemini-3.8-flash-high", ["MODEL_PLACEHOLDER_M320"] = "gemini-3.8-flash-high",
+        ["1322"] = "gemini-3.8-flash-tiered", ["MODEL_PLACEHOLDER_M322"] = "gemini-3.8-flash-tiered",
+        ["1400"] = "claude-opus-5-5-low", ["MODEL_PLACEHOLDER_M400"] = "claude-opus-5-5-low", ["1401"] = "claude-opus-5-5-medium", ["MODEL_PLACEHOLDER_M401"] = "claude-opus-5-5-medium", ["1402"] = "claude-opus-5-5-high", ["MODEL_PLACEHOLDER_M402"] = "claude-opus-5-5-high",
+        ["1403"] = "claude-sonnet-5-5-low", ["MODEL_PLACEHOLDER_M403"] = "claude-sonnet-5-5-low", ["1404"] = "claude-sonnet-5-5-medium", ["MODEL_PLACEHOLDER_M404"] = "claude-sonnet-5-5-medium", ["1405"] = "claude-sonnet-5-5-high", ["MODEL_PLACEHOLDER_M405"] = "claude-sonnet-5-5-high",
+        ["1417"] = "gemini-4-argon-high", ["MODEL_PLACEHOLDER_M417"] = "gemini-4-argon-high", ["1418"] = "gemini-4-argon-medium", ["MODEL_PLACEHOLDER_M418"] = "gemini-4-argon-medium", ["1419"] = "gemini-4-argon-low", ["MODEL_PLACEHOLDER_M419"] = "gemini-4-argon-low",
+        ["1427"] = "gemini-4-carbon-high", ["1670"] = "gemini-4-carbon-high", ["MODEL_PLACEHOLDER_M427"] = "gemini-4-carbon-high", ["MODEL_PLACEHOLDER_M670"] = "gemini-4-carbon-high",
+        ["1437"] = "gemini-4-neon-high", ["MODEL_PLACEHOLDER_M437"] = "gemini-4-neon-high", ["1438"] = "gemini-4-neon-medium", ["MODEL_PLACEHOLDER_M438"] = "gemini-4-neon-medium",
+        ["1525"] = "gemini-4-hydrogen-high", ["1530"] = "gemini-4-hydrogen-high", ["MODEL_PLACEHOLDER_M525"] = "gemini-4-hydrogen-high", ["MODEL_PLACEHOLDER_M530"] = "gemini-4-hydrogen-high",
+        ["1526"] = "gemini-4-hydrogen-medium", ["MODEL_PLACEHOLDER_M526"] = "gemini-4-hydrogen-medium", ["1527"] = "gemini-4-hydrogen-low", ["MODEL_PLACEHOLDER_M527"] = "gemini-4-hydrogen-low",
+        ["1528"] = "gemini-4-hydrogen", ["1578"] = "gemini-4-hydrogen", ["MODEL_PLACEHOLDER_M528"] = "gemini-4-hydrogen", ["MODEL_PLACEHOLDER_M578"] = "gemini-4-hydrogen",
+        ["1531"] = "gemini-4-hydrogen-xhigh", ["MODEL_PLACEHOLDER_M531"] = "gemini-4-hydrogen-xhigh", ["1532"] = "gemini-4-neon-high", ["1533"] = "gemini-4-neon-medium", ["1535"] = "gemini-4-neon-xhigh",
+        ["1667"] = "gemini-pro-orchestrator", ["MODEL_PLACEHOLDER_M667"] = "gemini-pro-orchestrator", ["1668"] = "gemini-argon-orchestrator", ["1681"] = "gemini-argon-orchestrator",
+        ["MODEL_PLACEHOLDER_M668"] = "gemini-argon-orchestrator", ["MODEL_PLACEHOLDER_M681"] = "gemini-argon-orchestrator", ["1669"] = "gemini-flash-worker-agy", ["MODEL_PLACEHOLDER_M669"] = "gemini-flash-worker-agy"
+    };
 
+    public static TokenUsageSummaryReport QueryUsage(
+        TokenUsageSourceFilter source = TokenUsageSourceFilter.All, TokenUsageRangePreset range = TokenUsageRangePreset.Days30,
+        string? antigravityDataDirOverride = null, string? codexHomeOverride = null, string? appDataOverride = null,
+        DateTime? nowLocalOverride = null, bool forceRescan = false)
+    {
+        var sw = Stopwatch.StartNew();
+        var today = DateOnly.FromDateTime(nowLocalOverride ?? DateTime.Now);
         var cachePath = Path.Combine(SwitcherSettings.GetAppDataRoot(appDataOverride), "cache", "token-usage-cache-v1.json");
         var cache = LoadOrInitCache(cachePath, forceRescan);
-        var cacheDirty = false;
-        var filesScanned = 0;
-        var cacheHits = 0;
+        bool dirty = false; int scanned = 0, hits = 0;
+        var records = new List<(string Tag, string Key, CachedUsageEntry Entry)>();
 
-        var records = new List<(string SourceTag, string SessionKey, CachedUsageEntry Entry)>();
+        void ScanSource(string tag, string prefix, IEnumerable<string> files, bool wal, Func<string, FileFingerprint, CachedUsageEntry> parser)
+        {
+            foreach (var f in files)
+            {
+                scanned++;
+                var k = prefix + f.ToLowerInvariant();
+                var fp = BuildFingerprint(f, wal);
+                if (!forceRescan && cache.Entries.TryGetValue(k, out var ex) && ex.FingerprintEquals(fp)) { hits++; records.Add((tag, k, ex)); continue; }
+                var parsed = parser(f, fp);
+                cache.Entries[k] = parsed; dirty = true; records.Add((tag, k, parsed));
+            }
+        }
 
         if (source is TokenUsageSourceFilter.All or TokenUsageSourceFilter.Antigravity)
         {
-            var agDir = ResolveAntigravityDataDir(antigravityDataDirOverride);
-            var agConvsDir = Path.Combine(agDir, "conversations");
-            if (Directory.Exists(agConvsDir))
-            {
-                foreach (var dbFile in EnumerateFilesSafe(agConvsDir, "*.db", SearchOption.TopDirectoryOnly))
-                {
-                    filesScanned++;
-                    var key = "ag:" + dbFile.ToLowerInvariant();
-                    var fp = BuildFingerprint(dbFile, includeWal: true);
-                    if (!forceRescan
-                        && cache.Entries.TryGetValue(key, out var existing)
-                        && existing.FingerprintEquals(fp))
-                    {
-                        cacheHits++;
-                        records.Add(("Antigravity", key, existing));
-                        continue;
-                    }
-
-                    var parsed = ParseAntigravityConversationDb(dbFile, fp);
-                    cache.Entries[key] = parsed;
-                    cacheDirty = true;
-                    records.Add(("Antigravity", key, parsed));
-                }
-            }
+            var convDir = Path.Combine(ResolveAntigravityDataDir(antigravityDataDirOverride), "conversations");
+            if (Directory.Exists(convDir)) ScanSource("Antigravity", "ag:", EnumerateSafe(convDir, "*.db", SearchOption.TopDirectoryOnly), true, ParseAntigravityConversationDb);
         }
-
         if (source is TokenUsageSourceFilter.All or TokenUsageSourceFilter.Codex)
+            ScanSource("Codex", "codex:", DiscoverCodexRollouts(CodexConfigService.ResolveCodexHome(codexHomeOverride)), false, ParseCodexRolloutFile);
+        if (dirty) SaveCacheSafe(cachePath, cache);
+
+        var (startDate, endDate, isHourly) = range switch
         {
-            var codexHome = CodexConfigService.ResolveCodexHome(codexHomeOverride);
-            foreach (var jsonlFile in DiscoverCodexRolloutFiles(codexHome))
-            {
-                filesScanned++;
-                var key = "codex:" + jsonlFile.ToLowerInvariant();
-                var fp = BuildFingerprint(jsonlFile, includeWal: false);
-                if (!forceRescan
-                    && cache.Entries.TryGetValue(key, out var existing)
-                    && existing.FingerprintEquals(fp))
-                {
-                    cacheHits++;
-                    records.Add(("Codex", key, existing));
-                    continue;
-                }
+            TokenUsageRangePreset.Today => (today, today, true),
+            TokenUsageRangePreset.Days7 => (today.AddDays(-6), today, false),
+            TokenUsageRangePreset.Month => (new DateOnly(today.Year, today.Month, 1), today, false),
+            TokenUsageRangePreset.All => (DateOnly.MinValue, DateOnly.MaxValue, false),
+            _ => (today.AddDays(-29), today, false)
+        };
 
-                var parsed = ParseCodexRolloutFile(jsonlFile, fp);
-                cache.Entries[key] = parsed;
-                cacheDirty = true;
-                records.Add(("Codex", key, parsed));
-            }
-        }
-
-        if (cacheDirty)
-        {
-            SaveCacheSafe(cachePath, cache);
-        }
-
-        var (startDate, endDate, isHourly) = ResolveDateWindow(range, todayLocal);
-
-        var totals = new TokenBreakdown();
-        var totalTurns = 0;
-        var totalCost = 0.0;
-        var totalSavings = 0.0;
-        var matchedSessions = new HashSet<string>(StringComparer.Ordinal);
+        TokenBreakdown totals = default; int totalTurns = 0; double totalCost = 0, totalSav = 0;
+        var sessions = new HashSet<string>(StringComparer.Ordinal);
         var activeDates = new HashSet<DateOnly>();
+        var buckets = new Dictionary<string, Accum>(StringComparer.Ordinal);
+        var models = new Dictionary<string, Accum>(StringComparer.OrdinalIgnoreCase);
 
-        var bucketAccum = new Dictionary<string, BucketAccumulator>(StringComparer.Ordinal);
-        var modelAccum = new Dictionary<string, ModelAccumulator>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (sourceTag, sessionKey, entry) in records)
+        foreach (var (tag, sKey, entry) in records)
         {
-            if (entry.Groups is null || entry.Groups.Count == 0)
+            if (entry.Groups is null) continue;
+            foreach (var g in entry.Groups)
             {
-                continue;
-            }
+                if (g.TimestampMs <= 0) continue;
+                var ldt = DateTimeOffset.FromUnixTimeMilliseconds(g.TimestampMs).LocalDateTime;
+                var ld = DateOnly.FromDateTime(ldt);
+                if (range != TokenUsageRangePreset.All && (ld < startDate || ld > endDate)) continue;
+                var tok = new TokenBreakdown(g.Input, g.Output, g.Thinking, g.CacheRead, g.CacheWrite);
+                if (tok.TotalTokens == 0 && g.Turns == 0) continue;
 
-            foreach (var grp in entry.Groups)
-            {
-                if (grp.TimestampMs <= 0)
-                {
-                    continue;
-                }
+                var mid = string.IsNullOrWhiteSpace(g.ModelId) ? "unknown" : g.ModelId;
+                var (cost, sav) = EstimateCostUsd(mid, tok, g.TimestampMs);
+                totals = totals.Add(tok); totalTurns += g.Turns; totalCost += cost; totalSav += sav;
+                sessions.Add(sKey); activeDates.Add(ld);
 
-                var localDt = DateTimeOffset.FromUnixTimeMilliseconds(grp.TimestampMs).LocalDateTime;
-                var localDate = DateOnly.FromDateTime(localDt);
+                var bKey = isHourly ? $"{ld:yyyy-MM-dd}T{ldt.Hour:D2}" : ld.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                if (!buckets.TryGetValue(bKey, out var ba)) buckets[bKey] = ba = new(bKey, isHourly ? $"{ldt.Hour:D2}:00" : ld.ToString("MM-dd", CultureInfo.InvariantCulture), ld.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                ba.Add(tok, g.Turns, sKey, cost, sav);
 
-                if (range != TokenUsageRangePreset.All && (localDate < startDate || localDate > endDate))
-                {
-                    continue;
-                }
-
-                var tok = new TokenBreakdown(grp.Input, grp.Output, grp.Thinking, grp.CacheRead, grp.CacheWrite);
-                if (tok.TotalTokens == 0 && grp.Turns == 0)
-                {
-                    continue;
-                }
-
-                var modelId = string.IsNullOrWhiteSpace(grp.ModelId) ? "unknown" : grp.ModelId;
-                var (costUsd, savingsUsd) = EstimateCostUsd(modelId, tok, grp.TimestampMs);
-
-                totals = totals.Add(tok);
-                totalTurns += grp.Turns;
-                totalCost += costUsd;
-                totalSavings += savingsUsd;
-                matchedSessions.Add(sessionKey);
-                activeDates.Add(localDate);
-
-                var bucketKey = isHourly
-                    ? $"{localDate:yyyy-MM-dd}T{localDt.Hour:D2}"
-                    : localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
-                if (!bucketAccum.TryGetValue(bucketKey, out var bAcc))
-                {
-                    bAcc = new BucketAccumulator(
-                        bucketKey,
-                        isHourly ? $"{localDt.Hour:D2}:00" : localDate.ToString("MM-dd", CultureInfo.InvariantCulture),
-                        localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-                    bucketAccum[bucketKey] = bAcc;
-                }
-
-                bAcc.Tokens = bAcc.Tokens.Add(tok);
-                bAcc.Turns += grp.Turns;
-                bAcc.Sessions.Add(sessionKey);
-                bAcc.CostUsd += costUsd;
-                bAcc.SavingsUsd += savingsUsd;
-
-                var modelKey = $"{sourceTag}|{modelId}";
-                if (!modelAccum.TryGetValue(modelKey, out var mAcc))
-                {
-                    mAcc = new ModelAccumulator(modelId, FormatModelDisplayName(modelId), sourceTag);
-                    modelAccum[modelKey] = mAcc;
-                }
-
-                mAcc.Tokens = mAcc.Tokens.Add(tok);
-                mAcc.Turns += grp.Turns;
-                mAcc.Sessions.Add(sessionKey);
-                mAcc.CostUsd += costUsd;
-                mAcc.SavingsUsd += savingsUsd;
+                var mKey = $"{tag}|{mid}";
+                if (!models.TryGetValue(mKey, out var ma)) models[mKey] = ma = new(mid, FormatModelDisplayName(mid), tag);
+                ma.Add(tok, g.Turns, sKey, cost, sav);
             }
         }
 
-        // Determine concrete start/end dates for `All`
         if (range == TokenUsageRangePreset.All)
-        {
-            if (activeDates.Count > 0)
-            {
-                startDate = activeDates.Min();
-                endDate = activeDates.Max() > todayLocal ? activeDates.Max() : todayLocal;
-            }
-            else
-            {
-                startDate = todayLocal.AddDays(-29);
-                endDate = todayLocal;
-            }
-        }
+            (startDate, endDate) = activeDates.Count > 0 ? (activeDates.Min(), activeDates.Max() > today ? activeDates.Max() : today) : (today.AddDays(-29), today);
 
-        // Build continuous zero-filled series (24 hourly buckets for Today, daily buckets for 7d/30d/Month/All)
-        var series = BuildContinuousSeries(startDate, endDate, isHourly, bucketAccum);
-
-        var grandTotalTokens = totals.TotalTokens;
-        var byModel = modelAccum.Values
-            .OrderByDescending(m => m.Tokens.TotalTokens)
-            .ThenByDescending(m => m.Turns)
-            .Select(m => new TokenUsageModelRow(
-                m.ModelId,
-                m.DisplayName,
-                m.SourceTag,
-                m.Tokens,
-                m.Turns,
-                m.Sessions.Count,
-                grandTotalTokens > 0 ? Math.Round((double)m.Tokens.TotalTokens * 100.0 / grandTotalTokens, 1) : 0.0,
-                RoundUsd(m.CostUsd),
-                RoundUsd(m.SavingsUsd)))
-            .ToList();
-
+        var series = BuildSeries(startDate, endDate, isHourly, buckets);
+        var grand = totals.TotalTokens;
+        var byModel = models.Values.OrderByDescending(m => m.Tokens.TotalTokens).ThenByDescending(m => m.Turns)
+            .Select(m => new TokenUsageModelRow(m.A, m.B, m.C, m.Tokens, m.Turns, m.Sessions.Count, grand > 0 ? Math.Round((double)m.Tokens.TotalTokens * 100.0 / grand, 1) : 0, RoundUsd(m.Cost), RoundUsd(m.Sav))).ToList();
         sw.Stop();
-        return new TokenUsageSummaryReport(
-            source,
-            range,
-            isHourly,
-            startDate,
-            endDate,
-            totals,
-            totalTurns,
-            matchedSessions.Count,
-            activeDates.Count,
-            RoundUsd(totalCost),
-            RoundUsd(totalSavings),
-            series,
-            byModel,
-            DateTime.UtcNow,
-            sw.ElapsedMilliseconds,
-            filesScanned,
-            cacheHits);
+        return new(source, range, isHourly, startDate, endDate, totals, totalTurns, sessions.Count, activeDates.Count, RoundUsd(totalCost), RoundUsd(totalSav), series, byModel, DateTime.UtcNow, sw.ElapsedMilliseconds, scanned, hits);
     }
 
-    public static string FormatCompactTokens(ulong tokens, int decimals = 1)
-    {
-        if (tokens >= 1_000_000_000UL)
-        {
-            return (tokens / 1_000_000_000.0).ToString($"F{Math.Max(decimals, 2)}", CultureInfo.InvariantCulture) + "B";
-        }
+    public static string FormatCompactTokens(ulong t, int dec = 1) =>
+        t >= 1_000_000_000UL ? (t / 1_000_000_000.0).ToString($"F{Math.Max(dec, 2)}", CultureInfo.InvariantCulture) + "B"
+        : t >= 1_000_000UL ? (t / 1_000_000.0).ToString($"F{dec}", CultureInfo.InvariantCulture) + "M"
+        : t >= 1_000UL ? (t / 1_000.0).ToString($"F{dec}", CultureInfo.InvariantCulture) + "K"
+        : t.ToString(CultureInfo.InvariantCulture);
 
-        if (tokens >= 1_000_000UL)
-        {
-            return (tokens / 1_000_000.0).ToString($"F{decimals}", CultureInfo.InvariantCulture) + "M";
-        }
+    public static string FormatUsdShort(double u) =>
+        !double.IsFinite(u) || u <= 0 ? "$0.00" : u >= 1000 ? $"${u / 1000.0:F2}K" : u >= 100 ? $"${u:F1}" : u >= 0.01 ? $"${u:F2}" : "<$0.01";
 
-        if (tokens >= 1_000UL)
-        {
-            return (tokens / 1_000.0).ToString($"F{decimals}", CultureInfo.InvariantCulture) + "K";
-        }
+    public static string FormatRangeLabel(TokenUsageRangePreset r) => r switch { TokenUsageRangePreset.Today => "今天", TokenUsageRangePreset.Days7 => "近 7 天", TokenUsageRangePreset.Month => "本月", TokenUsageRangePreset.All => "全部", _ => "近 30 天" };
+    public static TokenUsageRangePreset ParseRangePreset(string? s) => (s ?? "").Trim().ToLowerInvariant() switch { "today" or "1d" => TokenUsageRangePreset.Today, "7d" or "7" or "week" => TokenUsageRangePreset.Days7, "month" or "this-month" => TokenUsageRangePreset.Month, "all" => TokenUsageRangePreset.All, _ => TokenUsageRangePreset.Days30 };
+    public static TokenUsageSourceFilter ParseSourceFilter(string? s) => (s ?? "").Trim().ToLowerInvariant() switch { "antigravity" or "ag" => TokenUsageSourceFilter.Antigravity, "codex" => TokenUsageSourceFilter.Codex, _ => TokenUsageSourceFilter.All };
 
-        return tokens.ToString(CultureInfo.InvariantCulture);
-    }
-
-    public static string FormatUsdShort(double usd)
-    {
-        if (!double.IsFinite(usd) || usd <= 0.0)
-        {
-            return "$0.00";
-        }
-
-        if (usd >= 1000.0)
-        {
-            return "$" + (usd / 1000.0).ToString("F2", CultureInfo.InvariantCulture) + "K";
-        }
-
-        if (usd >= 100.0)
-        {
-            return "$" + usd.ToString("F1", CultureInfo.InvariantCulture);
-        }
-
-        if (usd >= 0.01)
-        {
-            return "$" + usd.ToString("F2", CultureInfo.InvariantCulture);
-        }
-
-        return "<$0.01";
-    }
-
-    public static string FormatRangeLabel(TokenUsageRangePreset range) => range switch
-    {
-        TokenUsageRangePreset.Today => "今天",
-        TokenUsageRangePreset.Days7 => "近 7 天",
-        TokenUsageRangePreset.Days30 => "近 30 天",
-        TokenUsageRangePreset.Month => "本月",
-        TokenUsageRangePreset.All => "全部",
-        _ => "近 30 天"
-    };
-
-    public static TokenUsageRangePreset ParseRangePreset(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
-    {
-        "today" or "1d" => TokenUsageRangePreset.Today,
-        "7d" or "7" or "week" => TokenUsageRangePreset.Days7,
-        "month" or "this-month" => TokenUsageRangePreset.Month,
-        "all" => TokenUsageRangePreset.All,
-        _ => TokenUsageRangePreset.Days30
-    };
-
-    public static TokenUsageSourceFilter ParseSourceFilter(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
-    {
-        "antigravity" or "ag" => TokenUsageSourceFilter.Antigravity,
-        "codex" => TokenUsageSourceFilter.Codex,
-        _ => TokenUsageSourceFilter.All
-    };
-
-    private static (DateOnly Start, DateOnly End, bool IsHourly) ResolveDateWindow(
-        TokenUsageRangePreset range,
-        DateOnly todayLocal) => range switch
-    {
-        TokenUsageRangePreset.Today => (todayLocal, todayLocal, true),
-        TokenUsageRangePreset.Days7 => (todayLocal.AddDays(-6), todayLocal, false),
-        TokenUsageRangePreset.Days30 => (todayLocal.AddDays(-29), todayLocal, false),
-        TokenUsageRangePreset.Month => (new DateOnly(todayLocal.Year, todayLocal.Month, 1), todayLocal, false),
-        TokenUsageRangePreset.All => (DateOnly.MinValue, DateOnly.MaxValue, false),
-        _ => (todayLocal.AddDays(-29), todayLocal, false)
-    };
-
-    private static List<TokenUsageBucketPoint> BuildContinuousSeries(
-        DateOnly startDate,
-        DateOnly endDate,
-        bool isHourly,
-        Dictionary<string, BucketAccumulator> bucketAccum)
+    private static List<TokenUsageBucketPoint> BuildSeries(DateOnly start, DateOnly end, bool hourly, Dictionary<string, Accum> map)
     {
         var list = new List<TokenUsageBucketPoint>();
-        if (isHourly)
+        if (hourly)
         {
-            var dateStr = startDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var ds = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             for (var h = 0; h < 24; h++)
             {
-                var key = $"{dateStr}T{h:D2}";
-                if (bucketAccum.TryGetValue(key, out var acc))
-                {
-                    list.Add(new TokenUsageBucketPoint(key, $"{h:D2}:00", dateStr, acc.Tokens, acc.Turns, acc.Sessions.Count, RoundUsd(acc.CostUsd), RoundUsd(acc.SavingsUsd)));
-                }
-                else
-                {
-                    list.Add(new TokenUsageBucketPoint(key, $"{h:D2}:00", dateStr, default, 0, 0, 0, 0));
-                }
+                var k = $"{ds}T{h:D2}";
+                list.Add(map.TryGetValue(k, out var a) ? new(k, $"{h:D2}:00", ds, a.Tokens, a.Turns, a.Sessions.Count, RoundUsd(a.Cost), RoundUsd(a.Sav)) : new(k, $"{h:D2}:00", ds, default, 0, 0, 0, 0));
             }
-
             return list;
         }
-
-        // Guard against pathological date spans (>366 days in `All`): collapse to active days if too wide.
-        var spanDays = endDate.DayNumber - startDate.DayNumber + 1;
-        if (spanDays > 366)
+        if (end.DayNumber - start.DayNumber + 1 > 366)
+            return map.Values.OrderBy(b => b.A, StringComparer.Ordinal).Select(b => new TokenUsageBucketPoint(b.A, b.B, b.C, b.Tokens, b.Turns, b.Sessions.Count, RoundUsd(b.Cost), RoundUsd(b.Sav))).ToList();
+        for (var d = start; d <= end; d = d.AddDays(1))
         {
-            return bucketAccum.Values
-                .OrderBy(b => b.Key, StringComparer.Ordinal)
-                .Select(b => new TokenUsageBucketPoint(b.Key, b.Label, b.DateKey, b.Tokens, b.Turns, b.Sessions.Count, RoundUsd(b.CostUsd), RoundUsd(b.SavingsUsd)))
-                .ToList();
+            var ds = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var lb = d.ToString("MM-dd", CultureInfo.InvariantCulture);
+            list.Add(map.TryGetValue(ds, out var a) ? new(ds, lb, ds, a.Tokens, a.Turns, a.Sessions.Count, RoundUsd(a.Cost), RoundUsd(a.Sav)) : new(ds, lb, ds, default, 0, 0, 0, 0));
         }
-
-        for (var d = startDate; d <= endDate; d = d.AddDays(1))
-        {
-            var dateStr = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var label = d.ToString("MM-dd", CultureInfo.InvariantCulture);
-            if (bucketAccum.TryGetValue(dateStr, out var acc))
-            {
-                list.Add(new TokenUsageBucketPoint(dateStr, label, dateStr, acc.Tokens, acc.Turns, acc.Sessions.Count, RoundUsd(acc.CostUsd), RoundUsd(acc.SavingsUsd)));
-            }
-            else
-            {
-                list.Add(new TokenUsageBucketPoint(dateStr, label, dateStr, default, 0, 0, 0, 0));
-            }
-        }
-
         return list;
     }
 
-    // ==================== Antigravity SQLite + Protobuf Telemetry Scanner ====================
+    internal readonly record struct ProtoUsageParsed(ulong? ModelEnum, ulong InputTokens, ulong OutputTokens, ulong ThinkingTokens, ulong CacheReadTokens, ulong CacheWriteTokens);
+    internal readonly record struct StepMetaParsed(long? TimestampMs, ProtoUsageParsed? Usage, ulong? FallbackModelEnum);
+    internal sealed class GenMetaParsed { public List<int> StepIndices { get; } = []; public ulong? ModelEnumNumeric { get; set; } public string? ModelEnumPlaceholder { get; set; } public string? ResponseModel { get; set; } public ProtoUsageParsed? Usage { get; set; } }
 
     internal static CachedUsageEntry ParseAntigravityConversationDb(string dbPath, FileFingerprint fp)
     {
-        var entry = new CachedUsageEntry
-        {
-            Size = fp.Size,
-            MtimeMs = fp.MtimeMs,
-            WalSize = fp.WalSize,
-            WalMtimeMs = fp.WalMtimeMs,
-            Groups = []
-        };
+        var entry = new CachedUsageEntry { Size = fp.Size, MtimeMs = fp.MtimeMs, WalSize = fp.WalSize, WalMtimeMs = fp.WalMtimeMs };
+        if (!AntigravitySqliteHelper.TryReadConversationTelemetryBlobs(dbPath, out var steps, out var gens, true) || steps.Count == 0) return entry;
+        var genMap = new Dictionary<int, GenMetaParsed>();
+        foreach (var gb in gens) { var g = ParseGenMetadataProto(gb); foreach (var si in g.StepIndices) genMap[si] = g; }
 
-        if (!AntigravitySqliteHelper.TryReadConversationTelemetryBlobs(
-                dbPath,
-                out var plannerSteps,
-                out var genBlobs,
-                readGenMetadata: true)
-            || plannerSteps.Count == 0)
+        var fbTs = fp.WalMtimeMs > 0 ? (long)fp.WalMtimeMs : (long)fp.MtimeMs;
+        var grouped = new Dictionary<(long, string), CachedUsageGroup>();
+        foreach (var (idx, blob) in steps)
         {
-            return entry;
+            var sm = ParseStepMetadataProto(blob);
+            genMap.TryGetValue(idx, out var gm);
+            var u = sm.Usage ?? gm?.Usage;
+            if (u is null) continue;
+            var rawEnum = u.Value.ModelEnum?.ToString(CultureInfo.InvariantCulture) ?? gm?.ModelEnumPlaceholder ?? gm?.ModelEnumNumeric?.ToString(CultureInfo.InvariantCulture) ?? sm.FallbackModelEnum?.ToString(CultureInfo.InvariantCulture);
+            var mid = ResolveAntigravityModelId(rawEnum, gm?.ResponseModel);
+            var ts = sm.TimestampMs ?? fbTs;
+            if (ts <= 0) continue;
+            AddGroup(grouped, ts, mid, u.Value.InputTokens, u.Value.OutputTokens, u.Value.ThinkingTokens, u.Value.CacheReadTokens, u.Value.CacheWriteTokens);
         }
-
-        var genByStep = new Dictionary<int, GenMetaParsed>();
-        foreach (var gBlob in genBlobs)
-        {
-            var parsedGen = ParseGenMetadataProto(gBlob);
-            foreach (var sIdx in parsedGen.StepIndices)
-            {
-                genByStep[sIdx] = parsedGen;
-            }
-        }
-
-        var fallbackFileTsMs = fp.WalMtimeMs > 0 ? (long)fp.WalMtimeMs : (long)fp.MtimeMs;
-        // Group into 1-hour slots by model so cache stays tiny while supporting both hourly (`today`) and daily (`30d`) queries!
-        var grouped = new Dictionary<(long HourSlot, string ModelId), CachedUsageGroup>();
-
-        foreach (var (stepIdx, metaBlob) in plannerSteps)
-        {
-            var stepMeta = ParseStepMetadataProto(metaBlob);
-            genByStep.TryGetValue(stepIdx, out var genMeta);
-
-            var usage = stepMeta.Usage ?? genMeta?.Usage;
-            if (usage is null)
-            {
-                continue;
-            }
-
-            var rawEnum = usage.Value.ModelEnum?.ToString(CultureInfo.InvariantCulture)
-                ?? genMeta?.ModelEnumPlaceholder
-                ?? genMeta?.ModelEnumNumeric?.ToString(CultureInfo.InvariantCulture)
-                ?? stepMeta.FallbackModelEnum?.ToString(CultureInfo.InvariantCulture);
-
-            var modelId = ResolveAntigravityModelId(rawEnum, genMeta?.ResponseModel);
-            var tsMs = stepMeta.TimestampMs ?? fallbackFileTsMs;
-            if (tsMs <= 0)
-            {
-                continue;
-            }
-
-            var hourSlot = tsMs / 3_600_000L;
-            var key = (hourSlot, modelId);
-            if (!grouped.TryGetValue(key, out var acc))
-            {
-                acc = new CachedUsageGroup { TimestampMs = tsMs, ModelId = modelId };
-                grouped[key] = acc;
-            }
-            else if (tsMs > acc.TimestampMs)
-            {
-                acc.TimestampMs = tsMs;
-            }
-
-            acc.Turns += 1;
-            acc.Input = SaturatingAdd(acc.Input, usage.Value.InputTokens);
-            acc.Output = SaturatingAdd(acc.Output, usage.Value.OutputTokens);
-            acc.Thinking = SaturatingAdd(acc.Thinking, usage.Value.ThinkingTokens);
-            acc.CacheRead = SaturatingAdd(acc.CacheRead, usage.Value.CacheReadTokens);
-            acc.CacheWrite = SaturatingAdd(acc.CacheWrite, usage.Value.CacheWriteTokens);
-        }
-
         entry.Groups = grouped.Values.OrderBy(g => g.TimestampMs).ToList();
         return entry;
-    }
-
-    internal readonly record struct ProtoUsageParsed(
-        ulong? ModelEnum,
-        ulong InputTokens,
-        ulong OutputTokens,
-        ulong ThinkingTokens,
-        ulong CacheReadTokens,
-        ulong CacheWriteTokens);
-
-    internal readonly record struct StepMetaParsed(
-        long? TimestampMs,
-        ProtoUsageParsed? Usage,
-        ulong? FallbackModelEnum);
-
-    internal sealed class GenMetaParsed
-    {
-        public List<int> StepIndices { get; } = [];
-        public ulong? ModelEnumNumeric { get; set; }
-        public string? ModelEnumPlaceholder { get; set; }
-        public string? ResponseModel { get; set; }
-        public ProtoUsageParsed? Usage { get; set; }
     }
 
     internal static ProtoUsageParsed? TryParseUsageProto(ReadOnlySpan<byte> buf)
     {
-        if (buf.IsEmpty)
+        if (buf.IsEmpty) return null;
+        ulong? modelEnum = null, rawOut = null, respOut = null; ulong inp = 0, cw = 0, cr = 0, thk = 0; bool seen = false;
+        for (var off = 0; off < buf.Length;)
         {
-            return null;
-        }
-
-        ulong? modelEnum = null;
-        ulong inputTokens = 0;
-        ulong? rawCombinedOutput = null;
-        ulong cacheWriteTokens = 0;
-        ulong cacheReadTokens = 0;
-        ulong thinkingTokens = 0;
-        ulong? responseOutputTokens = null;
-        var sawRecognized = false;
-
-        var offset = 0;
-        while (offset < buf.Length)
-        {
-            if (!TryReadVarint(buf, ref offset, out var tag))
+            if (!TryVarint(buf, ref off, out var tag)) break;
+            uint fn = (uint)(tag >> 3); int wt = (int)(tag & 7); if (fn == 0) break;
+            if (wt == 0)
             {
-                break;
+                if (!TryVarint(buf, ref off, out var v)) break;
+                switch (fn)
+                {
+                    case 1: seen = true; if (v is > 0 and <= MaxPosI64) modelEnum = v; break;
+                    case 2: seen = true; inp = v > MaxPosI64 ? 0 : v; break;
+                    case 3: seen = true; rawOut = v > MaxPosI64 ? 0 : v; break;
+                    case 4: seen = true; cw = v > MaxPosI64 ? 0 : v; break;
+                    case 5: seen = true; cr = v > MaxPosI64 ? 0 : v; break;
+                    case 6: seen = true; break;
+                    case 9: seen = true; thk = v > MaxPosI64 ? 0 : v; break;
+                    case 10: seen = true; respOut = v > MaxPosI64 ? 0 : v; break;
+                }
             }
-
-            var fieldNum = (uint)(tag >> 3);
-            var wireType = (int)(tag & 0x07);
-            if (fieldNum == 0)
-            {
-                break;
-            }
-
-            switch (wireType)
-            {
-                case 0:
-                    if (!TryReadVarint(buf, ref offset, out var v))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    switch (fieldNum)
-                    {
-                        case 1:
-                            sawRecognized = true;
-                            if (v > 0 && v <= MaxPositiveInt64) modelEnum = v;
-                            break;
-                        case 2:
-                            sawRecognized = true;
-                            inputTokens = ClampPositiveToken(v);
-                            break;
-                        case 3:
-                            sawRecognized = true;
-                            rawCombinedOutput = ClampPositiveToken(v);
-                            break;
-                        case 4:
-                            sawRecognized = true;
-                            cacheWriteTokens = ClampPositiveToken(v);
-                            break;
-                        case 5:
-                            sawRecognized = true;
-                            cacheReadTokens = ClampPositiveToken(v);
-                            break;
-                        case 6:
-                            sawRecognized = true;
-                            break;
-                        case 9:
-                            sawRecognized = true;
-                            thinkingTokens = ClampPositiveToken(v);
-                            break;
-                        case 10:
-                            sawRecognized = true;
-                            responseOutputTokens = ClampPositiveToken(v);
-                            break;
-                    }
-                    break;
-                case 1:
-                    offset += 8;
-                    break;
-                case 2:
-                    if (!TryReadLengthDelimited(buf, ref offset, out _))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 7)
-                    {
-                        sawRecognized = true;
-                    }
-                    break;
-                case 5:
-                    offset += 4;
-                    break;
-                default:
-                    offset = buf.Length;
-                    break;
-            }
+            else if (wt == 2) { if (!TryLen(buf, ref off, out _)) break; if (fn == 7) seen = true; }
+            else if (!SkipFixed(wt, ref off)) break;
         }
-
-        if (!sawRecognized)
-        {
-            return null;
-        }
-
-        // Cockpit zero double-counting invariant:
-        // f3 (`raw_combined_output`) = f9 (`thinking`) + f10 (`response_output`).
-        var outputTokens = responseOutputTokens
-            ?? (rawCombinedOutput.HasValue && rawCombinedOutput.Value >= thinkingTokens
-                ? rawCombinedOutput.Value - thinkingTokens
-                : 0UL);
-
-        return new ProtoUsageParsed(
-            modelEnum,
-            inputTokens,
-            outputTokens,
-            thinkingTokens,
-            cacheReadTokens,
-            cacheWriteTokens);
+        if (!seen) return null;
+        return new(modelEnum, inp, respOut ?? (rawOut >= thk ? rawOut.Value - thk : 0UL), thk, cr, cw);
     }
 
     internal static StepMetaParsed ParseStepMetadataProto(ReadOnlySpan<byte> buf)
     {
-        long? tsMs = null;
-        ProtoUsageParsed? usage = null;
-        ulong? fallbackModelEnum = null;
-
-        var offset = 0;
-        while (offset < buf.Length)
+        long? ts = null; ProtoUsageParsed? usage = null; ulong? fbModel = null;
+        for (var off = 0; off < buf.Length;)
         {
-            if (!TryReadVarint(buf, ref offset, out var tag))
-            {
-                break;
-            }
-
-            var fieldNum = (uint)(tag >> 3);
-            var wireType = (int)(tag & 0x07);
-            if (fieldNum == 0)
-            {
-                break;
-            }
-
-            switch (wireType)
-            {
-                case 0:
-                    if (!TryReadVarint(buf, ref offset, out var v))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 11 && v > 0 && v <= MaxPositiveInt64)
-                    {
-                        fallbackModelEnum = v;
-                    }
-                    break;
-                case 1:
-                    offset += 8;
-                    break;
-                case 2:
-                    if (!TryReadLengthDelimited(buf, ref offset, out var slice))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 1)
-                    {
-                        var parsedTs = TryParseProtoTimestampMs(slice);
-                        if (parsedTs.HasValue) tsMs = parsedTs;
-                    }
-                    else if (fieldNum == 9)
-                    {
-                        var parsedUsage = TryParseUsageProto(slice);
-                        if (parsedUsage.HasValue) usage = parsedUsage;
-                    }
-                    break;
-                case 5:
-                    offset += 4;
-                    break;
-                default:
-                    offset = buf.Length;
-                    break;
-            }
+            if (!TryVarint(buf, ref off, out var tag)) break;
+            uint fn = (uint)(tag >> 3); int wt = (int)(tag & 7); if (fn == 0) break;
+            if (wt == 0) { if (!TryVarint(buf, ref off, out var v)) break; if (fn == 11 && v is > 0 and <= MaxPosI64) fbModel = v; }
+            else if (wt == 2) { if (!TryLen(buf, ref off, out var sl)) break; if (fn == 1 && TryTsMs(sl) is { } t) ts = t; else if (fn == 9 && TryParseUsageProto(sl) is { } u) usage = u; }
+            else if (!SkipFixed(wt, ref off)) break;
         }
-
-        return new StepMetaParsed(tsMs, usage, fallbackModelEnum);
+        return new(ts, usage, fbModel);
     }
 
     internal static GenMetaParsed ParseGenMetadataProto(ReadOnlySpan<byte> buf)
     {
-        var result = new GenMetaParsed();
-        var offset = 0;
-        while (offset < buf.Length)
+        var r = new GenMetaParsed();
+        for (var off = 0; off < buf.Length;)
         {
-            if (!TryReadVarint(buf, ref offset, out var tag))
+            if (!TryVarint(buf, ref off, out var tag)) break;
+            uint fn = (uint)(tag >> 3); int wt = (int)(tag & 7); if (fn == 0) break;
+            if (wt == 0) { if (!TryVarint(buf, ref off, out var v)) break; if (fn == 2 && v <= int.MaxValue) r.StepIndices.Add((int)v); }
+            else if (wt == 2)
             {
-                break;
+                if (!TryLen(buf, ref off, out var sl)) break;
+                if (fn == 2) { for (var po = 0; po < sl.Length && TryVarint(sl, ref po, out var idx);) if (idx <= int.MaxValue) r.StepIndices.Add((int)idx); }
+                else if (fn == 1) ParseGenInner(sl, r);
             }
-
-            var fieldNum = (uint)(tag >> 3);
-            var wireType = (int)(tag & 0x07);
-            if (fieldNum == 0)
-            {
-                break;
-            }
-
-            switch (wireType)
-            {
-                case 0:
-                    if (!TryReadVarint(buf, ref offset, out var v))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 2 && v <= int.MaxValue)
-                    {
-                        result.StepIndices.Add((int)v);
-                    }
-                    break;
-                case 1:
-                    offset += 8;
-                    break;
-                case 2:
-                    if (!TryReadLengthDelimited(buf, ref offset, out var slice))
-                    {
-                        offset = buf.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 2)
-                    {
-                        var pOff = 0;
-                        while (pOff < slice.Length && TryReadVarint(slice, ref pOff, out var idx))
-                        {
-                            if (idx <= int.MaxValue)
-                            {
-                                result.StepIndices.Add((int)idx);
-                            }
-                        }
-                    }
-                    else if (fieldNum == 1)
-                    {
-                        ParseGenMetadataInner(slice, result);
-                    }
-                    break;
-                case 5:
-                    offset += 4;
-                    break;
-                default:
-                    offset = buf.Length;
-                    break;
-            }
+            else if (!SkipFixed(wt, ref off)) break;
         }
-
-        return result;
+        return r;
     }
 
-    private static void ParseGenMetadataInner(ReadOnlySpan<byte> inner, GenMetaParsed result)
+    private static void ParseGenInner(ReadOnlySpan<byte> inner, GenMetaParsed r)
     {
-        var offset = 0;
-        while (offset < inner.Length)
+        for (var off = 0; off < inner.Length;)
         {
-            if (!TryReadVarint(inner, ref offset, out var tag))
+            if (!TryVarint(inner, ref off, out var tag)) break;
+            uint fn = (uint)(tag >> 3); int wt = (int)(tag & 7); if (fn == 0) break;
+            if (wt == 0) { if (!TryVarint(inner, ref off, out var v)) break; if (fn == 3 && v is > 0 and <= MaxPosI64) r.ModelEnumNumeric = v; }
+            else if (wt == 2)
             {
-                break;
-            }
-
-            var fieldNum = (uint)(tag >> 3);
-            var wireType = (int)(tag & 0x07);
-            if (fieldNum == 0)
-            {
-                break;
-            }
-
-            switch (wireType)
-            {
-                case 0:
-                    if (!TryReadVarint(inner, ref offset, out var v))
-                    {
-                        offset = inner.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 3 && v > 0 && v <= MaxPositiveInt64)
-                    {
-                        result.ModelEnumNumeric = v;
-                    }
-                    break;
-                case 1:
-                    offset += 8;
-                    break;
-                case 2:
-                    if (!TryReadLengthDelimited(inner, ref offset, out var slice))
-                    {
-                        offset = inner.Length;
-                        break;
-                    }
-
-                    if (fieldNum == 4 && !slice.IsEmpty)
-                    {
-                        result.Usage = TryParseUsageProto(slice);
-                    }
-                    else if (fieldNum == 19 && !slice.IsEmpty)
-                    {
-                        var rm = Encoding.UTF8.GetString(slice).Trim();
-                        if (!string.IsNullOrEmpty(rm))
-                        {
-                            result.ResponseModel = rm;
-                        }
-                    }
-                    else if (fieldNum == 20 && !slice.IsEmpty)
-                    {
-                        string? k = null;
-                        string? val = null;
-                        var kvOff = 0;
-                        while (kvOff < slice.Length && TryReadVarint(slice, ref kvOff, out var kvTag))
-                        {
-                            var kvField = (uint)(kvTag >> 3);
-                            var kvWire = (int)(kvTag & 0x07);
-                            if (kvWire == 2 && TryReadLengthDelimited(slice, ref kvOff, out var kvBytes))
-                            {
-                                if (kvField == 1) k = Encoding.UTF8.GetString(kvBytes);
-                                else if (kvField == 2) val = Encoding.UTF8.GetString(kvBytes).Trim();
-                            }
-                            else if (kvWire == 0)
-                            {
-                                TryReadVarint(slice, ref kvOff, out _);
-                            }
-                            else if (kvWire == 1) kvOff += 8;
-                            else if (kvWire == 5) kvOff += 4;
-                            else break;
-                        }
-
-                        if (k == "model_enum" && !string.IsNullOrEmpty(val))
-                        {
-                            result.ModelEnumPlaceholder = val;
-                        }
-                    }
-                    break;
-                case 5:
-                    offset += 4;
-                    break;
-                default:
-                    offset = inner.Length;
-                    break;
-            }
-        }
-    }
-
-    private static long? TryParseProtoTimestampMs(ReadOnlySpan<byte> buf)
-    {
-        ulong? secs = null;
-        ulong nanos = 0;
-        var offset = 0;
-        while (offset < buf.Length && TryReadVarint(buf, ref offset, out var tag))
-        {
-            var fieldNum = (uint)(tag >> 3);
-            var wireType = (int)(tag & 0x07);
-            if (wireType == 0 && TryReadVarint(buf, ref offset, out var v))
-            {
-                if (fieldNum == 1 && v > 0 && v <= MaxPositiveInt64) secs = v;
-                else if (fieldNum == 2 && v <= MaxPositiveInt64) nanos = v;
-            }
-            else if (wireType == 1) offset += 8;
-            else if (wireType == 2 && !TryReadLengthDelimited(buf, ref offset, out _)) break;
-            else if (wireType == 5) offset += 4;
-            else break;
-        }
-
-        if (!secs.HasValue || secs.Value == 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            return checked((long)secs.Value * 1000L + (long)(nanos / 1_000_000UL));
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static bool TryReadVarint(ReadOnlySpan<byte> buf, ref int offset, out ulong value)
-    {
-        value = 0;
-        for (var i = 0; i < 10; i++)
-        {
-            if (offset >= buf.Length)
-            {
-                return false;
-            }
-
-            var b = buf[offset++];
-            if (i == 9)
-            {
-                if (b > 0x01)
+                if (!TryLen(inner, ref off, out var sl)) break;
+                if (fn == 4 && !sl.IsEmpty) r.Usage = TryParseUsageProto(sl);
+                else if (fn == 19 && !sl.IsEmpty) { var rm = Encoding.UTF8.GetString(sl).Trim(); if (rm.Length > 0) r.ResponseModel = rm; }
+                else if (fn == 20 && !sl.IsEmpty)
                 {
-                    return false;
+                    string? k = null, val = null;
+                    for (var ko = 0; ko < sl.Length && TryVarint(sl, ref ko, out var kt);)
+                    {
+                        uint kf = (uint)(kt >> 3); int kw = (int)(kt & 7);
+                        if (kw == 2 && TryLen(sl, ref ko, out var kb)) { if (kf == 1) k = Encoding.UTF8.GetString(kb); else if (kf == 2) val = Encoding.UTF8.GetString(kb).Trim(); }
+                        else if (kw == 0) TryVarint(sl, ref ko, out _);
+                        else if (!SkipFixed(kw, ref ko)) break;
+                    }
+                    if (k == "model_enum" && !string.IsNullOrEmpty(val)) r.ModelEnumPlaceholder = val;
                 }
-
-                value |= (ulong)b << 63;
-                return true;
             }
-
-            value |= (ulong)(b & 0x7F) << (i * 7);
-            if ((b & 0x80) == 0)
-            {
-                return true;
-            }
+            else if (!SkipFixed(wt, ref off)) break;
         }
+    }
 
+    private static long? TryTsMs(ReadOnlySpan<byte> buf)
+    {
+        ulong? secs = null; ulong nanos = 0;
+        for (var off = 0; off < buf.Length && TryVarint(buf, ref off, out var tag);)
+        {
+            uint fn = (uint)(tag >> 3); int wt = (int)(tag & 7);
+            if (wt == 0 && TryVarint(buf, ref off, out var v)) { if (fn == 1 && v is > 0 and <= MaxPosI64) secs = v; else if (fn == 2 && v <= MaxPosI64) nanos = v; }
+            else if (wt == 2 && !TryLen(buf, ref off, out _)) break;
+            else if (wt is not (0 or 2) && !SkipFixed(wt, ref off)) break;
+        }
+        try { return secs is > 0 ? checked((long)secs.Value * 1000L + (long)(nanos / 1_000_000UL)) : null; } catch { return null; }
+    }
+
+    private static bool SkipFixed(int wt, ref int off) { if (wt == 1) { off += 8; return true; } if (wt == 5) { off += 4; return true; } return false; }
+
+    private static bool TryVarint(ReadOnlySpan<byte> b, ref int off, out ulong v)
+    {
+        v = 0;
+        for (var i = 0; i < 10 && off < b.Length; i++)
+        {
+            var x = b[off++];
+            if (i == 9) { if (x > 1) return false; v |= (ulong)x << 63; return true; }
+            v |= (ulong)(x & 0x7F) << (i * 7);
+            if ((x & 0x80) == 0) return true;
+        }
         return false;
     }
 
-    private static bool TryReadLengthDelimited(ReadOnlySpan<byte> buf, ref int offset, out ReadOnlySpan<byte> slice)
+    private static bool TryLen(ReadOnlySpan<byte> b, ref int off, out ReadOnlySpan<byte> s)
     {
-        slice = default;
-        if (!TryReadVarint(buf, ref offset, out var rawLen) || rawLen > (ulong)(buf.Length - offset))
-        {
-            return false;
-        }
-
-        var len = (int)rawLen;
-        slice = buf.Slice(offset, len);
-        offset += len;
-        return true;
+        s = default;
+        if (!TryVarint(b, ref off, out var len) || len > (ulong)(b.Length - off)) return false;
+        s = b.Slice(off, (int)len); off += (int)len; return true;
     }
 
-    private static ulong ClampPositiveToken(ulong raw) => raw > MaxPositiveInt64 ? 0UL : raw;
-
-    // ==================== Codex JSONL Rollout Telemetry Scanner ====================
-
-    internal static CachedUsageEntry ParseCodexRolloutFile(string filePath, FileFingerprint fp)
+    internal static CachedUsageEntry ParseCodexRolloutFile(string path, FileFingerprint fp)
     {
-        var entry = new CachedUsageEntry
-        {
-            Size = fp.Size,
-            MtimeMs = fp.MtimeMs,
-            WalSize = 0,
-            WalMtimeMs = 0,
-            Groups = []
-        };
-
-        var grouped = new Dictionary<(long HourSlot, string ModelId), CachedUsageGroup>();
-        var currentModel = "codex-unknown";
-        string? prevSignature = null;
-        ulong highWaterInput = 0;
-        ulong highWaterCached = 0;
-        ulong highWaterCacheWrite = 0;
-        ulong highWaterOutput = 0;
-        ulong highWaterReasoning = 0;
-        var hasHighWater = false;
-
+        var entry = new CachedUsageEntry { Size = fp.Size, MtimeMs = fp.MtimeMs };
+        var grouped = new Dictionary<(long, string), CachedUsageGroup>();
+        string model = "codex-unknown"; string? prevSig = null;
+        ulong hwIn = 0, hwCr = 0, hwCw = 0, hwOut = 0, hwRsn = 0; bool hasHw = false;
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs, Encoding.UTF8);
             string? line;
-            while ((line = reader.ReadLine()) is not null)
+            while ((line = sr.ReadLine()) is not null)
             {
-                if (line.Length < 20)
-                {
-                    continue;
-                }
-
-                // Fast string pre-filter before allocating JsonDocument
-                var isTokenLine = line.Contains("\"token_count\"", StringComparison.Ordinal);
-                var isModelLine = !isTokenLine
-                    && (line.Contains("\"turn_context\"", StringComparison.Ordinal)
-                        || line.Contains("\"session_meta\"", StringComparison.Ordinal));
-                if (!isTokenLine && !isModelLine)
-                {
-                    continue;
-                }
-
-                JsonDocument doc;
-                try
-                {
-                    doc = JsonDocument.Parse(line);
-                }
-                catch
-                {
-                    continue;
-                }
-
+                if (line.Length < 20) continue;
+                var isTok = line.Contains("\"token_count\"", StringComparison.Ordinal);
+                var isMod = !isTok && (line.Contains("\"turn_context\"", StringComparison.Ordinal) || line.Contains("\"session_meta\"", StringComparison.Ordinal));
+                if (!isTok && !isMod) continue;
+                JsonDocument doc; try { doc = JsonDocument.Parse(line); } catch { continue; }
                 using (doc)
                 {
                     var root = doc.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object)
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    if (isMod && root.TryGetProperty("payload", out var mp) && mp.ValueKind == JsonValueKind.Object)
                     {
+                        if (JsonRead.Str(mp, "model", "model_name") is { } ms) model = NormalizeCodexModel(ms);
                         continue;
                     }
+                    if (JsonRead.Str(root, "type") != "event_msg" || !root.TryGetProperty("payload", out var pay) || pay.ValueKind != JsonValueKind.Object || JsonRead.Str(pay, "type") != "token_count" || !pay.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) continue;
+                    if ((JsonRead.Str(info, "model", "model_name") ?? JsonRead.Str(pay, "model")) is { } im) model = NormalizeCodexModel(im);
 
-                    var type = ReadJsonString(root, "type");
-                    if (isModelLine && root.TryGetProperty("payload", out var mPayload) && mPayload.ValueKind == JsonValueKind.Object)
+                    var hasTot = ReadCodexCounters(info, "total_token_usage", out var tIn, out var tCr, out var tCw, out var tOut, out var tRsn);
+                    var hasLast = ReadCodexCounters(info, "last_token_usage", out var lIn, out var lCr, out var lCw, out var lOut, out var lRsn);
+                    if (!hasTot && !hasLast) continue;
+
+                    var sig = $"{(hasTot ? $"{tIn}:{tCr}:{tCw}:{tOut}:{tRsn}" : "-")}|{(hasLast ? $"{lIn}:{lCr}:{lCw}:{lOut}:{lRsn}" : "-")}";
+                    var dup = hasTot && sig == prevSig; prevSig = sig;
+                    ulong dIn = 0, dCr = 0, dCw = 0, dOut = 0, dRsn = 0;
+                    if (!dup)
                     {
-                        var modelStr = ReadJsonString(mPayload, "model")
-                            ?? ReadJsonString(mPayload, "model_name");
-                        if (!string.IsNullOrWhiteSpace(modelStr))
-                        {
-                            currentModel = NormalizeCodexModelId(modelStr);
-                        }
-
-                        continue;
+                        if (hasLast) (dIn, dCr, dCw, dOut, dRsn) = (lIn, lCr, lCw, lOut, lRsn);
+                        else if (hasTot) (dIn, dCr, dCw, dOut, dRsn) = hasHw ? (tIn > hwIn ? tIn - hwIn : 0, tCr > hwCr ? tCr - hwCr : 0, tCw > hwCw ? tCw - hwCw : 0, tOut > hwOut ? tOut - hwOut : 0, tRsn > hwRsn ? tRsn - hwRsn : 0) : (tIn, tCr, tCw, tOut, tRsn);
                     }
+                    if (hasTot) { if (!hasHw) { (hwIn, hwCr, hwCw, hwOut, hwRsn, hasHw) = (tIn, tCr, tCw, tOut, tRsn, true); } else { hwIn = Math.Max(hwIn, tIn); hwCr = Math.Max(hwCr, tCr); hwCw = Math.Max(hwCw, tCw); hwOut = Math.Max(hwOut, tOut); hwRsn = Math.Max(hwRsn, tRsn); } }
+                    if ((dIn | dCr | dCw | dOut | dRsn) == 0) continue;
 
-                    if (!string.Equals(type, "event_msg", StringComparison.Ordinal)
-                        || !root.TryGetProperty("payload", out var payload)
-                        || payload.ValueKind != JsonValueKind.Object
-                        || !string.Equals(ReadJsonString(payload, "type"), "token_count", StringComparison.Ordinal)
-                        || !payload.TryGetProperty("info", out var info)
-                        || info.ValueKind != JsonValueKind.Object)
-                    {
-                        continue;
-                    }
-
-                    var infoModel = ReadJsonString(info, "model")
-                        ?? ReadJsonString(info, "model_name")
-                        ?? ReadJsonString(payload, "model");
-                    if (!string.IsNullOrWhiteSpace(infoModel))
-                    {
-                        currentModel = NormalizeCodexModelId(infoModel);
-                    }
-
-                    var hasTotal = TryReadCodexCounters(info, "total_token_usage", out var totIn, out var totCached, out var totCacheWrite, out var totOut, out var totReason);
-                    var hasLast = TryReadCodexCounters(info, "last_token_usage", out var lastIn, out var lastCached, out var lastCacheWrite, out var lastOut, out var lastReason);
-                    if (!hasTotal && !hasLast)
-                    {
-                        continue;
-                    }
-
-                    var sig = $"{(hasTotal ? $"{totIn}:{totCached}:{totCacheWrite}:{totOut}:{totReason}" : "-")}|{(hasLast ? $"{lastIn}:{lastCached}:{lastCacheWrite}:{lastOut}:{lastReason}" : "-")}";
-                    var isDuplicate = hasTotal && string.Equals(prevSignature, sig, StringComparison.Ordinal);
-                    prevSignature = sig;
-
-                    ulong dIn = 0, dCached = 0, dCacheWrite = 0, dOut = 0, dReason = 0;
-                    if (!isDuplicate)
-                    {
-                        if (hasLast)
-                        {
-                            dIn = lastIn;
-                            dCached = lastCached;
-                            dCacheWrite = lastCacheWrite;
-                            dOut = lastOut;
-                            dReason = lastReason;
-                        }
-                        else if (hasTotal)
-                        {
-                            if (hasHighWater)
-                            {
-                                dIn = totIn > highWaterInput ? totIn - highWaterInput : 0;
-                                dCached = totCached > highWaterCached ? totCached - highWaterCached : 0;
-                                dCacheWrite = totCacheWrite > highWaterCacheWrite ? totCacheWrite - highWaterCacheWrite : 0;
-                                dOut = totOut > highWaterOutput ? totOut - highWaterOutput : 0;
-                                dReason = totReason > highWaterReasoning ? totReason - highWaterReasoning : 0;
-                            }
-                            else
-                            {
-                                dIn = totIn;
-                                dCached = totCached;
-                                dCacheWrite = totCacheWrite;
-                                dOut = totOut;
-                                dReason = totReason;
-                            }
-                        }
-                    }
-
-                    if (hasTotal)
-                    {
-                        if (!hasHighWater)
-                        {
-                            highWaterInput = totIn;
-                            highWaterCached = totCached;
-                            highWaterCacheWrite = totCacheWrite;
-                            highWaterOutput = totOut;
-                            highWaterReasoning = totReason;
-                            hasHighWater = true;
-                        }
-                        else
-                        {
-                            highWaterInput = Math.Max(highWaterInput, totIn);
-                            highWaterCached = Math.Max(highWaterCached, totCached);
-                            highWaterCacheWrite = Math.Max(highWaterCacheWrite, totCacheWrite);
-                            highWaterOutput = Math.Max(highWaterOutput, totOut);
-                            highWaterReasoning = Math.Max(highWaterReasoning, totReason);
-                        }
-                    }
-
-                    if (dIn == 0 && dCached == 0 && dCacheWrite == 0 && dOut == 0 && dReason == 0)
-                    {
-                        continue;
-                    }
-
-                    // Codex `input_tokens` includes `cached_input_tokens`, and `output_tokens` includes `reasoning_output_tokens`.
-                    // Split cleanly so TotalTokens = uncachedInput + pureOutput + thinking + cacheRead + cacheWrite with ZERO double-counting.
-                    var clampedCached = Math.Min(dCached, dIn);
-                    var uncachedInput = dIn - clampedCached;
-                    var clampedThinking = Math.Min(dReason, dOut);
-                    var pureOutput = dOut - clampedThinking;
-
-                    var tsMs = TryParseJsonTimestampMs(root, "timestamp") ?? (long)fp.MtimeMs;
-                    if (tsMs <= 0)
-                    {
-                        continue;
-                    }
-
-                    var hourSlot = tsMs / 3_600_000L;
-                    var key = (hourSlot, currentModel);
-                    if (!grouped.TryGetValue(key, out var acc))
-                    {
-                        acc = new CachedUsageGroup { TimestampMs = tsMs, ModelId = currentModel };
-                        grouped[key] = acc;
-                    }
-                    else if (tsMs > acc.TimestampMs)
-                    {
-                        acc.TimestampMs = tsMs;
-                    }
-
-                    acc.Turns += 1;
-                    acc.Input = SaturatingAdd(acc.Input, uncachedInput);
-                    acc.Output = SaturatingAdd(acc.Output, pureOutput);
-                    acc.Thinking = SaturatingAdd(acc.Thinking, clampedThinking);
-                    acc.CacheRead = SaturatingAdd(acc.CacheRead, clampedCached);
-                    acc.CacheWrite = SaturatingAdd(acc.CacheWrite, dCacheWrite);
+                    var cr = Math.Min(dCr, dIn); var thk = Math.Min(dRsn, dOut);
+                    var ts = TryJsonTsMs(root, "timestamp") ?? (long)fp.MtimeMs;
+                    if (ts > 0) AddGroup(grouped, ts, model, dIn - cr, dOut - thk, thk, cr, dCw);
                 }
             }
         }
-        catch
-        {
-        }
-
+        catch { }
         entry.Groups = grouped.Values.OrderBy(g => g.TimestampMs).ToList();
         return entry;
     }
 
-    private static bool TryReadCodexCounters(
-        JsonElement info,
-        string propName,
-        out ulong input,
-        out ulong cached,
-        out ulong cacheWrite,
-        out ulong output,
-        out ulong reasoning)
+    private static void AddGroup(Dictionary<(long, string), CachedUsageGroup> map, long ts, string mid, ulong inp, ulong outp, ulong thk, ulong cr, ulong cw)
     {
-        input = cached = cacheWrite = output = reasoning = 0;
-        if (!info.TryGetProperty(propName, out var obj) || obj.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
-
-        var any = false;
-        if (TryReadJsonUInt64(obj, "input_tokens", out input)) any = true;
-        if (TryReadJsonUInt64(obj, "cached_input_tokens", out cached)) any = true;
-        if (TryReadJsonUInt64(obj, "cache_write_input_tokens", out cacheWrite)) any = true;
-        if (TryReadJsonUInt64(obj, "output_tokens", out output)) any = true;
-        if (TryReadJsonUInt64(obj, "reasoning_output_tokens", out reasoning)) any = true;
-        return any;
+        var k = (ts / 3_600_000L, mid);
+        if (!map.TryGetValue(k, out var acc)) map[k] = acc = new() { TimestampMs = ts, ModelId = mid };
+        else if (ts > acc.TimestampMs) acc.TimestampMs = ts;
+        acc.Turns++; acc.Input = TokenBreakdown.SatAdd(acc.Input, inp); acc.Output = TokenBreakdown.SatAdd(acc.Output, outp);
+        acc.Thinking = TokenBreakdown.SatAdd(acc.Thinking, thk); acc.CacheRead = TokenBreakdown.SatAdd(acc.CacheRead, cr); acc.CacheWrite = TokenBreakdown.SatAdd(acc.CacheWrite, cw);
     }
 
-    // ==================== Model Resolution & Reference Pricing (Cockpit-aligned) ====================
-
-    internal static string ResolveAntigravityModelId(string? rawModelEnum, string? responseModel)
+    private static bool ReadCodexCounters(JsonElement info, string prop, out ulong inp, out ulong cr, out ulong cw, out ulong outp, out ulong rsn)
     {
-        if (!string.IsNullOrWhiteSpace(rawModelEnum)
-            && BuiltInAntigravityEnumModels.TryGetValue(rawModelEnum.Trim(), out var mappedEnum))
+        inp = cr = cw = outp = rsn = 0;
+        if (!info.TryGetProperty(prop, out var o) || o.ValueKind != JsonValueKind.Object) return false;
+        bool U(string n, out ulong v) { v = 0; return o.TryGetProperty(n, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetUInt64(out v); }
+        return U("input_tokens", out inp) | U("cached_input_tokens", out cr) | U("cache_write_input_tokens", out cw) | U("output_tokens", out outp) | U("reasoning_output_tokens", out rsn);
+    }
+
+    internal static string ResolveAntigravityModelId(string? rawEnum, string? respModel)
+    {
+        if (!string.IsNullOrWhiteSpace(rawEnum) && BuiltInEnumModels.TryGetValue(rawEnum.Trim(), out var mapped)) return mapped;
+        if (!string.IsNullOrWhiteSpace(respModel))
         {
-            return mappedEnum;
+            var r = respModel.Trim().ToLowerInvariant();
+            if (r is "gemini-3.8-flash" or "gemini-3.8-flash-n" or "gemini-3.8-flash-control") return "gemini-3.8-flash-high";
+            if (r is "gemini-4-argon" or "gemini-4-carbon" or "gemini-4-neon") return r + "-high";
+            if (r is "gemini-4-hydrogen-extra-high" or "gemini-4-hydrogen-tiered-xhigh") return "gemini-4-hydrogen-xhigh";
+            if (r == "gemini-4-hydrogen-tiered-high") return "gemini-4-hydrogen-high";
+            if (!string.IsNullOrWhiteSpace(r) && r != "unknown" && !r.StartsWith("model_placeholder_") && !r.All(char.IsAsciiDigit)) return r;
         }
-
-        if (!string.IsNullOrWhiteSpace(responseModel))
+        if (!string.IsNullOrWhiteSpace(rawEnum))
         {
-            var resp = responseModel.Trim().ToLowerInvariant();
-            if (resp is "gemini-3.8-flash" or "gemini-3.8-flash-n" or "gemini-3.8-flash-control") return "gemini-3.8-flash-high";
-            if (resp == "gemini-4-argon") return "gemini-4-argon-high";
-            if (resp == "gemini-4-carbon") return "gemini-4-carbon-high";
-            if (resp == "gemini-4-neon") return "gemini-4-neon-high";
-            if (resp is "gemini-4-hydrogen-extra-high" or "gemini-4-hydrogen-tiered-xhigh") return "gemini-4-hydrogen-xhigh";
-            if (resp is "gemini-4-hydrogen-tiered-high") return "gemini-4-hydrogen-high";
-            if (!IsNumericOrPlaceholder(resp)) return resp;
+            var raw = rawEnum.Trim();
+            if (ulong.TryParse(raw, out var n)) return n >= 1000 ? $"model-m{n - 1000}" : $"model-{n}";
+            return raw.StartsWith("MODEL_PLACEHOLDER_", StringComparison.OrdinalIgnoreCase) ? "model-" + raw[18..].ToLowerInvariant() : raw.ToLowerInvariant();
         }
-
-        if (!string.IsNullOrWhiteSpace(rawModelEnum))
-        {
-            var raw = rawModelEnum.Trim();
-            if (ulong.TryParse(raw, out var n))
-            {
-                return n >= 1000 ? $"model-m{n - 1000}" : $"model-{n}";
-            }
-
-            if (raw.StartsWith("MODEL_PLACEHOLDER_", StringComparison.OrdinalIgnoreCase))
-            {
-                return "model-" + raw["MODEL_PLACEHOLDER_".Length..].ToLowerInvariant();
-            }
-
-            return raw.ToLowerInvariant();
-        }
-
         return "unknown";
     }
 
-    private static string NormalizeCodexModelId(string raw)
+    private static string NormalizeCodexModel(string raw) { var t = raw.Trim(); var i = t.LastIndexOf('/'); return (i >= 0 && i + 1 < t.Length ? t[(i + 1)..] : t).ToLowerInvariant(); }
+
+    internal static string FormatModelDisplayName(string id)
     {
-        var trimmed = raw.Trim();
-        var slash = trimmed.LastIndexOf('/');
-        if (slash >= 0 && slash + 1 < trimmed.Length)
+        var t = (id ?? "").Trim();
+        if (t.Length == 0 || t.Equals("unknown", StringComparison.OrdinalIgnoreCase)) return "Unknown";
+        return t.ToLowerInvariant() switch
         {
-            trimmed = trimmed[(slash + 1)..];
-        }
-
-        return trimmed.ToLowerInvariant();
-    }
-
-    internal static string FormatModelDisplayName(string modelId)
-    {
-        var trimmed = (modelId ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(trimmed) || trimmed.Equals("unknown", StringComparison.OrdinalIgnoreCase))
-        {
-            return "Unknown";
-        }
-
-        return trimmed.ToLowerInvariant() switch
-        {
-            "gemini-3.8-flash-high" => "Gemini 3.8 Flash (High)",
-            "gemini-3.8-flash-tiered" => "Gemini 3.8 Flash (Tiered)",
-            "gemini-4-argon-high" => "Gemini 4 Argon (High)",
-            "gemini-4-carbon-high" => "Gemini 4 Carbon (High)",
-            "gemini-4-neon-high" => "Gemini 4 Neon (High)",
-            "gemini-4-neon-medium" => "Gemini 4 Neon (Medium)",
-            "gemini-4-neon-xhigh" => "Gemini 4 Neon (XHigh)",
-            "claude-opus-5-5-high" => "Claude Opus 5.5 (High)",
-            "claude-opus-5-5-medium" => "Claude Opus 5.5 (Medium)",
-            "gpt-oss-120b-medium" => "GPT-OSS 120B (Medium)",
-            _ => FormatGenericModelName(trimmed)
+            "gemini-3.8-flash-high" => "Gemini 3.8 Flash (High)", "gemini-3.8-flash-tiered" => "Gemini 3.8 Flash (Tiered)",
+            "gemini-4-argon-high" => "Gemini 4 Argon (High)", "gemini-4-carbon-high" => "Gemini 4 Carbon (High)",
+            "gemini-4-neon-high" => "Gemini 4 Neon (High)", "gemini-4-neon-medium" => "Gemini 4 Neon (Medium)", "gemini-4-neon-xhigh" => "Gemini 4 Neon (XHigh)",
+            "claude-opus-5-5-high" => "Claude Opus 5.5 (High)", "claude-opus-5-5-medium" => "Claude Opus 5.5 (Medium)", "gpt-oss-120b-medium" => "GPT-OSS 120B (Medium)",
+            _ => FormatGenericModel(t)
         };
     }
 
-    private static string FormatGenericModelName(string trimmed)
+    private static string FormatGenericModel(string t)
     {
-        var parts = trimmed.Split('-', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
+        var parts = t.Split('-', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return "Unknown";
+        int cnt = parts.Length;
+        string? suf = cnt >= 2 ? parts[^1].ToLowerInvariant() switch { "high" => "(High)", "medium" => "(Medium)", "low" => "(Low)", "xhigh" => "(XHigh)", "tiered" => "(Tiered)", "minimal" => "(Minimal)", _ => null } : null;
+        if (suf is not null) cnt--;
+        var toks = new List<string>(cnt);
+        for (var i = 0; i < cnt; i++)
         {
-            return "Unknown";
+            if (parts[i].All(char.IsAsciiDigit) && i + 1 < cnt && parts[i + 1].All(char.IsAsciiDigit)) { toks.Add($"{parts[i]}.{parts[++i]}"); continue; }
+            toks.Add(parts[i].ToLowerInvariant() switch { "gpt" => "GPT", "oss" => "OSS", "ai" => "AI", "llm" => "LLM", "codex" => "Codex", _ => char.ToUpperInvariant(parts[i][0]) + parts[i][1..] });
         }
-
-        string? suffix = null;
-        var count = parts.Length;
-        if (count >= 2)
-        {
-            suffix = parts[^1].ToLowerInvariant() switch
-            {
-                "high" => "(High)",
-                "medium" => "(Medium)",
-                "low" => "(Low)",
-                "xhigh" => "(XHigh)",
-                "tiered" => "(Tiered)",
-                "minimal" => "(Minimal)",
-                _ => null
-            };
-            if (suffix is not null) count--;
-        }
-
-        var tokens = new List<string>(count);
-        for (var i = 0; i < count; i++)
-        {
-            var tok = parts[i];
-            var lower = tok.ToLowerInvariant();
-            if (tok.All(char.IsAsciiDigit) && i + 1 < count && parts[i + 1].All(char.IsAsciiDigit))
-            {
-                tokens.Add($"{tok}.{parts[i + 1]}");
-                i++;
-                continue;
-            }
-
-            tokens.Add(lower switch
-            {
-                "gpt" => "GPT",
-                "oss" => "OSS",
-                "ai" => "AI",
-                "llm" => "LLM",
-                "codex" => "Codex",
-                _ => char.ToUpperInvariant(tok[0]) + tok[1..]
-            });
-        }
-
-        var label = string.Join(' ', tokens);
-        return suffix is null ? label : $"{label} {suffix}";
+        return suf is null ? string.Join(' ', toks) : $"{string.Join(' ', toks)} {suf}";
     }
 
-    internal static (double CostUsd, double SavingsUsd) EstimateCostUsd(string modelId, TokenBreakdown tokens, long? tsMs = null)
+    internal static (double CostUsd, double SavingsUsd) EstimateCostUsd(string modelId, TokenBreakdown t, long? tsMs = null)
     {
-        var (inRate, outRate, cacheReadRate, cacheWriteRate) = ResolveModelPricingRate(modelId, tsMs);
-        var combinedOutput = SaturatingAdd(tokens.OutputTokens, tokens.ThinkingTokens);
-        var cost = (tokens.InputTokens * inRate
-            + combinedOutput * outRate
-            + tokens.CacheReadTokens * cacheReadRate
-            + tokens.CacheWriteTokens * cacheWriteRate) / 1_000_000.0;
-        var savings = tokens.CacheReadTokens * Math.Max(0.0, inRate - cacheReadRate) / 1_000_000.0;
-        return (RoundUsd(cost), RoundUsd(savings));
+        var (iR, oR, crR, cwR) = ResolvePricing(modelId, tsMs);
+        var cost = (t.InputTokens * iR + TokenBreakdown.SatAdd(t.OutputTokens, t.ThinkingTokens) * oR + t.CacheReadTokens * crR + t.CacheWriteTokens * cwR) / 1_000_000.0;
+        return (RoundUsd(cost), RoundUsd(t.CacheReadTokens * Math.Max(0, iR - crR) / 1_000_000.0));
     }
 
-    private static (double InRate, double OutRate, double CacheReadRate, double CacheWriteRate) ResolveModelPricingRate(
-        string modelId,
-        long? tsMs)
+    private static (double I, double O, double CR, double CW) ResolvePricing(string modelId, long? tsMs)
     {
-        var lower = (modelId ?? string.Empty).Trim().ToLowerInvariant();
-        if (lower.StartsWith("claude-opus-5-5")) return (4.00, 20.00, 0.20, 5.00);
-        if (lower.StartsWith("claude-opus-4-5") || lower.StartsWith("claude-opus-4-6")) return (5.00, 25.00, 0.50, 6.25);
-        if (lower.StartsWith("claude-opus-4")) return (15.00, 75.00, 1.50, 18.75);
-        if (lower.StartsWith("claude-opus-")) return (4.00, 20.00, 0.20, 5.00);
-        if (lower.StartsWith("claude-sonnet-5-5")) return (2.00, 10.00, 0.10, 2.50);
-        if (lower.StartsWith("claude-sonnet-")) return (3.00, 15.00, 0.30, 3.75);
-        if (lower.StartsWith("claude-haiku-")) return (1.00, 5.00, 0.10, 1.25);
-
-        if (lower.Contains("argon") || lower.Contains("carbon") || lower.Contains("pro-orchestrator"))
-        {
-            return tsMs.HasValue && tsMs.Value < TsDec1_2026Ms
-                ? (2.00, 10.00, 0.10, 0.0)
-                : (4.00, 20.00, 0.20, 0.0);
-        }
-
-        if (lower.Contains("neon"))
-        {
-            return (3.00, 15.00, 0.15, tsMs.HasValue && tsMs.Value >= TsJan12_2027Ms ? 3.75 : 0.0);
-        }
-
-        if (lower.Contains("hydrogen") || lower.Contains("flash-worker"))
-        {
-            return (1.50, 7.50, 0.075, tsMs.HasValue && tsMs.Value >= TsJan12_2027Ms ? 1.875 : 0.0);
-        }
-
-        if (lower.Contains("3.1-pro") || lower.Contains("3-pro")) return (2.00, 12.00, 0.20, 2.00);
-        if (lower.Contains("2.5-pro")) return (1.25, 10.00, 0.125, 1.25);
-        if (lower.Contains("2.5-flash-lite")) return (0.10, 0.40, 0.01, 0.10);
-        if (lower.Contains("3.8-flash"))
-        {
-            return tsMs.HasValue && tsMs.Value >= TsJan1_2027Ms
-                ? (1.50, 7.50, 0.15, 0.0)
-                : (0.75, 3.75, 0.075, 0.0);
-        }
-
-        if (lower.Contains("3.1-flash") || lower.Contains("3-flash")) return (0.50, 3.00, 0.05, 0.50);
-        if (lower.StartsWith("gpt-5") || lower.StartsWith("gpt-6") || lower.Contains("codex")) return (1.25, 10.00, 0.125, 0.0);
-        if (lower.StartsWith("o3") || lower.StartsWith("o4")) return (2.00, 8.00, 0.50, 0.0);
-        if (lower.StartsWith("gpt-oss-120b")) return (0.15, 0.60, 0.075, 0.15);
-        if (lower.StartsWith("gpt-")) return (2.50, 10.00, 1.25, 0.0);
-        return (0.30, 2.50, 0.03, 0.30);
+        var l = (modelId ?? "").Trim().ToLowerInvariant();
+        if (l.StartsWith("claude-opus-5-5")) return (4, 20, 0.2, 5);
+        if (l.StartsWith("claude-opus-4-5") || l.StartsWith("claude-opus-4-6")) return (5, 25, 0.5, 6.25);
+        if (l.StartsWith("claude-opus-4")) return (15, 75, 1.5, 18.75);
+        if (l.StartsWith("claude-opus-")) return (4, 20, 0.2, 5);
+        if (l.StartsWith("claude-sonnet-5-5")) return (2, 10, 0.1, 2.5);
+        if (l.StartsWith("claude-sonnet-")) return (3, 15, 0.3, 3.75);
+        if (l.StartsWith("claude-haiku-")) return (1, 5, 0.1, 1.25);
+        if (l.Contains("argon") || l.Contains("carbon") || l.Contains("pro-orchestrator")) return tsMs < TsDec1_2026Ms ? (2, 10, 0.1, 0) : (4, 20, 0.2, 0);
+        if (l.Contains("neon")) return (3, 15, 0.15, tsMs >= TsJan12_2027Ms ? 3.75 : 0);
+        if (l.Contains("hydrogen") || l.Contains("flash-worker")) return (1.5, 7.5, 0.075, tsMs >= TsJan12_2027Ms ? 1.875 : 0);
+        if (l.Contains("3.1-pro") || l.Contains("3-pro")) return (2, 12, 0.2, 2);
+        if (l.Contains("2.5-pro")) return (1.25, 10, 0.125, 1.25);
+        if (l.Contains("2.5-flash-lite")) return (0.1, 0.4, 0.01, 0.1);
+        if (l.Contains("3.8-flash")) return tsMs >= TsJan1_2027Ms ? (1.5, 7.5, 0.15, 0) : (0.75, 3.75, 0.075, 0);
+        if (l.Contains("3.1-flash") || l.Contains("3-flash")) return (0.5, 3, 0.05, 0.5);
+        if (l.StartsWith("gpt-5") || l.StartsWith("gpt-6") || l.Contains("codex")) return (1.25, 10, 0.125, 0);
+        if (l.StartsWith("o3") || l.StartsWith("o4")) return (2, 8, 0.5, 0);
+        if (l.StartsWith("gpt-oss-120b")) return (0.15, 0.6, 0.075, 0.15);
+        return l.StartsWith("gpt-") ? (2.5, 10, 1.25, 0) : (0.3, 2.5, 0.03, 0.3);
     }
 
-    // ==================== Discovery, Fingerprints & Incremental Cache ====================
+    private static string ResolveAntigravityDataDir(string? ov) =>
+        !string.IsNullOrWhiteSpace(ov) ? Path.GetFullPath(ov)
+        : Environment.GetEnvironmentVariable("ANTIGRAVITY_DATA_DIR") is { Length: > 0 } e && !string.IsNullOrWhiteSpace(e) ? Path.GetFullPath(e.Trim())
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity");
 
-    private static string ResolveAntigravityDataDir(string? overrideDir)
+    private static List<string> DiscoverCodexRollouts(string codexHome)
     {
-        if (!string.IsNullOrWhiteSpace(overrideDir))
-        {
-            return Path.GetFullPath(overrideDir);
-        }
-
-        var envDir = Environment.GetEnvironmentVariable("ANTIGRAVITY_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envDir))
-        {
-            return Path.GetFullPath(envDir.Trim());
-        }
-
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".gemini",
-            "antigravity");
-    }
-
-    private static List<string> DiscoverCodexRolloutFiles(string codexHome)
-    {
-        var files = new List<string>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        var sessionsDir = Path.Combine(codexHome, "sessions");
-        if (Directory.Exists(sessionsDir))
-        {
-            foreach (var f in EnumerateFilesSafe(sessionsDir, "*.jsonl", SearchOption.AllDirectories))
-            {
-                if (seenNames.Add(Path.GetFileName(f)))
-                {
-                    files.Add(f);
-                }
-            }
-        }
-
-        var archivedDir = Path.Combine(codexHome, "archived_sessions");
-        if (Directory.Exists(archivedDir))
-        {
-            foreach (var f in EnumerateFilesSafe(archivedDir, "*.jsonl", SearchOption.TopDirectoryOnly))
-            {
-                if (seenNames.Add(Path.GetFileName(f)))
-                {
-                    files.Add(f);
-                }
-            }
-        }
-
+        var files = new List<string>(); var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (sub, opt) in new[] { ("sessions", SearchOption.AllDirectories), ("archived_sessions", SearchOption.TopDirectoryOnly) })
+            if (Path.Combine(codexHome, sub) is var d && Directory.Exists(d))
+                foreach (var f in EnumerateSafe(d, "*.jsonl", opt)) if (seen.Add(Path.GetFileName(f))) files.Add(f);
         return files;
     }
 
-    private static IEnumerable<string> EnumerateFilesSafe(string dir, string pattern, SearchOption option)
-    {
-        try
-        {
-            return Directory.EnumerateFiles(dir, pattern, option).ToList();
-        }
-        catch
-        {
-            return [];
-        }
-    }
+    private static IEnumerable<string> EnumerateSafe(string dir, string pat, SearchOption opt) { try { return Directory.EnumerateFiles(dir, pat, opt).ToList(); } catch { return []; } }
 
     internal readonly record struct FileFingerprint(ulong Size, ulong MtimeMs, ulong WalSize, ulong WalMtimeMs);
-
     internal static FileFingerprint BuildFingerprint(string path, bool includeWal)
     {
-        var (size, mtime) = StatFile(path);
-        ulong walSize = 0, walMtime = 0;
-        if (includeWal)
-        {
-            (walSize, walMtime) = StatFile(path + "-wal");
-        }
-
-        return new FileFingerprint(size, mtime, walSize, walMtime);
+        var (s, m) = Stat(path); var (ws, wm) = includeWal ? Stat(path + "-wal") : (0UL, 0UL);
+        return new(s, m, ws, wm);
     }
 
-    private static (ulong Size, ulong MtimeMs) StatFile(string path)
+    private static (ulong, ulong) Stat(string path)
     {
-        try
-        {
-            var fi = new FileInfo(path);
-            if (!fi.Exists)
-            {
-                return (0, 0);
-            }
-
-            var ms = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();
-            return ((ulong)Math.Max(0, fi.Length), ms > 0 ? (ulong)ms : 0UL);
-        }
-        catch
-        {
-            return (0, 0);
-        }
+        try { var fi = new FileInfo(path); if (!fi.Exists) return (0, 0); var ms = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds(); return ((ulong)Math.Max(0, fi.Length), ms > 0 ? (ulong)ms : 0UL); }
+        catch { return (0, 0); }
     }
 
-    private static PersistedUsageCache LoadOrInitCache(string cachePath, bool forceRescan)
+    private static PersistedUsageCache LoadOrInitCache(string path, bool force)
     {
         lock (CacheGate)
         {
-            if (forceRescan)
-            {
-                var fresh = new PersistedUsageCache { SchemaVersion = CacheSchemaVersion };
-                _memoryCache = fresh;
-                _memoryCachePath = cachePath;
-                return fresh;
-            }
-
-            if (_memoryCache is not null && string.Equals(_memoryCachePath, cachePath, StringComparison.OrdinalIgnoreCase))
-            {
-                return _memoryCache;
-            }
-
+            if (force) return (_memoryCache = new() { SchemaVersion = CacheSchemaVersion }, _memoryCachePath = path).Item1;
+            if (_memoryCache is not null && string.Equals(_memoryCachePath, path, StringComparison.OrdinalIgnoreCase)) return _memoryCache;
             try
             {
-                if (File.Exists(cachePath))
-                {
-                    var json = File.ReadAllText(cachePath, Encoding.UTF8);
-                    var loaded = JsonSerializer.Deserialize<PersistedUsageCache>(json, CacheJsonOptions);
-                    if (loaded is not null && loaded.SchemaVersion == CacheSchemaVersion)
-                    {
-                        loaded.Entries ??= new Dictionary<string, CachedUsageEntry>(StringComparer.OrdinalIgnoreCase);
-                        _memoryCache = loaded;
-                        _memoryCachePath = cachePath;
-                        return loaded;
-                    }
-                }
+                if (File.Exists(path) && JsonSerializer.Deserialize<PersistedUsageCache>(AtomicIo.ReadTextShared(path), CacheJsonOptions) is { SchemaVersion: CacheSchemaVersion } l)
+                { l.Entries ??= new(StringComparer.OrdinalIgnoreCase); _memoryCache = l; _memoryCachePath = path; return l; }
             }
-            catch
-            {
-            }
-
-            var created = new PersistedUsageCache { SchemaVersion = CacheSchemaVersion };
-            _memoryCache = created;
-            _memoryCachePath = cachePath;
-            return created;
+            catch { }
+            _memoryCache = new() { SchemaVersion = CacheSchemaVersion }; _memoryCachePath = path;
+            return _memoryCache;
         }
     }
 
-    private static void SaveCacheSafe(string cachePath, PersistedUsageCache cache)
-    {
-        lock (CacheGate)
-        {
-            try
-            {
-                var dir = Path.GetDirectoryName(cachePath);
-                if (!string.IsNullOrWhiteSpace(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
+    private static void SaveCacheSafe(string path, PersistedUsageCache cache) { lock (CacheGate) { try { AtomicIo.WriteText(path, JsonSerializer.Serialize(cache, CacheJsonOptions)); } catch { } } }
 
-                var temp = cachePath + ".tmp." + Guid.NewGuid().ToString("N");
-                File.WriteAllText(temp, JsonSerializer.Serialize(cache, CacheJsonOptions), new UTF8Encoding(false));
-                File.Move(temp, cachePath, overwrite: true);
-            }
-            catch
-            {
-            }
-        }
+    private static long? TryJsonTsMs(JsonElement o, string prop)
+    {
+        if (!o.TryGetProperty(prop, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(el.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto)) return dto.ToUnixTimeMilliseconds();
+        return el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n) && n > 0 ? (n > 10_000_000_000L ? n : n * 1000L) : null;
     }
 
-    private static bool IsNumericOrPlaceholder(string s) =>
-        string.IsNullOrWhiteSpace(s)
-        || s.Equals("unknown", StringComparison.OrdinalIgnoreCase)
-        || s.StartsWith("model_placeholder_", StringComparison.OrdinalIgnoreCase)
-        || s.All(char.IsAsciiDigit);
+    private static double RoundUsd(double v) => !double.IsFinite(v) || v <= 0 ? 0 : Math.Round(v, 4, MidpointRounding.AwayFromZero);
 
-    private static string? ReadJsonString(JsonElement obj, string prop) =>
-        obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
-            ? el.GetString()?.Trim()
-            : null;
-
-    private static bool TryReadJsonUInt64(JsonElement obj, string prop, out ulong value)
+    private sealed class Accum(string a, string b, string c)
     {
-        value = 0;
-        if (obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetUInt64(out var parsed))
-        {
-            value = parsed;
-            return true;
-        }
-
-        return false;
+        public string A { get; } = a; public string B { get; } = b; public string C { get; } = c;
+        public TokenBreakdown Tokens; public int Turns; public double Cost, Sav; public HashSet<string> Sessions { get; } = new(StringComparer.Ordinal);
+        public void Add(TokenBreakdown t, int turns, string sKey, double cost, double sav) { Tokens = Tokens.Add(t); Turns += turns; Sessions.Add(sKey); Cost += cost; Sav += sav; }
     }
 
-    private static long? TryParseJsonTimestampMs(JsonElement obj, string prop)
-    {
-        if (!obj.TryGetProperty(prop, out var el))
-        {
-            return null;
-        }
-
-        if (el.ValueKind == JsonValueKind.String
-            && DateTimeOffset.TryParse(el.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto))
-        {
-            return dto.ToUnixTimeMilliseconds();
-        }
-
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n) && n > 0)
-        {
-            return n > 10_000_000_000L ? n : n * 1000L;
-        }
-
-        return null;
-    }
-
-    private static ulong SaturatingAdd(ulong a, ulong b)
-    {
-        var s = a + b;
-        return s < a ? ulong.MaxValue : s;
-    }
-
-    private static double RoundUsd(double val) =>
-        !double.IsFinite(val) || val <= 0.0 ? 0.0 : Math.Round(val, 4, MidpointRounding.AwayFromZero);
-
-    private sealed class BucketAccumulator(string key, string label, string dateKey)
-    {
-        public string Key { get; } = key;
-        public string Label { get; } = label;
-        public string DateKey { get; } = dateKey;
-        public TokenBreakdown Tokens { get; set; }
-        public int Turns { get; set; }
-        public HashSet<string> Sessions { get; } = new(StringComparer.Ordinal);
-        public double CostUsd { get; set; }
-        public double SavingsUsd { get; set; }
-    }
-
-    private sealed class ModelAccumulator(string modelId, string displayName, string sourceTag)
-    {
-        public string ModelId { get; } = modelId;
-        public string DisplayName { get; } = displayName;
-        public string SourceTag { get; } = sourceTag;
-        public TokenBreakdown Tokens { get; set; }
-        public int Turns { get; set; }
-        public HashSet<string> Sessions { get; } = new(StringComparer.Ordinal);
-        public double CostUsd { get; set; }
-        public double SavingsUsd { get; set; }
-    }
-
-    internal sealed class PersistedUsageCache
-    {
-        public int SchemaVersion { get; set; } = CacheSchemaVersion;
-        public Dictionary<string, CachedUsageEntry> Entries { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    }
-
-    internal sealed class CachedUsageEntry
-    {
-        public ulong Size { get; set; }
-        public ulong MtimeMs { get; set; }
-        public ulong WalSize { get; set; }
-        public ulong WalMtimeMs { get; set; }
-        public List<CachedUsageGroup> Groups { get; set; } = [];
-
-        public bool FingerprintEquals(FileFingerprint fp) =>
-            Size == fp.Size && MtimeMs == fp.MtimeMs && WalSize == fp.WalSize && WalMtimeMs == fp.WalMtimeMs;
-    }
-
-    internal sealed class CachedUsageGroup
-    {
-        public long TimestampMs { get; set; }
-        public string ModelId { get; set; } = "unknown";
-        public int Turns { get; set; }
-        public ulong Input { get; set; }
-        public ulong Output { get; set; }
-        public ulong Thinking { get; set; }
-        public ulong CacheRead { get; set; }
-        public ulong CacheWrite { get; set; }
-    }
+    internal sealed class PersistedUsageCache { public int SchemaVersion { get; set; } = CacheSchemaVersion; public Dictionary<string, CachedUsageEntry> Entries { get; set; } = new(StringComparer.OrdinalIgnoreCase); }
+    internal sealed class CachedUsageEntry { public ulong Size { get; set; } public ulong MtimeMs { get; set; } public ulong WalSize { get; set; } public ulong WalMtimeMs { get; set; } public List<CachedUsageGroup> Groups { get; set; } = []; public bool FingerprintEquals(FileFingerprint fp) => Size == fp.Size && MtimeMs == fp.MtimeMs && WalSize == fp.WalSize && WalMtimeMs == fp.WalMtimeMs; }
+    internal sealed class CachedUsageGroup { public long TimestampMs { get; set; } public string ModelId { get; set; } = "unknown"; public int Turns { get; set; } public ulong Input { get; set; } public ulong Output { get; set; } public ulong Thinking { get; set; } public ulong CacheRead { get; set; } public ulong CacheWrite { get; set; } }
 }

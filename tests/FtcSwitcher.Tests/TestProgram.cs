@@ -61,6 +61,18 @@ internal static class TestProgram
             return 0;
         }
 
+        if (args.Length >= 3 && args[0].Equals("--render-accounts-preview", StringComparison.OrdinalIgnoreCase))
+        {
+            RenderAccountManagerPreviews(args[1], args[2], args.Length >= 4 ? args[3] : null);
+            return 0;
+        }
+
+        if (args.Length >= 4 && args[0].Equals("--render-add-preview", StringComparison.OrdinalIgnoreCase))
+        {
+            RenderAddAccountPreviews(args[1], args[2], args[3]);
+            return 0;
+        }
+
         Run("解析：识别顶层模式、模型与网关定义（忽略子表）", ParseSnapshotDetectsGatewayAndProviders);
         Run("彻底隔离：切到账号模式清空网关段与代理项，切回完整恢复", FullIsolationStripsAndRestoresGateways);
         Run("分模式记忆 model", RemembersModelPerMode);
@@ -110,6 +122,8 @@ internal static class TestProgram
         Run("Gemini 本地 MCP 桥：Streamable-HTTP JSON-RPC 读写替换与越权路径拦截", GeminiWebMcpServerProtocolAndPathSandboxTest);
         Run("Token 使用量：反重力 Protobuf/SQLite 与 Codex JSONL 30天统计、零重复计数与界面渲染", TokenUsageThirtyDayScannerDashboardAndCliTest);
         Run("Cockpit Tools 导入：AES-256-GCM 加密/历史加密/明文反重力与 Codex 账号全量导入及 CLI", CockpitToolsEncryptedAndPlainImportTest);
+        Run("账号管理中心：4桶配额/AI积分/网页验证/历史保留/备注标签/Cockpit配额导入与界面渲染", AccountManagerCockpitQuotaValidationMetadataAndRenderTest);
+        Run("Cockpit 待授权卡片闭环与内存缓存/高帧率渲染性能基准", CockpitPendingOAuthAndPerformanceBenchmarkTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -1648,22 +1662,34 @@ internal static class TestProgram
         dialog.Show();
 
         var urlBox = (TextBox)formType.GetField("_oauthUrlBox", privateInstance)!.GetValue(dialog)!;
+        var emailBox = (TextBox)formType.GetField("_pendingEmailBox", privateInstance)!.GetValue(dialog)!;
         var callbackBox = (TextBox)formType.GetField("_manualCodeBox", privateInstance)!.GetValue(dialog)!;
         var submitButton = (Button)formType.GetField("_submitManualCodeButton", privateInstance)!.GetValue(dialog)!;
         var startButton = (Control)formType.GetField("_startOAuthButton", privateInstance)!.GetValue(dialog)!;
         var copyButton = (Button)formType.GetField("_copyOAuthUrlButton", privateInstance)!.GetValue(dialog)!;
+        var savePendingBtn = (Button)formType.GetField("_savePendingButton", privateInstance)!.GetValue(dialog)!;
 
         Assert(urlBox.Visible && urlBox.Text.StartsWith("https://accounts.google.com/o/oauth2/v2/auth?", StringComparison.Ordinal),
             $"打开 OAuth 标签页应立即预生成授权链接：{urlBox.Text}");
         Assert(urlBox.Text.Contains("client_id=demo-std-client", StringComparison.Ordinal),
             "授权链接应包含本地配置的客户端 ID");
         Assert(callbackBox.Visible && submitButton.Visible && submitButton.Enabled, "应始终显示并启用手动回调输入框与提交按钮");
-        Assert(copyButton.Visible && copyButton.Top > startButton.Bottom, "授权主按钮下方应提供复制授权链接入口");
-        AssertEq("复制授权链接", copyButton.Text);
+        Assert(copyButton.Visible && startButton.Visible, "应显示授权链接复制按钮与主授权按钮");
 
-        // Switching Personal <-> Enterprise radio should refresh the prepared session cleanly
+        // Cockpit feature: typing email injects login_hint into OAuth URL and saving pending OAuth card persists it!
+        emailBox.Text = "pending-demo@gmail.com";
+        Assert(urlBox.Text.Contains("login_hint=pending-demo%40gmail.com", StringComparison.OrdinalIgnoreCase),
+            $"输入待授权邮箱应实时更新授权链接 login_hint：{urlBox.Text}");
+        savePendingBtn.PerformClick();
+        var pendingList = AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: true);
+        Assert(pendingList.Any(a => a.Email == "pending-demo@gmail.com" && a.IsPendingAuthorization),
+            "保存待授权卡片应写入本地保险箱并标记为待授权");
+        Assert(!AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: false).Any(),
+            "待授权卡片不应混入可切换的已授权账号列表");
+
+        // Switching Personal <-> Enterprise client should refresh the prepared session cleanly
         var initialUrl = urlBox.Text;
-        ((RadioButton)formType.GetField("_enterpriseRadio", privateInstance)!.GetValue(dialog)!).Checked = true;
+        dialog.SetEnterpriseClientForTest(true);
         Assert(!string.IsNullOrWhiteSpace(urlBox.Text) && urlBox.Text != initialUrl && urlBox.Text.Contains("client_id=demo-gcp-client", StringComparison.Ordinal),
             "切换账号类型后应重建本地回调会话并刷新链接");
     }
@@ -1842,6 +1868,52 @@ internal static class TestProgram
         using var env = new TestEnv(SampleConfig);
         var settings = new SwitcherSettings();
 
+        // Seed host Codex extensions (skills, plugins, rules, mcp-servers, AGENTS.md, hooks.json)
+        var hostCodexSkill = Path.Combine(env.CodexHome, "skills", "host-skill", "SKILL.md");
+        var hostCodexPlugin = Path.Combine(env.CodexHome, "plugins", "host-plug", "plugin.json");
+        var hostCodexMcp = Path.Combine(env.CodexHome, "mcp-servers", "demo", "server.json");
+        var hostCodexAgentsMd = Path.Combine(env.CodexHome, "AGENTS.md");
+        var hostCodexHooks = Path.Combine(env.CodexHome, "hooks.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(hostCodexSkill)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(hostCodexPlugin)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(hostCodexMcp)!);
+        File.WriteAllText(hostCodexSkill, "# Host Codex Skill", new UTF8Encoding(false));
+        File.WriteAllText(hostCodexPlugin, "{\"name\":\"host-plug\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostCodexMcp, "{\"command\":\"node\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostCodexAgentsMd, "# Global Codex Rules", new UTF8Encoding(false));
+        File.WriteAllText(hostCodexHooks, "{\"hooks\":[]}", new UTF8Encoding(false));
+
+        // Seed fake host user profile for Antigravity (plugins, skills, .agents, projects, mcp_config, GEMINI.md, hooks, app_storage)
+        var fakeHostHome = Path.Combine(env.Root, "fake-host-home");
+        var hostAgentSkill = Path.Combine(fakeHostHome, ".agents", "skills", "demo-agent-skill", "SKILL.md");
+        var hostAgPlugin = Path.Combine(fakeHostHome, ".gemini", "config", "plugins", "demo-plugin", "plugin.json");
+        var hostAgSkill = Path.Combine(fakeHostHome, ".gemini", "config", "skills", "demo-ag-skill", "SKILL.md");
+        var hostAgProject = Path.Combine(fakeHostHome, ".gemini", "config", "projects", "proj-1.json");
+        var hostAgMcpCfg = Path.Combine(fakeHostHome, ".gemini", "config", "mcp_config.json");
+        var hostAgCfg = Path.Combine(fakeHostHome, ".gemini", "config", "config.json");
+        var hostAgGeminiMd = Path.Combine(fakeHostHome, ".gemini", "config", "GEMINI.md");
+        var hostAgHooks = Path.Combine(fakeHostHome, ".gemini", "config", "hooks.json");
+        var hostAgMcpSchema = Path.Combine(fakeHostHome, ".gemini", "antigravity", "mcp", "playwright", "browser_click.json");
+        var hostAgPluginData = Path.Combine(fakeHostHome, ".gemini", "antigravity", "plugin_data", "demo-plugin", "state.json");
+        var hostAgSettings = Path.Combine(fakeHostHome, ".gemini", "settings.json");
+        var hostAgAppStorage = Path.Combine(fakeHostHome, "AppData", "Roaming", "Antigravity", "app_storage.json");
+        var hostUvRoaming = Path.Combine(fakeHostHome, "AppData", "Roaming", "uv", "uv.toml");
+        foreach (var p in new[] { hostAgentSkill, hostAgPlugin, hostAgSkill, hostAgProject, hostAgMcpCfg, hostAgCfg, hostAgGeminiMd, hostAgHooks, hostAgMcpSchema, hostAgPluginData, hostAgSettings, hostAgAppStorage, hostUvRoaming })
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+        File.WriteAllText(hostAgentSkill, "# Host Agent Skill", new UTF8Encoding(false));
+        File.WriteAllText(hostAgPlugin, "{\"id\":\"demo-plugin\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgSkill, "# Host AG Skill", new UTF8Encoding(false));
+        File.WriteAllText(hostAgProject, "{\"name\":\"DemoProject\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgMcpCfg, "{\"mcpServers\":{\"context7\":{\"url\":\"https://mcp.context7.com/mcp\"}}}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgCfg, "{\"plugins\":{\"demo-plugin\":{\"enabled\":true}}}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgGeminiMd, "# 始终使用简体中文", new UTF8Encoding(false));
+        File.WriteAllText(hostAgHooks, "{\"hooks\":{\"onStart\":[]}}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgMcpSchema, "{\"name\":\"browser_click\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgPluginData, "{\"ok\":true}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgSettings, "{\"hooks\":{}}", new UTF8Encoding(false));
+        File.WriteAllText(hostAgAppStorage, "{\"onboardingPersonaId\":\"engineering\",\"hubSurfaceBackgroundColor\":\"#F4F7FB\",\"agy.onboarding.lastLoginUsername\":\"host-main@gmail.com\"}", new UTF8Encoding(false));
+        File.WriteAllText(hostUvRoaming, "cache-dir = \"demo\"", new UTF8Encoding(false));
+
         // Seed 1 Codex account + 1 Antigravity account
         var authFile = Path.Combine(env.Root, "mi-auth.json");
         File.WriteAllText(authFile, BuildChatGptAuthJson("multi-codex@gmail.com", "pro", "mi-1"), new UTF8Encoding(false));
@@ -1857,7 +1929,7 @@ internal static class TestProgram
             SubscriptionTier = "PRO"
         }, env.AppData);
 
-        // 1. Codex Account Multi-Instance -> isolated CODEX_HOME with auth.json and stripped gateways
+        // 1. Codex Account Multi-Instance -> isolated CODEX_HOME with auth.json, stripped gateways, AND shared skills/plugins/MCP/rules
         var codexAccProfile = MultiInstanceManager.CreateOrGetProfile(
             MultiInstanceAppKind.Codex, "Codex 账号多开", codexAccKey, "multi-codex@gmail.com", null, appDataOverride: env.AppData);
         var prep1 = MultiInstanceManager.PrepareInstanceEnvironment(codexAccProfile, settings, env.CodexHome, env.AppData);
@@ -1865,6 +1937,13 @@ internal static class TestProgram
         Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "auth.json")), "Codex 账号多开目录应包含 auth.json");
         var isolatedCfg1 = File.ReadAllText(Path.Combine(codexAccProfile.IsolatedHomeDir, "config.toml"));
         Assert(!isolatedCfg1.Contains("[model_providers.", StringComparison.Ordinal), "Codex 账号多开目录应隔离网关块");
+        Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "skills", "host-skill", "SKILL.md")), "Codex 多开应通过目录联接共享原版 skills");
+        Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "plugins", "host-plug", "plugin.json")), "Codex 多开应通过目录联接共享原版 plugins");
+        Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "mcp-servers", "demo", "server.json")), "Codex 多开应通过目录联接共享原版 mcp-servers");
+        Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "AGENTS.md")), "Codex 多开应同步原版 AGENTS.md");
+        Assert(File.Exists(Path.Combine(codexAccProfile.IsolatedHomeDir, "hooks.json")), "Codex 多开应同步原版 hooks.json");
+        Assert((File.GetAttributes(Path.Combine(codexAccProfile.IsolatedHomeDir, "skills")) & FileAttributes.ReparsePoint) != 0,
+            "Codex 多开 skills 应为 NTFS 目录联接（零拷贝实时同步）");
 
         // 2. Codex Gateway Multi-Instance -> isolated CODEX_HOME with gateway active and no auth.json
         var codexGwProfile = MultiInstanceManager.CreateOrGetProfile(
@@ -1875,15 +1954,56 @@ internal static class TestProgram
         Assert(File.ReadAllText(Path.Combine(codexGwProfile.IsolatedHomeDir, "config.toml")).Contains("model_provider = \"company-gw\"", StringComparison.Ordinal),
             "Codex 网关多开应激活 company-gw");
 
-        // 3. Antigravity Multi-Instance -> isolated GEMINI_HOME + app_storage.json + state.vscdb
+        // 3. Antigravity Multi-Instance -> isolated GEMINI_HOME + app_storage.json + state.vscdb + shared host plugins/skills/MCP/rules
         var agProfile = MultiInstanceManager.CreateOrGetProfile(
             MultiInstanceAppKind.Antigravity, "反重力多开 #1", agAcc.AccountKey, agAcc.Email, null, appDataOverride: env.AppData);
-        var prep3 = MultiInstanceManager.PrepareInstanceEnvironment(agProfile, settings, env.CodexHome, env.AppData);
+        // Simulate an older sandbox that already had auto-generated empty plugins/projects dirs to verify in-place upgrade to junctions
+        Directory.CreateDirectory(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "plugins"));
+        Directory.CreateDirectory(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "projects"));
+
+        var prep3 = MultiInstanceManager.PrepareInstanceEnvironment(agProfile, settings, env.CodexHome, env.AppData, sourceUserHomeOverride: fakeHostHome);
         Assert(prep3.Success, prep3.Message);
-        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, "antigravity", "antigravity-oauth-token")), "应生成隔离的 antigravity-oauth-token");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "jetski-standalone-oauth-token")), "应生成隔离 USERPROFILE\\.gemini\\jetski-standalone-oauth-token");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "antigravity", "antigravity-oauth-token")), "应生成隔离 .gemini\\antigravity-oauth-token");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, "antigravity", "antigravity-oauth-token")), "应生成兼容布局 antigravity-oauth-token");
         Assert(File.Exists(Path.Combine(agProfile.UserDataDir, "app_storage.json")), "应生成隔离的 app_storage.json");
+
+        // Verify plugins, skills, rules, MCP, projects, plugin_data & Roaming dev tools are shared verbatim
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".agents", "skills", "demo-agent-skill", "SKILL.md")), "反重力多开应共享全局 .agents/skills");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "plugins", "demo-plugin", "plugin.json")), "反重力多开应共享原版 plugins");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "skills", "demo-ag-skill", "SKILL.md")), "反重力多开应共享原版 .gemini/config/skills");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "projects", "proj-1.json")), "反重力多开应共享原版 projects");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "antigravity", "plugin_data", "demo-plugin", "state.json")), "反重力多开应共享 plugin_data");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "antigravity", "mcp", "playwright", "browser_click.json")), "反重力多开应同步 MCP 工具缓存");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, "AppData", "Roaming", "uv", "uv.toml")), "反重力多开应共享 Roaming CLI 工具目录（如 uv）");
+        Assert(File.ReadAllText(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "mcp_config.json")).Contains("context7", StringComparison.Ordinal), "反重力多开应同步原版 mcp_config.json");
+        Assert(File.ReadAllText(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "config.json")).Contains("demo-plugin", StringComparison.Ordinal), "反重力多开应同步原版 config.json");
+        Assert(File.ReadAllText(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "GEMINI.md")).Contains("简体中文", StringComparison.Ordinal), "反重力多开应同步原版 GEMINI.md 全局规则");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "hooks.json")), "反重力多开应同步原版 hooks.json");
+        Assert(File.Exists(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "settings.json")), "反重力多开应同步原版 .gemini/settings.json");
+        Assert((File.GetAttributes(Path.Combine(agProfile.IsolatedHomeDir, ".gemini", "config", "plugins")) & FileAttributes.ReparsePoint) != 0,
+            "旧多开目录中的空 plugins 目录应自动升级为 NTFS 目录联接");
+
+        // Verify safe UI preferences copied from host while bound account email strictly overrides host login
+        var mergedAppStorage = File.ReadAllText(Path.Combine(agProfile.UserDataDir, "app_storage.json"));
+        Assert(mergedAppStorage.Contains("\"onboardingPersonaId\": \"engineering\"", StringComparison.Ordinal), "应继承原版非认证界面偏好");
+        Assert(mergedAppStorage.Contains("\"agy.onboarding.lastLoginUsername\": \"multi-ag@gmail.com\"", StringComparison.Ordinal), "必须绑定多开账号邮箱");
+        Assert(!mergedAppStorage.Contains("host-main@gmail.com", StringComparison.Ordinal), "绝不可泄漏原版主账号登录邮箱");
+
         var dbExtracted = AntigravityCredentialStore.ExtractCredentialFromStateDb(Path.Combine(agProfile.UserDataDir, "User", "globalStorage", "state.vscdb"));
         Assert(dbExtracted is not null && dbExtracted.RefreshToken == agAcc.RefreshToken, "反重力多开实例的 state.vscdb 应注入绑定账号");
+        var dummyExe = Path.Combine(env.Root, "Antigravity.exe");
+        File.WriteAllText(dummyExe, "");
+        agProfile.CustomExecutablePath = dummyExe;
+        var launchPsi = MultiInstanceManager.BuildLaunchProcessStartInfo(agProfile, out var launchErr);
+        Assert(launchPsi is not null, launchErr);
+        Assert(launchPsi!.ArgumentList.Any(a => a.StartsWith("--user-data-dir=", StringComparison.Ordinal)), "多开应强制传递独立 --user-data-dir");
+        var expectedProfileRoot = Path.GetFullPath(agProfile.IsolatedHomeDir);
+        AssertEq(expectedProfileRoot, launchPsi.Environment["USERPROFILE"]);
+        AssertEq(expectedProfileRoot, launchPsi.Environment["HOME"]);
+        AssertEq(Path.Combine(expectedProfileRoot, ".gemini"), launchPsi.Environment["GEMINI_HOME"]);
+        AssertEq(Path.Combine(expectedProfileRoot, ".gemini", "antigravity-cli"), launchPsi.Environment["ANTIGRAVITY_CLI_CONFIG_DIR"]);
+        Assert(!string.IsNullOrWhiteSpace(launchPsi.Environment["SSH_CONNECTION"]), "反重力 2.0 多开应注入 SSH_CONNECTION 以启用独立文件令牌隔离");
 
         // 4. CLI --multi-list outputs all 3 profiles
         using var swList = new StringWriter();
@@ -1891,10 +2011,19 @@ internal static class TestProgram
         AssertEq(0, rcList);
         Assert(swList.ToString().Contains("\"count\": 3", StringComparison.Ordinal), "--multi-list 应列出 3 个已配置多开实例");
 
-        // 5. Delete profile cleanly removes its isolated directory
-        var delRes = MultiInstanceManager.DeleteInstance(agProfile.InstanceId, deleteDataDirectory: true, env.AppData);
-        Assert(delRes.Success, delRes.Message);
-        Assert(!Directory.Exists(agProfile.UserDataDir), "删除实例时应清理其隔离目录");
+        // 5. Delete profiles cleanly removes isolated directories WITHOUT deleting a single host plugin/skill/MCP file!
+        var delAgRes = MultiInstanceManager.DeleteInstance(agProfile.InstanceId, deleteDataDirectory: true, env.AppData);
+        Assert(delAgRes.Success, delAgRes.Message);
+        Assert(!Directory.Exists(agProfile.UserDataDir), "删除反重力实例时应清理其隔离目录");
+        Assert(!Directory.Exists(agProfile.IsolatedHomeDir), "删除反重力实例时应清理其隔离 home 目录");
+        Assert(File.Exists(hostAgentSkill) && File.Exists(hostAgPlugin) && File.Exists(hostAgSkill) && File.Exists(hostAgProject) && File.Exists(hostAgPluginData) && File.Exists(hostUvRoaming),
+            "删除带 NTFS 目录联接的反重力多开实例绝不可删除原版宿主的任何插件/Skills/项目文件");
+
+        var delCodexRes = MultiInstanceManager.DeleteInstance(codexAccProfile.InstanceId, deleteDataDirectory: true, env.AppData);
+        Assert(delCodexRes.Success, delCodexRes.Message);
+        Assert(!Directory.Exists(codexAccProfile.IsolatedHomeDir), "删除 Codex 实例时应清理其隔离目录");
+        Assert(File.Exists(hostCodexSkill) && File.Exists(hostCodexPlugin) && File.Exists(hostCodexMcp),
+            "删除带 NTFS 目录联接的 Codex 多开实例绝不可删除原版宿主的任何 Skills/插件/MCP 文件");
     }
 
     private static void GeminiRelayTranscriptRedactionAndHandoffPackTest()
@@ -2551,6 +2680,564 @@ internal static class TestProgram
             checkRealProcesses: false).GetAwaiter().GetResult();
         Assert(!expired.CanSwitchToSavedAccount, "过期访问令牌不可标为可直接切换");
         AssertEq("待刷新", expired.SavedCredentialLabel);
+
+        // Verify expired/empty access_token writes explicitly expired expiry so Antigravity client refreshes immediately
+        var emptyTokRec = new AntigravityAccountRecord { Email = "rt-only@gmail.com", RefreshToken = "1//0eLongLivedToken123456789012" };
+        var keyringJson = AntigravityCredentialStore.BuildKeyringPayloadJson(emptyTokRec);
+        Assert(keyringJson.Contains("2020-01-01T00:00:00", StringComparison.Ordinal), "无有效 access_token 时不得伪造未来过期时间");
+
+        // Verify silent auto-sync picks up fresh access_token from encrypted Cockpit Tools directory without manual re-import
+        Assert(AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(account, envSingle.AppData, cockpitRoot),
+            "过期账号应能自动静默从本机 Cockpit Tools 同步最新 access_token");
+        Assert(account.HasUsableAccessTokenNow, "静默同步后访问令牌应立即恢复可用");
+        AssertEq("ya29.cockpit-pro-access", account.AccessToken);
+
+        // Verify Antigravity 2.0 Hub binary detection
+        var fakeHubDir = Path.Combine(envSingle.Root, "fake-hub");
+        Directory.CreateDirectory(Path.Combine(fakeHubDir, "resources", "bin"));
+        var fakeHubExe = Path.Combine(fakeHubDir, "Antigravity.exe");
+        File.WriteAllText(fakeHubExe, "");
+        Assert(!MultiInstanceManager.IsAntigravityHubV2Executable(fakeHubExe), "无 language_server.exe 时不应判为 Hub v2");
+        File.WriteAllText(Path.Combine(fakeHubDir, "resources", "bin", "language_server.exe"), "");
+        Assert(MultiInstanceManager.IsAntigravityHubV2Executable(fakeHubExe), "存在 resources/bin/language_server.exe 时应识别为 Antigravity 2.0 Hub");
+    }
+
+    private static void AccountManagerCockpitQuotaValidationMetadataAndRenderTest()
+    {
+        // 1. Parse loadCodeAssist: availableCredits + ineligibleTiers[].validationUrl
+        const string loadAssistJson = """
+        {
+          "cloudaicompanionProject": "proj-demo-123",
+          "paidTier": {
+            "id": "g1-pro-tier",
+            "availableCredits": [
+              { "creditType": "GOOGLE_ONE_AI", "creditAmount": "250" },
+              { "creditType": "BONUS", "creditAmount": 50 }
+            ]
+          },
+          "currentTier": { "id": "g1-pro-tier", "usesGcpTos": false },
+          "ineligibleTiers": [
+            {
+              "reasonCode": "VALIDATION_REQUIRED",
+              "reasonMessage": "Please verify your account",
+              "validationUrl": "https://accounts.google.com/v3/signin/challenge?authuser=0"
+            }
+          ]
+        }
+        """;
+        Assert(AntigravityQuotaService.TryParseLoadCodeAssistResponse(
+            loadAssistJson,
+            out var proj,
+            out var tier,
+            out var isGcp,
+            out var credits,
+            out var rawValUrl,
+            out var ineligReason), "loadCodeAssist 应解析成功");
+        AssertEq("proj-demo-123", proj);
+        AssertEq("PRO", tier);
+        AssertEq<bool?>(false, isGcp);
+        AssertEq<long?>(300L, credits);
+        Assert(!string.IsNullOrWhiteSpace(rawValUrl), "应提取 validationUrl");
+        Assert(!string.IsNullOrWhiteSpace(ineligReason), "应提取 ineligibleReason");
+
+        var formattedUrl = AntigravityQuotaService.FormatGoogleValidationUrl(rawValUrl!, "alice@gmail.com");
+        Assert(formattedUrl.Contains("authuser=alice%40gmail.com", StringComparison.OrdinalIgnoreCase), "应替换数字 authuser 为账号邮箱");
+        Assert(formattedUrl.Contains("login_hint=alice%40gmail.com", StringComparison.OrdinalIgnoreCase), "应补充 login_hint");
+        Assert(formattedUrl.Contains("Email=alice%40gmail.com", StringComparison.OrdinalIgnoreCase), "应补充 Email");
+        AssertEq("https://example.com/verify?a=1", AntigravityQuotaService.FormatGoogleValidationUrl("https://example.com/verify?a=1", "alice@gmail.com"));
+
+        // 2. Parse 4-bucket quota summary & drop retired argon buckets
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var summaryJson = JsonSerializer.Serialize(new
+        {
+            groups = new object[]
+            {
+                new
+                {
+                    displayName = "Gemini",
+                    buckets = new object[]
+                    {
+                        new { bucketId = "gemini:5h", window = "5h", remainingFraction = 0.93, resetTime = DateTimeOffset.FromUnixTimeSeconds(nowUnix + 17280).ToString("O") },
+                        new { bucketId = "gemini:weekly", window = "weekly", remainingFraction = 0.11, resetTime = DateTimeOffset.FromUnixTimeSeconds(nowUnix + 414900).ToString("O") },
+                        new { bucketId = "argon:weekly", window = "weekly", remainingFraction = 0.0, resetTime = DateTimeOffset.FromUnixTimeSeconds(nowUnix + 3600).ToString("O") }
+                    }
+                },
+                new
+                {
+                    displayName = "Claude",
+                    buckets = new object[]
+                    {
+                        new { bucketId = "3p:5h", window = "5h", remainingFraction = 1.0 },
+                        new { bucketId = "3p:weekly", window = "weekly", remainingFraction = 0.88, resetTime = DateTimeOffset.FromUnixTimeSeconds(nowUnix + 300000).ToString("O") }
+                    }
+                }
+            }
+        });
+        var buckets = AntigravityQuotaService.ParseQuotaSummaryResponse(summaryJson);
+        AssertEq(4, buckets.Count);
+        var snap = new AntigravityQuotaSnapshot(93, nowUnix + 17280, 11, nowUnix + 414900, null, null, "PRO", "proj-demo-123", false, null, DateTime.UtcNow, buckets, false, 300, null);
+        Assert(snap.GetGeminiFiveHourBucket() is not null && snap.GetGeminiWeeklyBucket() is not null, "应识别 Gemini 5h/Weekly 桶");
+        Assert(snap.GetClaudeFiveHourBucket() is not null && snap.GetClaudeWeeklyBucket() is not null, "应将 3p 桶映射为 Claude 5h/Weekly 桶");
+
+        // 3. Failure preservation ("以下为上次成功数据")
+        var forbiddenIncoming = new AntigravityQuotaSnapshot(0, null, 0, null, 0, null, "PRO", "proj-demo-123", true, "需要人机验证", DateTime.UtcNow, null, false, null, rawValUrl);
+        var merged = AntigravitySwitchCoordinator.MergeQuotaPreservingLastSuccess(forbiddenIncoming, snap, "alice@gmail.com");
+        Assert(merged.IsForbidden, "应保留受限标记");
+        AssertEq(4, merged.Buckets?.Count ?? 0);
+        AssertEq<long?>(300L, merged.AvailableAiCredits);
+        Assert(merged.ValidationUrl!.Contains("login_hint=alice%40gmail.com", StringComparison.OrdinalIgnoreCase), "合并后应保留格式化验证链接");
+
+        // 4. Cockpit Tools full metadata & quota import + vault notes/tags/export round-trip
+        using var env = new TestEnv(SampleConfig);
+        var cockpitRoot = Path.Combine(env.Root, "cockpit-rich");
+        var agDir = Path.Combine(cockpitRoot, "accounts");
+        var cxDir = Path.Combine(cockpitRoot, "codex_accounts");
+        Directory.CreateDirectory(agDir);
+        Directory.CreateDirectory(cxDir);
+        var keyBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        File.WriteAllText(Path.Combine(cockpitRoot, "secure-account-storage.key"), Convert.ToBase64String(keyBytes), new UTF8Encoding(false));
+
+        var agRichJson = JsonSerializer.Serialize(new
+        {
+            email = "rich-ag@gmail.com",
+            notes = "主力开发号",
+            tags = new[] { "主力", "PRO" },
+            token = new
+            {
+                access_token = "ya29.rich-access",
+                refresh_token = "1//0eRichCockpitRefreshToken99999999999",
+                expiry_timestamp = nowUnix + 3600
+            },
+            quota = new
+            {
+                subscription_tier = "PRO",
+                last_updated = nowUnix - 120,
+                credits = new[] { new { credit_type = "GOOGLE_ONE_AI", credit_amount = "42" } },
+                quota_summary_groups = new object[]
+                {
+                    new
+                    {
+                        group_key = "gemini",
+                        display_name = "Gemini",
+                        windows = new object[]
+                        {
+                            new { window_key = "5h", bucket_id = "gemini:5h", remaining_percentage = 93, reset_time = nowUnix + 14400 },
+                            new { window_key = "weekly", bucket_id = "gemini:weekly", remaining_percentage = 95, reset_time = nowUnix + 400000 }
+                        }
+                    },
+                    new
+                    {
+                        group_key = "claude",
+                        display_name = "Claude",
+                        windows = new object[]
+                        {
+                            new { window_key = "5h", bucket_id = "claude:5h", remaining_percentage = 100 },
+                            new { window_key = "weekly", bucket_id = "claude:weekly", remaining_percentage = 100 }
+                        }
+                    }
+                }
+            },
+            quota_error = new
+            {
+                message = "VALIDATION_REQUIRED",
+                validation_url = "https://accounts.google.com/v3/signin/challenge?authuser=0"
+            }
+        });
+        File.WriteAllText(Path.Combine(agDir, "rich.json"), CockpitToolsImporter.EncryptAsCockpitEnvelope("antigravity_account", agRichJson, keyBytes), new UTF8Encoding(false));
+
+        var settings = new SwitcherSettings();
+        var impRes = CockpitToolsImporter.ImportAntigravityAccountsAsync(settings, cockpitRoot, env.AppData, fetchLiveTokenAndQuota: false).GetAwaiter().GetResult();
+        AssertEq(1, impRes.ImportedCount);
+        var loaded = AntigravityVault.FindByEmail("rich-ag@gmail.com", env.AppData);
+        Assert(loaded is not null, "应持久化导入的反重力账号");
+        AssertEq("主力开发号", loaded!.Notes);
+        AssertEq(2, loaded.Tags.Count);
+        AssertEq<long?>(42L, loaded.AvailableAiCredits);
+        Assert(loaded.NeedsWebValidation && !string.IsNullOrWhiteSpace(loaded.ValidationUrl), "应保留 Cockpit 网页验证链接");
+        AssertEq(4, loaded.PersistedQuota?.Buckets?.Count ?? 0);
+
+        Assert(AntigravityVault.UpdateAccountMetadata(loaded.AccountKey, "已更新备注", ["备用", "高配额"], env.AppData), "更新备注标签应成功");
+        var reloaded = AntigravityVault.LoadAccount(loaded.AccountKey, env.AppData)!;
+        AssertEq("已更新备注", reloaded.Notes);
+        AssertEq(2, reloaded.Tags.Count);
+        var exportedJson = AntigravityVault.SerializeAccountsForExport([reloaded]);
+        Assert(exportedJson.Contains("rich-ag@gmail.com", StringComparison.Ordinal) && exportedJson.Contains("1//0eRichCockpitRefreshToken", StringComparison.Ordinal), "导出 JSON 应包含邮箱与刷新令牌");
+
+        // Codex metadata round-trip
+        Assert(CodexAuthVault.UpdateAccountMetadata("codex-slot-1", "Codex主力", ["Plus", "高频"], env.AppData), "更新 Codex 备注标签应成功");
+        var cxMeta = CodexAuthVault.GetAccountMetadata("codex-slot-1", env.AppData);
+        AssertEq("Codex主力", cxMeta.Notes);
+        AssertEq(2, cxMeta.Tags.Count);
+
+        // 5. Render AccountManagerForm (Light & Dark) and verify Flyout header "账号管理" click
+        var fixtureCards = BuildPreviewAccountFixtures();
+        foreach (var pal in new[] { SwitcherPalette.Light, SwitcherPalette.Dark })
+        {
+            using var mgr = new AccountManagerForm(
+                pal,
+                AccountManagerPlatform.Antigravity,
+                appDataOverride: env.AppData,
+                codexHomeOverride: env.CodexHome,
+                previewFixtureItems: fixtureCards);
+            using var bmp = new Bitmap(mgr.Width, mgr.Height);
+            mgr.RenderOffscreenPreview(bmp);
+        }
+
+        const System.Reflection.BindingFlags privateInstance =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using var flyout = new SwitcherFlyoutForm();
+        _ = flyout.Handle;
+        flyout.SelectTab(FlyoutSectionTab.Antigravity);
+        flyout.BindState(null, settings, SwitcherPalette.Light, isBusy: false);
+        AccountManagerPlatform? openedPlat = null;
+        flyout.AccountManagerRequested += (_, plat) => openedPlat = plat;
+        var mgrRect = (Rectangle)typeof(SwitcherFlyoutForm).GetField("_accountManagerRect", privateInstance)!.GetValue(flyout)!;
+        Assert(!mgrRect.IsEmpty, "浮窗顶栏应布局账号管理按钮");
+        typeof(SwitcherFlyoutForm).GetMethod("OnMouseUp", privateInstance)!
+            .Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, mgrRect.Left + 10, mgrRect.Top + 10, 0)]);
+        AssertEq<AccountManagerPlatform?>(AccountManagerPlatform.Antigravity, openedPlat);
+    }
+
+    private static List<AccountManagerForm.AccountCardViewModel> BuildPreviewAccountFixtures()
+    {
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var sampled = DateTime.UtcNow.AddMinutes(-3);
+
+        AntigravityAccountRecord MakeRec(string email, string tier, string? notes, List<string> tags, long? credits, string? valUrl, string? err, bool forbidden, List<AntigravityQuotaBucket> buckets)
+        {
+            var (fh, fhr, wk, wkr) = AntigravityQuotaService.SummarizeBuckets(buckets);
+            var q = new AntigravityQuotaSnapshot(fh, fhr, wk, wkr, null, null, tier, "proj-demo", forbidden, forbidden ? "需要人机验证" : null, sampled, buckets, false, credits, valUrl);
+            return new AntigravityAccountRecord
+            {
+                AccountKey = AntigravityVault.ComputeAccountKey(email, "1//demo-" + email),
+                Email = email,
+                RefreshToken = "1//demo-" + email,
+                SubscriptionTier = tier,
+                Notes = notes,
+                Tags = tags,
+                AvailableAiCredits = credits,
+                ValidationUrl = valUrl,
+                LastQuotaError = err,
+                LastQuotaErrorAtUtc = err is not null ? sampled : null,
+                IsForbidden = forbidden,
+                ForbiddenReason = forbidden ? "需要人机验证" : null,
+                PersistedQuota = q
+            };
+        }
+
+        var r1 = MakeRec("yemisilacinskiuti@gmail.com", "PRO", null, ["主力"], 0, null, null, false, [
+            new("gemini:5h", "5h", 65, nowUnix + 4 * 3600 + 19 * 60, "Gemini"),
+            new("gemini:weekly", "weekly", 88, nowUnix + 4 * 86400 + 18 * 3600 + 46 * 60, "Gemini"),
+            new("claude:5h", "5h", 100, null, "Claude"),
+            new("claude:weekly", "weekly", 100, null, "Claude")
+        ]);
+        var r2 = MakeRec("asatmhw925598@gmail.com", "PRO", null, [], null, null, null, false, [
+            new("gemini:5h", "5h", 100, nowUnix + 4 * 3600 + 57 * 60, "Gemini"),
+            new("gemini:weekly", "weekly", 100, nowUnix + 6 * 86400 + 23 * 3600 + 57 * 60, "Gemini"),
+            new("claude:5h", "5h", 100, null, "Claude"),
+            new("claude:weekly", "weekly", 100, null, "Claude")
+        ]);
+        var r3 = MakeRec("johannwinklers198@gmail.com", "PRO", null, [], null, null, null, false, [
+            new("gemini:5h", "5h", 100, null, "Gemini"),
+            new("gemini:weekly", "weekly", 11, nowUnix + 2 * 86400 + 8 * 3600, "Gemini"),
+            new("claude:5h", "5h", 100, null, "Claude"),
+            new("claude:weekly", "weekly", 100, null, "Claude")
+        ]);
+        var r4 = MakeRec("qdxaucdiwubyu1@gmail.com", "PRO", null, [], null, "https://accounts.google.com/v3/signin/challenge?authuser=qdxaucdiwubyu1%40gmail.com", "需要人机验证", true, [
+            new("gemini:5h", "5h", 100, null, "Gemini"),
+            new("gemini:weekly", "weekly", 74, nowUnix + 4 * 86400 + 9 * 3600, "Gemini"),
+            new("claude:5h", "5h", 100, null, "Claude"),
+            new("claude:weekly", "weekly", 100, null, "Claude")
+        ]);
+        var r5 = MakeRec("titlowmosakowski@gmail.com", "PRO", null, [], null, null, "HTTP 503 上游配额接口不可用", false, []);
+        var r6 = new AntigravityAccountRecord
+        {
+            AccountKey = AntigravityVault.ComputeAccountKey("xnxhpbyjbewujtpe@gmail.com", "1//demo-free"),
+            Email = "xnxhpbyjbewujtpe@gmail.com",
+            RefreshToken = "1//demo-free",
+            SubscriptionTier = "FREE"
+        };
+        var r7 = new AntigravityAccountRecord
+        {
+            AccountKey = AntigravityVault.ComputeAccountKey("pending.demo@gmail.com", "pending.demo@gmail.com"),
+            Email = "pending.demo@gmail.com",
+            RefreshToken = string.Empty,
+            IsPendingOAuth = true,
+            Notes = "新购备用号"
+        };
+
+        return
+        [
+            AccountManagerForm.BuildAntigravityViewModel(r1, r1.PersistedQuota, isActive: true),
+            AccountManagerForm.BuildAntigravityViewModel(r2, r2.PersistedQuota, isActive: false),
+            AccountManagerForm.BuildAntigravityViewModel(r3, r3.PersistedQuota, isActive: false),
+            AccountManagerForm.BuildAntigravityViewModel(r4, r4.PersistedQuota, isActive: false),
+            AccountManagerForm.BuildAntigravityViewModel(r7, null, isActive: false),
+            AccountManagerForm.BuildAntigravityViewModel(r5, null, isActive: false),
+            AccountManagerForm.BuildAntigravityViewModel(r6, null, isActive: false)
+        ];
+    }
+
+    private static void CockpitPendingOAuthAndPerformanceBenchmarkTest()
+    {
+        using var env = new TestEnv(SampleConfig);
+        var settings = new SwitcherSettings();
+        settings.TrySave(env.AppData);
+
+        // 1. Pending OAuth card lifecycle (Cockpit-compatible)
+        var pending = AntigravityVault.SavePendingOAuthCard("pending.user@gmail.com", "测试备忘", env.AppData);
+        Assert(pending.IsPendingAuthorization, "新保存的待授权卡片必须标记为待授权");
+        AssertEq("测试备忘", pending.Notes);
+        AssertEq(0, AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: false).Count);
+        AssertEq(1, AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: true).Count);
+
+        // 2. AntigravityAddAccountForm prefill + live login_hint sync + Google Cloud JSON parsing + Import tab layout guard
+        const string gcloudInstalledJson = """{"installed":{"client_id":"demo-pending-client.apps.googleusercontent.com","client_secret":"demo-secret"}}""";
+        Assert(AntigravityOAuthService.TryParseClientConfigJson(gcloudInstalledJson, out var parsedId, out var parsedSec, out _, out _), "应支持 Google Cloud installed JSON 格式");
+        AssertEq("demo-pending-client.apps.googleusercontent.com", parsedId);
+        AssertEq("demo-secret", parsedSec);
+        AntigravityOAuthService.SaveLocalClientsConfig(parsedId!, parsedSec!, appDataRoot: env.AppData);
+        const System.Reflection.BindingFlags priv =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using (var addDlg = new AntigravityAddAccountForm(
+            settings,
+            SwitcherPalette.Light,
+            AddAccountTab.OAuth,
+            appDataOverride: env.AppData,
+            prefillEmail: "pending.user@gmail.com",
+            prefillNotes: "测试备忘"))
+        {
+            addDlg.StartPosition = FormStartPosition.Manual;
+            addDlg.Location = new Point(-2400, -2400);
+            addDlg.Show();
+            Application.DoEvents();
+            var emailBox = (TextBox)typeof(AntigravityAddAccountForm).GetField("_pendingEmailBox", priv)!.GetValue(addDlg)!;
+            var urlBox = (TextBox)typeof(AntigravityAddAccountForm).GetField("_oauthUrlBox", priv)!.GetValue(addDlg)!;
+            AssertEq("pending.user@gmail.com", emailBox.Text);
+            Assert(urlBox.Text.Contains("login_hint=pending.user%40gmail.com", StringComparison.OrdinalIgnoreCase),
+                $"授权链接应包含预填 login_hint，实际: {urlBox.Text}");
+
+            emailBox.Text = "updated.hint@gmail.com";
+            Application.DoEvents();
+            Assert(urlBox.Text.Contains("login_hint=updated.hint%40gmail.com", StringComparison.OrdinalIgnoreCase),
+                $"修改待授权邮箱后授权链接应实时同步 login_hint，实际: {urlBox.Text}");
+
+            // Regression guard: Import tab buttons must fit cleanly inside _importTabPanel (never overflow right edge!)
+            addDlg.SelectTabForPreview(AddAccountTab.Import);
+            Application.DoEvents();
+            var impTab = (Panel)typeof(AntigravityAddAccountForm).GetField("_importTabPanel", priv)!.GetValue(addDlg)!;
+            foreach (var fieldName in new[] { "_importCockpitButton", "_scanLocalButton", "_pickFileButton" })
+            {
+                var btn = (Control)typeof(AntigravityAddAccountForm).GetField(fieldName, priv)!.GetValue(addDlg)!;
+                AssertEq(0, btn.Left);
+                AssertEq(impTab.ClientSize.Width, btn.Right);
+            }
+            addDlg.Close();
+        }
+
+        // 3. Importing authorized token for the same email upgrades the pending card while preserving notes
+        var upgradeJson = JsonSerializer.Serialize(new
+        {
+            email = "pending.user@gmail.com",
+            refresh_token = "1//0eUpgradedRefreshToken123456789012",
+            access_token = "ya29.upgraded-access-token",
+            expiry_timestamp = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds()
+        });
+        var upgradeRes = AntigravitySwitchCoordinator.ImportFromTextAsync(
+            upgradeJson,
+            AntigravityOAuthService.StandardClientKey,
+            settings,
+            env.AppData,
+            fetchLiveTokenAndQuota: false).GetAwaiter().GetResult();
+        AssertEq(1, upgradeRes.ImportedCount);
+        var upgraded = AntigravityVault.FindByEmail("pending.user@gmail.com", env.AppData, includePendingOAuth: true)!;
+        Assert(!upgraded.IsPendingAuthorization, "完成授权导入后待授权标记必须清除");
+        AssertEq("测试备忘", upgraded.Notes);
+        AssertEq(1, AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: false).Count);
+
+        // 4. Performance benchmark: RAM caches (Settings / Vault / ProcessSnapshotCache) + zero-alloc UI paint
+        for (var i = 0; i < 11; i++)
+        {
+            AntigravityVault.SaveAccount(new AntigravityAccountRecord
+            {
+                Email = $"bench{i}@gmail.com",
+                RefreshToken = $"1//0eBenchRefreshToken{i:D12}ABCDEF",
+                AccessToken = "ya29.bench",
+                ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
+                SubscriptionTier = i % 2 == 0 ? "PRO" : "FREE"
+            }, env.AppData);
+        }
+
+        // Warm caches once
+        _ = SwitcherSettings.Load(env.AppData);
+        _ = AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: true);
+        _ = ProcessSnapshotCache.GetSnapshot();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 1000; i++)
+        {
+            _ = SwitcherSettings.Load(env.AppData);
+        }
+        var settingsUs = sw.Elapsed.TotalMilliseconds; // 1000 ops ms == us/op
+
+        sw.Restart();
+        for (var i = 0; i < 200; i++)
+        {
+            var recs = AntigravityVault.LoadAllRecords(env.AppData, includePendingOAuth: true);
+            AssertEq(12, recs.Count);
+        }
+        var vaultMsPerOp = sw.Elapsed.TotalMilliseconds / 200.0;
+
+        sw.Restart();
+        for (var i = 0; i < 1000; i++)
+        {
+            _ = ProcessSnapshotCache.GetSnapshot();
+        }
+        var procUs = sw.Elapsed.TotalMilliseconds;
+
+        // UI paint benchmark (120 frames of SwitcherFlyoutForm + AccountManagerForm viewport full & single-card dirty-rect!)
+        var fixtures = BuildPreviewAccountFixtures();
+        using var mgr = new AccountManagerForm(SwitcherPalette.Light, AccountManagerPlatform.Antigravity, env.AppData, env.CodexHome, fixtures);
+        _ = mgr.Handle;
+        var viewport = (Control)typeof(AccountManagerForm).GetField("_viewport", priv)!.GetValue(mgr)!;
+        _ = viewport.Handle;
+        var onPaint = typeof(Control).GetMethod("OnPaint", priv)!;
+        using var vpBmp = new Bitmap(Math.Max(1, viewport.Width), Math.Max(1, viewport.Height));
+        using var vpG = Graphics.FromImage(vpBmp);
+        using (var peWarm = new PaintEventArgs(vpG, new Rectangle(0, 0, vpBmp.Width, vpBmp.Height))) onPaint.Invoke(viewport, [peWarm]);
+        sw.Restart();
+        for (var i = 0; i < 120; i++)
+        {
+            using var pe = new PaintEventArgs(vpG, new Rectangle(0, 0, vpBmp.Width, vpBmp.Height));
+            onPaint.Invoke(viewport, [pe]);
+        }
+        var mgrFullMs = sw.Elapsed.TotalMilliseconds / 120.0;
+
+        // Dirty-rect single-card hover repaint (matches real mouse hover invalidation!)
+        var cardClip = new Rectangle(24, 16, 300, 260);
+        sw.Restart();
+        for (var i = 0; i < 240; i++)
+        {
+            using var pe = new PaintEventArgs(vpG, cardClip);
+            onPaint.Invoke(viewport, [pe]);
+        }
+        var mgrHoverMs = sw.Elapsed.TotalMilliseconds / 240.0;
+
+        using var fly = new SwitcherFlyoutForm();
+        _ = fly.Handle;
+        fly.SelectTab(FlyoutSectionTab.Antigravity);
+        fly.BindState(null, settings, SwitcherPalette.Light, isBusy: false);
+        using var flyBmp = new Bitmap(fly.Width, fly.Height);
+        using var flyG = Graphics.FromImage(flyBmp);
+        using (var peWarm = new PaintEventArgs(flyG, new Rectangle(0, 0, fly.Width, fly.Height))) onPaint.Invoke(fly, [peWarm]);
+        sw.Restart();
+        for (var i = 0; i < 120; i++)
+        {
+            using var pe = new PaintEventArgs(flyG, new Rectangle(0, 0, fly.Width, fly.Height));
+            onPaint.Invoke(fly, [pe]);
+        }
+        var flyMsPerFrame = sw.Elapsed.TotalMilliseconds / 120.0;
+
+        Console.WriteLine($"    [BENCH] SettingsCache={settingsUs:F2}us/op | Vault12Cache={vaultMsPerOp:F3}ms/op | ProcCache={procUs:F2}us/op | Flyout={flyMsPerFrame:F2}ms ({1000.0 / Math.Max(0.01, flyMsPerFrame):F0} FPS) | AccountsFull={mgrFullMs:F2}ms ({1000.0 / Math.Max(0.01, mgrFullMs):F0} FPS) | AccountsHover={mgrHoverMs:F2}ms ({1000.0 / Math.Max(0.01, mgrHoverMs):F0} FPS)");
+        Assert(settingsUs < 250.0, $"SwitcherSettings 内存缓存应极快，实际 {settingsUs:F2}us/op");
+        Assert(procUs < 250.0, $"ProcessSnapshotCache 命中应极快，实际 {procUs:F2}us/op");
+        Assert(flyMsPerFrame < 12.0, $"Flyout 单帧绘制应远快于 12ms，实际 {flyMsPerFrame:F2}ms");
+        Assert(mgrHoverMs < 6.0, $"账号总览单卡片悬停重绘应快于 6ms，实际 {mgrHoverMs:F2}ms");
+    }
+
+    private static void RenderAddAccountPreviews(string lightOAuthPath, string darkOAuthPath, string lightTokenPath)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var env = new TestEnv(null);
+        File.WriteAllText(
+            AntigravityOAuthService.GetOAuthClientsConfigPath(env.AppData),
+            "{\"standardClientId\":\"1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com\",\"standardClientSecret\":\"demo-secret\"}",
+            new UTF8Encoding(false));
+        var settings = new SwitcherSettings();
+
+        void Snap(SwitcherPalette pal, AddAccountTab tab, string outPath, string? email = null, string? note = null)
+        {
+            using var dlg = new AntigravityAddAccountForm(settings, pal, tab, appDataOverride: env.AppData, prefillEmail: email, prefillNotes: note);
+            dlg.StartPosition = FormStartPosition.Manual;
+            dlg.Location = new Point(-2400, -2400);
+            dlg.Show();
+            Application.DoEvents();
+            using var bmp = new Bitmap(dlg.Width, dlg.Height);
+            dlg.DrawToBitmap(bmp, new Rectangle(0, 0, dlg.Width, dlg.Height));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+            bmp.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+            dlg.Close();
+        }
+
+        Snap(SwitcherPalette.Light, AddAccountTab.OAuth, lightOAuthPath, "demo.account@gmail.com", "主力 PRO 号");
+        Snap(SwitcherPalette.Dark, AddAccountTab.OAuth, darkOAuthPath, "dark.account@gmail.com", null);
+        Snap(SwitcherPalette.Light, AddAccountTab.Import, lightTokenPath);
+
+        // Also snapshot unconfigured OAuth state right beside lightOAuthPath
+        var uncfgPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(lightOAuthPath))!, "preview_add_oauth_unconfigured.png");
+        using var emptyEnv = new TestEnv(null);
+        using (var dlg = new AntigravityAddAccountForm(settings, SwitcherPalette.Light, AddAccountTab.OAuth, appDataOverride: emptyEnv.AppData))
+        {
+            dlg.StartPosition = FormStartPosition.Manual;
+            dlg.Location = new Point(-2400, -2400);
+            dlg.Show();
+            Application.DoEvents();
+            using var bmp = new Bitmap(dlg.Width, dlg.Height);
+            dlg.DrawToBitmap(bmp, new Rectangle(0, 0, dlg.Width, dlg.Height));
+            bmp.Save(uncfgPath, System.Drawing.Imaging.ImageFormat.Png);
+            dlg.Close();
+        }
+    }
+
+    private static void RenderAccountManagerPreviews(string lightPath, string darkPath, string? extraPath)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
+        var items = BuildPreviewAccountFixtures();
+        foreach (var (pal, outPath) in new[] { (SwitcherPalette.Light, lightPath), (SwitcherPalette.Dark, darkPath) })
+        {
+            using var form = new AccountManagerForm(
+                pal,
+                AccountManagerPlatform.Antigravity,
+                previewFixtureItems: items);
+            using var bmp = new Bitmap(form.Width, form.Height);
+            form.RenderOffscreenPreview(bmp);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+            bmp.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        if (!string.IsNullOrWhiteSpace(extraPath))
+        {
+            // Also render Codex circular cards preview to verify both platforms!
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var codexItems = new List<AccountManagerForm.AccountCardViewModel>
+            {
+                AccountManagerForm.BuildCodexViewModel(
+                    new SavedChatGptAccount("cx1", "alice@gmail.com · Plus", "alice@gmail.com", "plus", false, true),
+                    new AccountQuotaSnapshot(18, nowUnix + 9200, 32, nowUnix + 320000, true, null, DateTime.UtcNow, true),
+                    new CodexAccountMetadata { Notes = "日常主力" }),
+                AccountManagerForm.BuildCodexViewModel(
+                    new SavedChatGptAccount("cx2", "bob@gmail.com · Pro", "bob@gmail.com", "pro", false, false),
+                    new AccountQuotaSnapshot(92, nowUnix + 4800, 45, nowUnix + 400000, true, null, DateTime.UtcNow, true),
+                    null),
+                AccountManagerForm.BuildCodexViewModel(
+                    new SavedChatGptAccount("cx3", "carol@gmail.com · Free", "carol@gmail.com", "free", true, false),
+                    null,
+                    null)
+            };
+            using var cxForm = new AccountManagerForm(
+                SwitcherPalette.Light,
+                AccountManagerPlatform.Codex,
+                previewFixtureItems: codexItems);
+            using var bmp = new Bitmap(cxForm.Width, cxForm.Height);
+            cxForm.RenderOffscreenPreview(bmp);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(extraPath))!);
+            bmp.Save(extraPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
     }
 
     [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]

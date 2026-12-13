@@ -20,7 +20,8 @@
 - **OpenAI Codex 桌面端**：在 **多个 ChatGPT 官方订阅账号** 与 **多个自定义 API 网关** 之间无损一键切换（自动隔离网关额度、解除跨账号会话锁、无损清洗加密推理块、5h 额度归零自动故障转移）。
 - **Google Antigravity（反重力 2.0 &amp; Antigravity IDE）**：与 Codex 完全一致的 **144Hz 窗口标题栏悬浮胶囊**、多账号凭证保险箱、**无感热切号**（不关主窗口，原地重启后台 `language_server` 挂载新凭据）、实时 5h / 周额度探测与 **0% 自动切换到最高剩余额度账号**。
 - **三模式「添加账号」弹窗**：支持 **Google OAuth 2.0 浏览器授权**、**Token / JSON 批量粘贴导入**（支持 `[{"email":"xxx","refresh_token":"1//..."}]`、嵌套导出 JSON 或纯 `1//...` 批量提取去重）以及 **本机一键扫描 / `.vscdb` / `.json` 文件导入**。
-- **应用多开（独立隔离环境）**：一键为不同 Codex 账号/网关、不同反重力账号或任意 Windows 桌面应用创建独立的 `--user-data-dir` 与凭据隔离目录（`CODEX_HOME` / `GEMINI_HOME` + `state.vscdb`），实现多账号并排同时运行、互不串号。
+- **应用多开（真多账号隔离 + 原版插件/Skills/MCP 完整同步）**：一键为不同反重力账号、不同 Codex 账号/网关或任意 Windows 应用创建独立隔离窗口（Antigravity 2.0 通过独立 `USERPROFILE`/`APPDATA`/`--user-data-dir` 与文件令牌隔离彻底实现多窗口多账号并发且不影响原窗口），并通过 **NTFS 目录联接**零拷贝共享原版 `plugins`、`skills`、`.agents`、`projects` 与 MCP/规则配置，删除实例前先安全卸载联接点绝不误删原版文件。
+- **全新「账号管理」中心 &amp; 200+ FPS 高性能重构**：统一圆形配额状态环总览卡片、Cockpit 风格三模式「添加账号」弹窗（支持待授权卡片、实时 `login_hint`、内置图形化 OAuth 客户端配置）、三层长效令牌保活机制，并完成核心架构精简 55% 与脏矩形局部重绘提速。
 - **反重力 → Gemini 额度接力（反重力耗尽无缝续跑）**：当反重力账号额度归零且无备用账号可切时，自动提取反重力最近会话记录（`transcript.jsonl`）与项目 Git 变更并脱敏写入 `HANDOFF.md`，支持通过 **Gemini CLI**（独立免费/个人 OAuth 额度继续改代码跑命令）、**Gemini 网页版 + 内置零依赖本地 HTTP MCP 桥 (`127.0.0.1:8787/mcp`)**（可配合 `cloudflared` 隧道让 Gemini 网页端直接读写本地目录）或 **Gemini API** 接力继续执行，并支持一键**交回反重力**。
 
 > [!NOTE]
@@ -48,11 +49,11 @@
 - **无损续聊旧对话**：自动解除 `state_*.sqlite` 账号归属锁，并并行剥离跨账号加密推理块（`reasoning.encrypted_content` / `compacted.replacement_history`），同步对齐 `thread_history_*.sqlite` 分页偏移。
 - **5h 额度实时监听与自动故障转移**：双通道监测 5h / 周额度，归零时按「剩余最高 ChatGPT 账号 → 可用自定义 API 网关」自动切换。
 
-### 3. 应用多开（独立隔离实例）
+### 3. 应用多开（真多账号隔离 + 原版扩展同步）
 - 在主面板切到 **「应用多开」** 标签或从系统托盘打开 **「应用多开管理器」**：
-  - **多开反重力**：每个实例独享 `--user-data-dir`、`GEMINI_HOME`、`app_storage.json` 与 `state.vscdb`，支持绑定不同 Google 账号同时并排打开多个反重力窗口；
-  - **多开 Codex**：每个实例独享 `--user-data-dir` 与 `CODEX_HOME`，可同时运行「ChatGPT 账号窗口 + 自定义 API 网关窗口」或多账号并行窗口；
-  - **自定义应用多开**：支持选择任意 Windows `.exe` 应用按独立数据目录多开，并支持置顶窗口、单实例停止、打开隔离目录与一键清理。
+  - **多开反重力**：每个实例独享 `--user-data-dir`、`USERPROFILE`、`APPDATA`、`GEMINI_HOME`、独立文件令牌与 `state.vscdb`，一键多开自动跳过主账号与已运行多开账号、绝不干扰原窗口登录态；同时通过 NTFS 目录联接实时共享原版全部插件、`skills`、`.agents`、`projects` 并同步 `config.json`/`mcp_config.json`/`GEMINI.md`/`hooks.json`；
+  - **多开 Codex**：每个实例独享 `--user-data-dir` 与 `CODEX_HOME`，可同时运行「ChatGPT 账号窗口 + 自定义 API 网关窗口」或多账号并行窗口，并自动共享原版 `skills`/`plugins`/`rules`/`mcp-servers`/`AGENTS.md` 与 `config.toml` 中的 MCP 服务；
+  - **自定义应用多开**：支持选择任意 Windows `.exe` 应用按独立数据目录多开，并支持置顶窗口、单实例停止、打开隔离目录与防误删一键清理。
 
 ### 4. 反重力 → Gemini 额度接力（耗尽续跑）
 借鉴开源社区接力方案（`dual-desktop-relay`、`gemini-web-local-mcp`、`ai-relay-studio`、`Agent-Handoff-for-Antigravity`），彻底打通反重力额度与 Gemini 独立额度：
@@ -115,10 +116,10 @@ FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
 # 1. 编译解决方案
 dotnet build FtcSwitcher.sln -c Release
 
-# 2. 运行全部 50 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
+# 2. 运行全部 52 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
-# 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher
+# 3. 发布单文件 EXE，安装到 %LOCALAPPDATA%\Programs\FtcSwitcher 并自动创建/更新桌面快捷方式
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
 ```
 
