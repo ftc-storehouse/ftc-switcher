@@ -274,6 +274,26 @@ internal static class UiTypography
         if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
         TextRenderer.DrawText(g, text, font, bounds, foreColor, backColor, flags | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
     }
+
+    /// <summary>
+    /// Smooth anti-aliased text rendering for gradients or translucent surfaces where GDI ClearType cannot blend cleanly.
+    /// </summary>
+    public static void DrawAntiAliasedText(Graphics g, string text, Font font, Rectangle bounds, Color foreColor,
+        StringAlignment align = StringAlignment.Center, StringAlignment lineAlign = StringAlignment.Center, bool ellipsis = true)
+    {
+        if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
+        var prevHint = g.TextRenderingHint;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var sf = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = align,
+            LineAlignment = lineAlign,
+            Trimming = ellipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None,
+            HotkeyPrefix = HotkeyPrefix.None
+        };
+        g.DrawString(text, font, UiPaintCache.Brush(foreColor), bounds, sf);
+        g.TextRenderingHint = prevHint;
+    }
 }
 
 /// <summary>
@@ -315,6 +335,25 @@ internal static class UiPaintCache
         if (border.A > 0) g.DrawPath(Pen(border, borderWidth, dash), path);
     }
 
+    /// <summary>
+    /// Trims unbounded transient alpha-interpolated Brushes/Pens created during animations when the UI is idle.
+    /// Keeps cached Fonts intact so subsequent paints stay zero-allocation &amp; 200+ FPS.
+    /// Must only be invoked on the UI thread while no paint/animation is running.
+    /// </summary>
+    public static void TrimTransientResources(int maxBrushes = 96, int maxPens = 96)
+    {
+        if (Brushes.Count > maxBrushes)
+        {
+            foreach (var b in Brushes.Values) try { b.Dispose(); } catch { }
+            Brushes.Clear();
+        }
+        if (Pens.Count > maxPens)
+        {
+            foreach (var p in Pens.Values) try { p.Dispose(); } catch { }
+            Pens.Clear();
+        }
+    }
+
     public static void DisposeAll()
     {
         foreach (var b in Brushes.Values) try { b.Dispose(); } catch { }
@@ -342,11 +381,23 @@ internal static class UiIcons
         g.DrawLine(p, cx, cy - 4.5f, cx, cy + 4.5f);
     }
 
-    public static void Refresh(Graphics g, Rectangle r, Color c)
+    public static void Refresh(Graphics g, Rectangle r, Color c) => RefreshRotated(g, r, c, 0f);
+
+    public static void RefreshRotated(Graphics g, Rectangle r, Color c, float angleDeg)
     {
         var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
         const float rad = 4.8f;
         var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        if (MathF.Abs(angleDeg) > 0.1f)
+        {
+            var st = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.RotateTransform(angleDeg);
+            g.DrawArc(p, -rad, -rad, rad * 2, rad * 2, 35, 290);
+            g.DrawLines(p, [new PointF(rad - 2.3f, -rad + 0.5f), new PointF(rad + 0.8f, -rad + 2.6f), new PointF(rad + 1.1f, -rad - 1.0f)]);
+            g.Restore(st);
+            return;
+        }
         g.DrawArc(p, cx - rad, cy - rad, rad * 2, rad * 2, 35, 290);
         g.DrawLines(p, [new PointF(cx + rad - 2.3f, cy - rad + 0.5f), new PointF(cx + rad + 0.8f, cy - rad + 2.6f), new PointF(cx + rad + 1.1f, cy - rad - 1.0f)]);
     }
@@ -500,6 +551,634 @@ internal static class UiIcons
         g.DrawPolygon(p, [new PointF(cx, cy - 5.5f), new PointF(cx + 5.8f, cy - 2.2f), new PointF(cx, cy + 1.1f), new PointF(cx - 5.8f, cy - 2.2f)]);
         g.DrawLines(p, [new PointF(cx - 5.4f, cy + 1.2f), new PointF(cx, cy + 4.4f), new PointF(cx + 5.4f, cy + 1.2f)]);
     }
+
+    public static void CloseX(Graphics g, Rectangle r, Color c, float stroke = 1.55f)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var d = Math.Clamp(Math.Min(r.Width, r.Height) * 0.28f, 3.6f, 5.4f);
+        var p = UiPaintCache.Pen(c, stroke, roundCap: true);
+        g.DrawLine(p, cx - d, cy - d, cx + d, cy + d);
+        g.DrawLine(p, cx + d, cy - d, cx - d, cy + d);
+    }
+
+    public static void ChevronRight(Graphics g, Point center, Color c, float size = 3.4f)
+    {
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawLines(p, [new PointF(center.X - size * 0.45f, center.Y - size), new PointF(center.X + size * 0.55f, center.Y), new PointF(center.X - size * 0.45f, center.Y + size)]);
+    }
+
+    public static void Download(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawLine(p, cx, cy - 5.0f, cx, cy + 2.2f);
+        g.DrawLines(p, [new PointF(cx - 3.2f, cy - 0.6f), new PointF(cx, cy + 2.6f), new PointF(cx + 3.2f, cy - 0.6f)]);
+        g.DrawLines(p, [new PointF(cx - 5.0f, cy + 2.6f), new PointF(cx - 5.0f, cy + 5.0f), new PointF(cx + 5.0f, cy + 5.0f), new PointF(cx + 5.0f, cy + 2.6f)]);
+    }
+
+    public static void BarChart(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.8f, roundCap: true);
+        g.DrawLine(p, cx - 4.2f, cy + 4.4f, cx - 4.2f, cy + 0.4f);
+        g.DrawLine(p, cx, cy + 4.4f, cx, cy - 4.6f);
+        g.DrawLine(p, cx + 4.2f, cy + 4.4f, cx + 4.2f, cy - 1.8f);
+    }
+
+    public static void Wrench(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawArc(p, cx - 5.0f, cy - 5.0f, 5.4f, 5.4f, 40f, 260f);
+        g.DrawLine(p, cx - 0.2f, cy - 0.2f, cx + 4.8f, cy + 4.8f);
+    }
+
+    public static void DotRing(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        g.DrawEllipse(UiPaintCache.Pen(c, 1.4f), cx - 4.6f, cy - 4.6f, 9.2f, 9.2f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx - 1.8f, cy - 1.8f, 3.6f, 3.6f);
+    }
+}
+
+/// <summary>
+/// Flicker-free double-buffered custom-painted Panel for animated cards, tabs, and swatches.
+/// Suppresses WM_ERASEBKGND so 60fps animations never flash background frames.
+/// </summary>
+internal sealed class UiCanvasPanel : Panel
+{
+    public UiCanvasPanel()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Intentionally empty: OnPaint paints the entire surface cleanly into the back buffer.
+    }
+}
+
+/// <summary>
+/// Anti-aliased rounded button inheriting from Button for 100% compatibility while matching SwitcherFlyoutForm's crisp quality.
+/// </summary>
+internal sealed class ModernRoundedButton : Button
+{
+    private bool _hovered;
+    private bool _pressed;
+    private float _hoverT;
+    private float _pressT;
+    private float _rippleT = 1f;
+    private Point _rippleOrigin;
+    private SwitcherPalette _palette;
+    private UiCornerStyle _cornerStyle;
+    private bool _isPrimary;
+    private bool _isDanger;
+    private Color? _accentOverride;
+    private int? _customRadiusDip;
+
+    public ModernRoundedButton(SwitcherPalette palette, UiCornerStyle cornerStyle, bool primary = false, Color? accentOverride = null, bool danger = false)
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+        _isPrimary = primary;
+        _accentOverride = accentOverride;
+        _isDanger = danger;
+
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        UseVisualStyleBackColor = false;
+        UseMnemonic = false;
+        SyncColors();
+    }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool IsPrimary { get => _isPrimary; set { if (_isPrimary != value) { _isPrimary = value; SyncColors(); Invalidate(); } } }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool IsDanger { get => _isDanger; set { if (_isDanger != value) { _isDanger = value; SyncColors(); Invalidate(); } } }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Color? AccentOverride { get => _accentOverride; set { _accentOverride = value; SyncColors(); Invalidate(); } }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public int? CustomRadiusDip { get => _customRadiusDip; set { _customRadiusDip = value; Invalidate(); } }
+
+    public void ApplyStyle(SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+        SyncColors();
+        Invalidate();
+    }
+
+    private Color EffectiveAccent => _isDanger
+        ? Color.FromArgb(239, 68, 68)
+        : (_accentOverride ?? _palette.AccentAntigravity);
+
+    private void SyncColors()
+    {
+        var acc = EffectiveAccent;
+        BackColor = _isPrimary ? acc : _palette.CardBackground;
+        ForeColor = _isPrimary ? Color.White : (_isDanger ? Color.FromArgb(239, 68, 68) : _palette.TextPrimary);
+    }
+
+    private void RequestMotion()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        UiMotionClock.Request(this, StepMotion);
+    }
+
+    private bool StepMotion(float dt)
+    {
+        if (IsDisposed || !IsHandleCreated) return false;
+        var alive = false;
+        alive |= UiMotion.Damp(ref _hoverT, _hovered ? 1f : 0f, 16f, dt);
+        alive |= UiMotion.Damp(ref _pressT, _pressed ? 1f : 0f, 24f, dt);
+        if (_rippleT < 1f)
+        {
+            _rippleT = MathF.Min(1f, _rippleT + dt * 3.1f);
+            if (_rippleT < 1f) alive = true;
+        }
+        Invalidate();
+        return alive;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; RequestMotion(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; _pressed = false; RequestMotion(); }
+    protected override void OnMouseDown(MouseEventArgs mevent)
+    {
+        base.OnMouseDown(mevent);
+        if (mevent.Button == MouseButtons.Left && Enabled)
+        {
+            _pressed = true;
+            _rippleOrigin = mevent.Location;
+            _rippleT = 0f;
+            RequestMotion();
+        }
+    }
+    protected override void OnMouseUp(MouseEventArgs mevent) { base.OnMouseUp(mevent); if (_pressed) { _pressed = false; RequestMotion(); } }
+    protected override void Dispose(bool disposing) { if (disposing) UiMotionClock.Cancel(this); base.Dispose(disposing); }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+    protected override void OnPaint(PaintEventArgs pevent)
+    {
+        var g = pevent.Graphics;
+        var parentBg = Parent?.BackColor ?? _palette.Surface;
+        g.Clear(parentBg);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+
+        var dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        var rad = (int)Math.Round((_customRadiusDip ?? UiStyleMetrics.ButtonRadius(_cornerStyle)) * dpi / 96.0, MidpointRounding.AwayFromZero);
+        var sinkY = _pressT > 0.35f && Enabled ? 1 : 0;
+        var rect = new Rectangle(0, sinkY, Math.Max(1, Width - 1), Math.Max(1, Height - 1 - sinkY));
+        var accent = EffectiveAccent;
+
+        Color fill, border, fg;
+        if (!Enabled)
+        {
+            fill = SwitcherPalette.BlendColor(_palette.Surface, _palette.CardBackground, 0.55);
+            border = Color.FromArgb(_palette.IsDark ? 65 : 90, _palette.Border);
+            fg = Color.FromArgb(140, _palette.TextSecondary);
+        }
+        else if (_isPrimary)
+        {
+            var hoverFill = SwitcherPalette.BlendColor(accent, Color.White, _palette.IsDark ? 0.14 : 0.10);
+            var pressFill = SwitcherPalette.BlendColor(accent, Color.Black, 0.14);
+            fill = UiMotion.LerpColor(UiMotion.LerpColor(accent, hoverFill, _hoverT), pressFill, _pressT);
+            border = Color.FromArgb(215, SwitcherPalette.BlendColor(accent, Color.Black, 0.08));
+            fg = Color.White;
+        }
+        else
+        {
+            var hoverFill = _isDanger ? _palette.GetSoftTint(Color.FromArgb(239, 68, 68)) : _palette.CardHover;
+            var pressFill = _palette.GetSoftTint(accent);
+            fill = UiMotion.LerpColor(UiMotion.LerpColor(_palette.CardBackground, hoverFill, _hoverT), pressFill, _pressT);
+            var focusOrHover = MathF.Max(_hoverT, Focused ? 0.85f : 0f);
+            var activeBorder = SwitcherPalette.BlendColor(_palette.Border, accent, _isDanger ? 0.65 : 0.55);
+            border = UiMotion.LerpColor(_palette.Border, activeBorder, focusOrHover);
+            fg = _isDanger
+                ? Color.FromArgb(239, 68, 68)
+                : (_accentOverride.HasValue ? UiMotion.LerpColor(_palette.TextPrimary, accent, _hoverT) : _palette.TextPrimary);
+        }
+
+        UiPaintCache.DrawRounded(g, rect, fill, border, rad);
+        if (Enabled && (Height >= 18 && _isPrimary || _rippleT < 1f))
+        {
+            using var clip = GraphicsPaths.RoundedRect(rect, rad);
+            g.SetClip(clip);
+            if (_isPrimary && Height >= 18)
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb((int)(46 + _hoverT * 24), Color.White), 1f), rect.Left + rad / 2, rect.Top + 1, rect.Right - rad / 2, rect.Top + 1);
+            if (_rippleT < 1f)
+            {
+                var ease = UiMotion.EaseOutCubic(_rippleT);
+                var maxR = MathF.Sqrt(rect.Width * rect.Width + rect.Height * rect.Height) * 0.72f;
+                var rr = MathF.Max(4f, maxR * ease);
+                var ripAlpha = (int)MathF.Round((1f - ease) * (_isPrimary ? 62f : 44f));
+                if (ripAlpha > 2)
+                {
+                    var ripCol = _isPrimary ? Color.FromArgb(ripAlpha, Color.White) : Color.FromArgb(ripAlpha, accent);
+                    g.FillEllipse(UiPaintCache.Brush(ripCol), _rippleOrigin.X - rr, _rippleOrigin.Y - rr, rr * 2f, rr * 2f);
+                }
+            }
+            g.ResetClip();
+        }
+
+        var textRect = Rectangle.Inflate(rect, -Math.Max(4, Padding.Left / 2), -1);
+        var textColor = fg.A < 255 ? SwitcherPalette.BlendColor(fill, fg, fg.A / 255.0) : fg;
+        UiTypography.DrawCrispText(g, Text, Font, textRect, textColor, fill,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+}
+
+/// <summary>
+/// Unified crisp vector close button ("✕") with smooth hover tint and gentle 90° rotation micro-animation.
+/// </summary>
+internal sealed class ModernCloseButton : Button
+{
+    private bool _hovered;
+    private float _hoverT;
+    private SwitcherPalette _palette;
+    private UiCornerStyle _cornerStyle;
+
+    public ModernCloseButton(SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        Text = "";
+        AccessibleName = "关闭";
+    }
+
+    public void ApplyStyle(SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+        Invalidate();
+    }
+
+    private void RequestMotion()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        UiMotionClock.Request(this, dt =>
+        {
+            if (IsDisposed || !IsHandleCreated) return false;
+            var keep = UiMotion.Damp(ref _hoverT, _hovered ? 1f : 0f, 16f, dt);
+            Invalidate();
+            return keep;
+        });
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; RequestMotion(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; RequestMotion(); }
+    protected override void Dispose(bool disposing) { if (disposing) UiMotionClock.Cancel(this); base.Dispose(disposing); }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent) { }
+
+    protected override void OnPaint(PaintEventArgs pevent)
+    {
+        var g = pevent.Graphics;
+        var parentBg = Parent?.BackColor ?? _palette.Surface;
+        g.Clear(parentBg);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+
+        var dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+        var rad = (int)Math.Round(UiStyleMetrics.ButtonRadius(_cornerStyle) * dpi / 96.0, MidpointRounding.AwayFromZero);
+        var r = new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3));
+        var danger = Color.FromArgb(239, 68, 68);
+        if (_hoverT > 0.01f)
+        {
+            var bgBase = _palette.GetSoftTint(danger);
+            var bg = Color.FromArgb((int)MathF.Round(255f * _hoverT), bgBase);
+            var bd = Color.FromArgb((int)MathF.Round(95f * _hoverT), danger);
+            UiPaintCache.DrawRounded(g, r, bg, bd, rad);
+        }
+
+        var iconColor = UiMotion.LerpColor(_palette.TextSecondary, danger, _hoverT);
+        var angle = UiMotion.EaseOutCubic(_hoverT) * 90f;
+        if (angle > 0.1f)
+        {
+            var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+            var st = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.RotateTransform(angle);
+            UiIcons.CloseX(g, new Rectangle(-(r.Width / 2), -(r.Height / 2), r.Width, r.Height), iconColor, 1.55f);
+            g.Restore(st);
+        }
+        else
+        {
+            UiIcons.CloseX(g, r, iconColor, 1.55f);
+        }
+    }
+}
+
+/// <summary>
+/// Modern rounded, theme-synced ContextMenuStrip renderer replacing classic Windows 7/98 grey-margin menus.
+/// Renders DWM rounded corners, soft hover pills, cute accent checkmark pills, crisp ClearType text, and vector icons.
+/// </summary>
+internal sealed class ModernContextMenuRenderer : ToolStripProfessionalRenderer
+{
+    private SwitcherPalette _palette;
+    private UiCornerStyle _cornerStyle;
+
+    public ModernContextMenuRenderer(SwitcherPalette palette, UiCornerStyle cornerStyle)
+        : base(new FlatMenuColorTable(palette))
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+        RoundedEdges = false;
+    }
+
+    public void UpdateStyle(SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        _palette = palette;
+        _cornerStyle = cornerStyle;
+    }
+
+    private static int S(ToolStrip? ts, double dip)
+    {
+        var dpi = ts is not null && ts.DeviceDpi > 0 ? ts.DeviceDpi : 96;
+        return (int)Math.Round(dip * dpi / 96.0, MidpointRounding.AwayFromZero);
+    }
+
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.FillRectangle(UiPaintCache.Brush(_palette.CardBackground), e.AffectedBounds);
+    }
+
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        var r = new Rectangle(0, 0, Math.Max(1, e.ToolStrip.Width - 1), Math.Max(1, e.ToolStrip.Height - 1));
+        g.DrawRectangle(UiPaintCache.Pen(_palette.Border, 1f), r);
+    }
+
+    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+    {
+        // Intentionally empty: eliminates the classic Win32 grey left strip!
+    }
+
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        var pad = S(e.ToolStrip, 10);
+        var y = e.Item.Height / 2;
+        g.DrawLine(UiPaintCache.Pen(Color.FromArgb(_palette.IsDark ? 72 : 55, _palette.Border), 1f), pad, y, Math.Max(pad, e.Item.Width - pad), y);
+    }
+
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var item = e.Item;
+        var isChecked = item is ToolStripMenuItem mi && mi.Checked;
+        var accent = _palette.AccentAntigravity;
+        var hPad = S(e.ToolStrip, 5);
+        var vPad = S(e.ToolStrip, 1.5);
+        var pill = new Rectangle(hPad, vPad, Math.Max(1, item.Width - hPad * 2), Math.Max(1, item.Height - vPad * 2));
+        var rad = S(e.ToolStrip, UiStyleMetrics.ButtonRadius(_cornerStyle));
+
+        if (!item.Enabled)
+        {
+            return;
+        }
+
+        if (item.Selected || item.Pressed)
+        {
+            var hoverBg = _palette.GetSoftTint(accent);
+            var hoverBd = Color.FromArgb(_palette.IsDark ? 110 : 85, accent);
+            UiPaintCache.DrawRounded(g, pill, hoverBg, hoverBd, rad);
+        }
+        else if (isChecked)
+        {
+            var chkBg = SwitcherPalette.BlendColor(_palette.CardBackground, accent, _palette.IsDark ? 0.14 : 0.07);
+            UiPaintCache.DrawRounded(g, pill, chkBg, Color.Transparent, rad);
+        }
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        // Drawn cleanly inside OnRenderItemText so alignment with vector icons is pixel-perfect.
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        var cx = e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2;
+        var cy = e.ArrowRectangle.Top + e.ArrowRectangle.Height / 2;
+        var c = e.Item is { Enabled: true, Selected: true } ? _palette.AccentAntigravity : _palette.TextSecondary;
+        UiIcons.ChevronRight(g, new Point(cx, cy), c, 3.2f);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+
+        var item = e.Item;
+        var mi = item as ToolStripMenuItem;
+        var isChecked = mi?.Checked == true;
+        var accent = _palette.AccentAntigravity;
+        var dpi = e.ToolStrip?.DeviceDpi is > 0 ? e.ToolStrip.DeviceDpi : 96;
+
+        var rowBg = !item.Enabled
+            ? _palette.CardBackground
+            : (item.Selected || item.Pressed)
+                ? _palette.GetSoftTint(accent)
+                : isChecked
+                    ? SwitcherPalette.BlendColor(_palette.CardBackground, accent, _palette.IsDark ? 0.14 : 0.07)
+                    : _palette.CardBackground;
+
+        var (iconKind, cleanText) = ParseMenuIconPrefix(e.Text ?? string.Empty);
+        var slotX = S(e.ToolStrip, 12);
+        var slotSz = S(e.ToolStrip, 16);
+        var slotRect = new Rectangle(slotX, (item.Height - slotSz) / 2, slotSz, slotSz);
+
+        var iconColor = !item.Enabled
+            ? _palette.TextSecondary
+            : iconKind == MenuIconKind.Trash
+                ? Color.FromArgb(239, 68, 68)
+                : (item.Selected || isChecked ? accent : _palette.TextSecondary);
+
+        if (isChecked)
+        {
+            // Cute rounded accent check pill
+            g.FillEllipse(UiPaintCache.Brush(accent), slotRect);
+            UiIcons.Check(g, slotRect, Color.White);
+        }
+        else if (iconKind != MenuIconKind.None)
+        {
+            DrawMenuVectorIcon(g, iconKind, slotRect, iconColor);
+        }
+
+        var textLeft = S(e.ToolStrip, 34);
+        var rightReserve = mi?.HasDropDownItems == true ? S(e.ToolStrip, 24) : S(e.ToolStrip, 12);
+        var textRect = new Rectangle(textLeft, 0, Math.Max(20, item.Width - textLeft - rightReserve), item.Height);
+
+        var textColor = !item.Enabled
+            ? _palette.TextSecondary
+            : iconKind == MenuIconKind.Trash && item.Selected
+                ? Color.FromArgb(239, 68, 68)
+                : (item.Selected ? (_palette.IsDark ? Color.White : _palette.TextPrimary) : _palette.TextPrimary);
+
+        var font = UiPaintCache.PixelFont(!item.Enabled ? 11.4 : 12.2, isChecked || !item.Enabled, dpi);
+        UiTypography.DrawCrispText(g, cleanText, font, textRect, textColor, rowBg,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+
+    private enum MenuIconKind { None, Users, Refresh, Layers, Key, Globe, Download, Bolt, Plus, Palette, Orb, Pill, Mobile, Chart, Wrench, Trash }
+
+    private static (MenuIconKind Icon, string Text) ParseMenuIconPrefix(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return (MenuIconKind.None, raw);
+        var s = raw.TrimStart();
+        static (bool Ok, string Tail) Strip(string src, string prefix) =>
+            src.StartsWith(prefix, StringComparison.Ordinal) ? (true, src[prefix.Length..].TrimStart()) : (false, src);
+
+        (string Prefix, MenuIconKind Kind)[] map =
+        [
+            ("🗂️", MenuIconKind.Users), ("🗂", MenuIconKind.Users),
+            ("🔄", MenuIconKind.Refresh), ("↻", MenuIconKind.Refresh),
+            ("🚀", MenuIconKind.Layers),
+            ("🔑", MenuIconKind.Key),
+            ("🌐", MenuIconKind.Globe),
+            ("📥", MenuIconKind.Download), ("📂", MenuIconKind.Download), ("📁", MenuIconKind.Download),
+            ("⚡", MenuIconKind.Bolt),
+            ("➕", MenuIconKind.Plus), ("+", MenuIconKind.Plus),
+            ("🎨", MenuIconKind.Palette), ("✦", MenuIconKind.Palette),
+            ("🔮", MenuIconKind.Orb),
+            ("💊", MenuIconKind.Pill),
+            ("📱", MenuIconKind.Mobile),
+            ("📊", MenuIconKind.Chart),
+            ("🔧", MenuIconKind.Wrench),
+            ("🗑", MenuIconKind.Trash)
+        ];
+
+        foreach (var (prefix, kind) in map)
+        {
+            var (ok, rest) = Strip(s, prefix);
+            if (ok) return (kind, rest);
+        }
+        if (s.StartsWith("移除", StringComparison.Ordinal) || s.StartsWith("删除", StringComparison.Ordinal) || s.StartsWith("从本地移除", StringComparison.Ordinal))
+            return (MenuIconKind.Trash, s);
+        return (MenuIconKind.None, raw);
+    }
+
+    private static void DrawMenuVectorIcon(Graphics g, MenuIconKind kind, Rectangle r, Color c)
+    {
+        switch (kind)
+        {
+            case MenuIconKind.Users: UiIcons.Users(g, r, c); break;
+            case MenuIconKind.Refresh: UiIcons.Refresh(g, r, c); break;
+            case MenuIconKind.Layers: UiIcons.Layers(g, r, c); break;
+            case MenuIconKind.Key: UiIcons.KeyIcon(g, r, c); break;
+            case MenuIconKind.Globe: UiIcons.Globe(g, r, c); break;
+            case MenuIconKind.Download: UiIcons.Download(g, r, c); break;
+            case MenuIconKind.Bolt: UiIcons.Bolt(g, r, c); break;
+            case MenuIconKind.Plus: UiIcons.Plus(g, r, c); break;
+            case MenuIconKind.Palette: UiIcons.PaletteBrush(g, r, c); break;
+            case MenuIconKind.Orb: UiIcons.Orb(g, r, c); break;
+            case MenuIconKind.Pill: UiIcons.Pill(g, r, c); break;
+            case MenuIconKind.Mobile: UiIcons.MobilePhone(g, r, c); break;
+            case MenuIconKind.Chart: UiIcons.BarChart(g, r, c); break;
+            case MenuIconKind.Wrench: UiIcons.Wrench(g, r, c); break;
+            case MenuIconKind.Trash: UiIcons.Trash(g, r, c); break;
+        }
+    }
+
+    private sealed class FlatMenuColorTable(SwitcherPalette palette) : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground => palette.CardBackground;
+        public override Color MenuBorder => palette.Border;
+        public override Color ImageMarginGradientBegin => palette.CardBackground;
+        public override Color ImageMarginGradientMiddle => palette.CardBackground;
+        public override Color ImageMarginGradientEnd => palette.CardBackground;
+    }
+}
+
+internal static class ModernMenuStyling
+{
+    private static readonly HashSet<ToolStripDropDown> WiredDrops = [];
+
+    public static void Apply(ContextMenuStrip menu, SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        ApplyDropDown(menu, palette, cornerStyle);
+    }
+
+    private static void ApplyDropDown(ToolStripDropDown drop, SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        var dpi = drop.DeviceDpi > 0 ? drop.DeviceDpi : 96;
+        var s = (double dip) => (int)Math.Round(dip * dpi / 96.0, MidpointRounding.AwayFromZero);
+
+        drop.BackColor = palette.CardBackground;
+        drop.ForeColor = palette.TextPrimary;
+        drop.Padding = new Padding(s(2), s(6), s(2), s(6));
+        drop.DropShadowEnabled = true;
+        drop.Font = UiPaintCache.PixelFont(12.2, false, dpi);
+
+        if (drop is ToolStripDropDownMenu ddm)
+        {
+            ddm.ShowImageMargin = false;
+            ddm.ShowCheckMargin = false;
+        }
+
+        if (drop.Renderer is ModernContextMenuRenderer mr)
+            mr.UpdateStyle(palette, cornerStyle);
+        else
+            drop.Renderer = new ModernContextMenuRenderer(palette, cornerStyle);
+
+        foreach (ToolStripItem item in drop.Items)
+        {
+            if (item is ToolStripMenuItem mi)
+            {
+                mi.Font = UiPaintCache.PixelFont(12.2, mi.Checked, dpi);
+                mi.Padding = new Padding(s(26), s(5), s(34), s(5));
+                mi.Margin = new Padding(0, s(1), 0, s(1));
+                mi.ForeColor = palette.TextPrimary;
+                if (mi.HasDropDownItems && mi.DropDown is { } sub)
+                    ApplyDropDown(sub, palette, cornerStyle);
+            }
+            else if (item is ToolStripSeparator sep)
+            {
+                sep.Margin = new Padding(0, s(4), 0, s(4));
+            }
+        }
+
+        if (WiredDrops.Add(drop))
+        {
+            drop.HandleCreated += (_, _) => DwmWindowStyling.TryApplyWindows11RoundedStyle(drop.Handle, ModernFormBase.GlobalPalette.Border, ModernFormBase.GlobalPalette.IsDark);
+            drop.Opening += (_, _) =>
+            {
+                ApplyDropDown(drop, ModernFormBase.GlobalPalette, ModernFormBase.GlobalCornerStyle);
+                if (drop.IsHandleCreated)
+                    DwmWindowStyling.TryApplyWindows11RoundedStyle(drop.Handle, ModernFormBase.GlobalPalette.Border, ModernFormBase.GlobalPalette.IsDark);
+            };
+            drop.Disposed += (_, _) => WiredDrops.Remove(drop);
+        }
+
+        if (drop.IsHandleCreated)
+            DwmWindowStyling.TryApplyWindows11RoundedStyle(drop.Handle, palette.Border, palette.IsDark);
+        drop.Invalidate(true);
+    }
 }
 
 /// <summary>
@@ -519,17 +1198,61 @@ internal abstract class ModernFormBase : Form
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    private static readonly object OpenFormsGate = new();
+    private static readonly List<WeakReference<ModernFormBase>> OpenForms = [];
+
+    public static SwitcherPalette GlobalPalette { get; private set; } = SwitcherPalette.CloudCream;
+    public static UiCornerStyle GlobalCornerStyle { get; private set; } = UiCornerStyle.CuteRound;
+    public static int GlobalOpacityPercent { get; private set; } = 98;
+
+    public static void SetGlobalStyle(SwitcherPalette palette, UiCornerStyle cornerStyle, int opacityPercent)
+    {
+        GlobalPalette = palette;
+        GlobalCornerStyle = cornerStyle;
+        GlobalOpacityPercent = Math.Clamp(opacityPercent, 75, 100);
+
+        List<ModernFormBase> targets = [];
+        lock (OpenFormsGate)
+        {
+            for (var i = OpenForms.Count - 1; i >= 0; i--)
+            {
+                if (OpenForms[i].TryGetTarget(out var f) && !f.IsDisposed) targets.Add(f);
+                else OpenForms.RemoveAt(i);
+            }
+        }
+
+        foreach (var f in targets)
+        {
+            try
+            {
+                if (f.IsDisposed) continue;
+                if (f.InvokeRequired) f.BeginInvoke(() => { if (!f.IsDisposed) f.ApplyStyleUpdate(GlobalPalette, GlobalCornerStyle, GlobalOpacityPercent); });
+                else f.ApplyStyleUpdate(GlobalPalette, GlobalCornerStyle, GlobalOpacityPercent);
+            }
+            catch { }
+        }
+    }
+
     private readonly HashSet<Control> _dragWiredControls = [];
 
     protected SwitcherPalette Palette;
+    protected UiCornerStyle CornerStyle;
     protected bool DwmRoundedApplied;
     protected int DragHeaderHeight = 52;
     protected int FallbackCornerRadius = 14;
     protected bool AllowEscapeClose = true;
+    protected bool FollowGlobalOpacity = true;
+    protected bool AnimateEntrance = true;
+    private readonly object _fadeAnimKey = new();
+
+    protected int CardR => ScalePx(UiStyleMetrics.CardRadius(CornerStyle));
+    protected int BtnR => ScalePx(UiStyleMetrics.ButtonRadius(CornerStyle));
 
     protected ModernFormBase(SwitcherPalette palette)
     {
         Palette = palette;
+        CornerStyle = GlobalCornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -539,7 +1262,147 @@ internal abstract class ModernFormBase : Form
         ForeColor = palette.TextPrimary;
         Icon = TrayIconFactory.GetAppWindowIcon();
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        if (FollowGlobalOpacity) Opacity = GlobalOpacityPercent / 100.0;
+
+        lock (OpenFormsGate) OpenForms.Add(new WeakReference<ModernFormBase>(this));
     }
+
+    public virtual void ApplyStyleUpdate(SwitcherPalette palette, UiCornerStyle cornerStyle, int opacityPercent)
+    {
+        Palette = palette;
+        CornerStyle = cornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(cornerStyle);
+        BackColor = palette.Surface;
+        ForeColor = palette.TextPrimary;
+        if (FollowGlobalOpacity)
+        {
+            var targetOp = Math.Clamp(opacityPercent, 75, 100) / 100.0;
+            if (Math.Abs(Opacity - targetOp) > 0.005) Opacity = targetOp;
+        }
+        SyncThemedChildrenRecursive(this, palette, cornerStyle);
+        if (IsHandleCreated)
+        {
+            DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
+            if (!DwmRoundedApplied && Width > 0 && Height > 0)
+            {
+                using var path = GraphicsPaths.RoundedRect(new Rectangle(0, 0, Width, Height), ScalePx(FallbackCornerRadius));
+                Region?.Dispose();
+                Region = new Region(path);
+            }
+        }
+        Invalidate(true);
+    }
+
+    private static void SyncThemedChildrenRecursive(Control root, SwitcherPalette palette, UiCornerStyle cornerStyle)
+    {
+        foreach (Control c in root.Controls)
+        {
+            switch (c)
+            {
+                case ModernRoundedButton mrb:
+                    mrb.ApplyStyle(palette, cornerStyle);
+                    break;
+                case ModernCloseButton mcb:
+                    mcb.ApplyStyle(palette, cornerStyle);
+                    break;
+                case TextBox tb:
+                    tb.BackColor = palette.CardBackground;
+                    tb.ForeColor = tb.ReadOnly ? palette.TextSecondary : palette.TextPrimary;
+                    break;
+                case ComboBox cb:
+                    cb.BackColor = palette.CardBackground;
+                    cb.ForeColor = palette.TextPrimary;
+                    break;
+                case ListBox lb:
+                    lb.BackColor = palette.CardBackground;
+                    lb.ForeColor = palette.TextPrimary;
+                    break;
+                case ListView lv:
+                    lv.BackColor = palette.CardBackground;
+                    lv.ForeColor = palette.TextPrimary;
+                    break;
+                case CheckBox chk:
+                    chk.ForeColor = palette.TextSecondary;
+                    break;
+                case Panel p when string.Equals(p.Tag as string, "themed_surface", StringComparison.Ordinal):
+                    p.BackColor = palette.Surface;
+                    break;
+                case Panel p when string.Equals(p.Tag as string, "themed_card", StringComparison.Ordinal):
+                    p.BackColor = palette.CardBackground;
+                    break;
+                case Label lbl when string.Equals(lbl.Tag as string, "themed_title", StringComparison.Ordinal):
+                    lbl.ForeColor = palette.TextPrimary;
+                    break;
+                case Label lbl when string.Equals(lbl.Tag as string, "themed_sub", StringComparison.Ordinal):
+                    lbl.ForeColor = palette.TextSecondary;
+                    break;
+            }
+            if (c.HasChildren) SyncThemedChildrenRecursive(c, palette, cornerStyle);
+        }
+    }
+
+    protected Panel CreateModernHeader(string title, string? subtitle = null, Color? accentOverride = null, int heightDip = 56, bool showDivider = true)
+    {
+        var hasSub = !string.IsNullOrWhiteSpace(subtitle);
+        var h = ScalePx(heightDip);
+        var header = new Panel
+        {
+            Bounds = new Rectangle(0, 0, ClientSize.Width, h),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            BackColor = Palette.Surface,
+            Tag = "themed_surface"
+        };
+        header.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            var acc = accentOverride ?? Palette.AccentAntigravity;
+            var barH = ScalePx(hasSub ? 30 : 20);
+            var barY = (header.Height - barH) / 2;
+            UiPaintCache.DrawRounded(g, new Rectangle(ScalePx(18), barY, ScalePx(4), barH), acc, Color.Transparent, ScalePx(2));
+            if (showDivider)
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(Palette.IsDark ? 65 : 48, Palette.Border)), ScalePx(16), header.Height - 1, header.Width - ScalePx(16), header.Height - 1);
+        };
+
+        var titleX = ScalePx(30);
+        header.Controls.Add(new Label
+        {
+            Text = title,
+            Font = UiPaintCache.PixelFont(hasSub ? 15.0 : 14.5, true, DeviceDpi),
+            ForeColor = Palette.TextPrimary,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            UseMnemonic = false,
+            Tag = "themed_title",
+            Location = new Point(titleX, ScalePx(hasSub ? 10 : Math.Max(10, (heightDip - 22) / 2)))
+        });
+
+        if (hasSub)
+        {
+            header.Controls.Add(new Label
+            {
+                Text = subtitle!,
+                Font = UiPaintCache.PixelFont(11.0, false, DeviceDpi),
+                ForeColor = Palette.TextSecondary,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                UseMnemonic = false,
+                Tag = "themed_sub",
+                Location = new Point(titleX, ScalePx(33))
+            });
+        }
+
+        var closeBtn = MakeCloseButton();
+        closeBtn.Size = new Size(ScalePx(30), ScalePx(30));
+        closeBtn.Location = new Point(header.Width - ScalePx(44), (h - closeBtn.Height) / 2);
+        closeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        closeBtn.Click += (_, _) => Close();
+        header.Controls.Add(closeBtn);
+        return header;
+    }
+
+    protected ModernCloseButton MakeCloseButton() => new(Palette, CornerStyle);
 
     protected int ScalePx(double dip) => (int)Math.Round(dip * (DeviceDpi > 0 ? DeviceDpi : 96) / 96.0, MidpointRounding.AwayFromZero);
 
@@ -601,6 +1464,23 @@ internal abstract class ModernFormBase : Form
     {
         base.OnShown(e);
         if (DragHeaderHeight > 0) WireUniversalWindowDrag(this);
+        if (AnimateEntrance && Location.X > -1000 && Location.Y > -1000)
+            StartEntranceFade();
+    }
+
+    protected void StartEntranceFade()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        var targetOp = FollowGlobalOpacity ? Math.Clamp(GlobalOpacityPercent, 75, 100) / 100.0 : 1.0;
+        var t = 0f;
+        Opacity = Math.Min(targetOp, 0.08);
+        UiMotionClock.Request(_fadeAnimKey, dt =>
+        {
+            if (IsDisposed || !Visible) return false;
+            t = MathF.Min(1f, t + dt / 0.16f);
+            Opacity = Math.Min(targetOp, targetOp * UiMotion.EaseOutCubic(t));
+            return t < 1f;
+        });
     }
 
     protected override CreateParams CreateParams
@@ -653,14 +1533,25 @@ internal abstract class ModernFormBase : Form
         }
     }
 
-    protected Panel WrapRoundedInput(TextBox box, int radius = 8, Padding? pad = null)
+    private sealed class DoubleBufferedPanel : Panel
+    {
+        public DoubleBufferedPanel()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            UpdateStyles();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+    }
+
+    protected Panel WrapRoundedInput(TextBox box, int? radius = null, Padding? pad = null)
     {
         var p = pad ?? new Padding(10, 6, 10, 6);
         var (pL, pT, pR, pB) = (ScalePx(p.Left), ScalePx(p.Top), ScalePx(p.Right), ScalePx(p.Bottom));
-        var wrap = new Panel { BackColor = Palette.CardBackground, Padding = new Padding(pL, pT, pR, pB) };
+        var wrap = new DoubleBufferedPanel { BackColor = Palette.Surface, Padding = new Padding(pL, pT, pR, pB) };
         box.BorderStyle = BorderStyle.None;
         box.BackColor = Palette.CardBackground;
-        box.ForeColor = Palette.TextPrimary;
+        box.ForeColor = box.ReadOnly ? Palette.TextSecondary : Palette.TextPrimary;
         if (box.Multiline)
         {
             box.Dock = DockStyle.Fill;
@@ -677,38 +1568,83 @@ internal abstract class ModernFormBase : Form
             wrap.Layout += (_, _) => CenterSingleLine();
             box.FontChanged += (_, _) => CenterSingleLine();
         }
+        var focusT = box.Focused ? 1f : 0f;
+        var animKey = new object();
+        void AnimateFocus()
+        {
+            if (wrap.IsDisposed || !wrap.IsHandleCreated) { focusT = box.Focused ? 1f : 0f; wrap.Invalidate(); return; }
+            UiMotionClock.Request(animKey, dt =>
+            {
+                if (wrap.IsDisposed || !wrap.IsHandleCreated) return false;
+                var keep = UiMotion.Damp(ref focusT, box.Focused ? 1f : 0f, 16f, dt);
+                wrap.Invalidate();
+                return keep;
+            });
+        }
+        wrap.Disposed += (_, _) => UiMotionClock.Cancel(animKey);
         wrap.Paint += (_, e) =>
         {
+            var outer = wrap.Parent?.BackColor ?? Palette.Surface;
+            if (outer == Color.Transparent) outer = Palette.Surface;
+            e.Graphics.Clear(outer);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            var rDip = radius ?? UiStyleMetrics.ButtonRadius(CornerStyle);
+            var border = UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, focusT);
+            var fill = outer == Palette.CardBackground && !Palette.IsDark
+                ? SwitcherPalette.BlendColor(Palette.CardBackground, Palette.Surface, 0.55)
+                : Palette.CardBackground;
+            if (box.BackColor != fill) box.BackColor = fill;
+            if (focusT > 0.05f)
+            {
+                var glowAlpha = (int)MathF.Round(focusT * (Palette.IsDark ? 42f : 28f));
+                UiPaintCache.DrawRounded(e.Graphics, new Rectangle(0, 0, wrap.Width - 1, wrap.Height - 1),
+                    Color.Transparent, Color.FromArgb(glowAlpha, Palette.AccentAntigravity), ScalePx(rDip), 2.8f);
+            }
             UiPaintCache.DrawRounded(e.Graphics, new Rectangle(0, 0, wrap.Width - 1, wrap.Height - 1),
-                Palette.CardBackground, box.Focused ? Palette.AccentGateway : Palette.Border, ScalePx(radius));
+                fill, border, ScalePx(rDip), 1f + focusT * 0.45f);
         };
-        box.GotFocus += (_, _) => wrap.Invalidate();
-        box.LostFocus += (_, _) => wrap.Invalidate();
+        box.GotFocus += (_, _) => AnimateFocus();
+        box.LostFocus += (_, _) => AnimateFocus();
         wrap.Controls.Add(box);
         return wrap;
     }
 
-    protected Button MakeFlatButton(string text, bool primary = false, Color? accentOverride = null)
+    protected Panel WrapRoundedContainer(Control inner, int? radiusDip = null, Padding? pad = null, Color? fillOverride = null)
     {
-        var accent = accentOverride ?? Palette.AccentGateway;
-        var btn = new Button
+        var p = pad ?? new Padding(6, 6, 6, 6);
+        var wrap = new DoubleBufferedPanel
         {
-            Text = text,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? accent : Palette.CardBackground,
-            ForeColor = primary ? Color.White : Palette.TextPrimary,
-            Cursor = Cursors.Hand
+            BackColor = Palette.Surface,
+            Padding = new Padding(ScalePx(p.Left), ScalePx(p.Top), ScalePx(p.Right), ScalePx(p.Bottom))
         };
-        btn.FlatAppearance.BorderColor = primary ? accent : Palette.Border;
-        btn.FlatAppearance.BorderSize = 1;
-        btn.FlatAppearance.MouseOverBackColor = primary ? SwitcherPalette.BlendColor(accent, Color.White, 0.12) : Palette.CardHover;
-        return btn;
+        inner.Dock = DockStyle.Fill;
+        wrap.Paint += (_, e) =>
+        {
+            var outer = wrap.Parent?.BackColor ?? Palette.Surface;
+            if (outer == Color.Transparent) outer = Palette.Surface;
+            e.Graphics.Clear(outer);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            var fill = fillOverride ?? Palette.CardBackground;
+            var rDip = radiusDip ?? UiStyleMetrics.CardRadius(CornerStyle);
+            UiPaintCache.DrawRounded(e.Graphics, new Rectangle(0, 0, wrap.Width - 1, wrap.Height - 1), fill, Palette.Border, ScalePx(rDip));
+        };
+        wrap.Controls.Add(inner);
+        return wrap;
+    }
+
+    protected ModernRoundedButton MakeFlatButton(string text, bool primary = false, Color? accentOverride = null, bool danger = false)
+    {
+        return new ModernRoundedButton(Palette, CornerStyle, primary, accentOverride, danger)
+        {
+            Text = text
+        };
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { Region?.Dispose(); Region = null; }
+        if (disposing) { UiMotionClock.Cancel(_fadeAnimKey); Region?.Dispose(); Region = null; }
         base.Dispose(disposing);
     }
 }

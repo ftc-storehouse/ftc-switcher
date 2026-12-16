@@ -89,6 +89,33 @@ internal sealed record AntigravityQuotaSnapshot(
         return EffectivePrimaryRemainingPercent.HasValue ? $"剩 {Fmt(EffectivePrimaryRemainingPercent)}" : string.IsNullOrWhiteSpace(SubscriptionTier) ? "已就绪" : SubscriptionTier;
     }
 
+    public string FormatMenuQuotaSuffix()
+    {
+        if (IsForbidden) return "受限";
+        var parts = new List<string>(2);
+        if (EffectiveFiveHourRemainingPercent is { } fh) parts.Add($"5h {Fmt(fh)}");
+        else if (EffectivePrimaryRemainingPercent is { } prim) parts.Add($"剩 {Fmt(prim)}");
+
+        var gw = GetGeminiWeeklyBucket();
+        var cw = GetClaudeWeeklyBucket();
+        if (gw is not null && cw is not null)
+        {
+            var gp = GetEffectiveBucketPercent(gw);
+            var cp = GetEffectiveBucketPercent(cw);
+            parts.Add(Math.Round(gp) != Math.Round(cp) ? $"周 G{Fmt(gp)}/C{Fmt(cp)}" : $"周 {Fmt(Math.Min(gp, cp))}");
+        }
+        else if (gw is not null || cw is not null)
+        {
+            parts.Add($"周 {Fmt(GetEffectiveBucketPercent((gw ?? cw)!))}");
+        }
+        else if (EffectiveWeeklyRemainingPercent is { } wk)
+        {
+            parts.Add($"周 {Fmt(wk)}");
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : (string.IsNullOrWhiteSpace(SubscriptionTier) ? "已就绪" : SubscriptionTier);
+    }
+
     public string FormatDetailedSummary()
     {
         if (IsForbidden) return string.IsNullOrWhiteSpace(ForbiddenReason) ? "账号受限/需验证" : $"受限 ({ForbiddenReason})";

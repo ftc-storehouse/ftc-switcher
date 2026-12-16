@@ -14,7 +14,7 @@ namespace FtcSwitcher;
 internal sealed class GeminiWebMcpServer : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    private static readonly Regex CloudflareRx = new(@"https://[a-z0-9\-]+\.trycloudflare\.com", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CloudflareRx = new(@"https://[a-z0-9\-]+\.trycloudflare\.com", RegexOptions.IgnoreCase);
 
     private readonly Dictionary<string, string> _workspaces = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sync = new();

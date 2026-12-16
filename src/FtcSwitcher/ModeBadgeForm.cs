@@ -59,12 +59,21 @@ internal sealed class ModeBadgeForm : Form
     private CodexModeKind _mode = CodexModeKind.CustomGateway;
     private BadgeVisualMode _visualMode = BadgeVisualMode.PillBar;
     private OrbMascotKind _mascot = OrbMascotKind.MochiCat;
+    private AvatarRecipe? _customAvatar;
+    private string? _customAvatarCode;
     private double? _quotaPercent;
     private byte _opacityAlpha = 250;
     private bool _isHealthy = true, _isBusySwitching, _isHovered, _isToggleHovered, _mouseDown, _isDragging, _dwmRoundedApplied, _layeredActive;
     private uint _currentDpi = 96;
     private Point _dragStartCursorScreen, _dragStartFormLocation;
     private Rectangle _styleToggleRect;
+
+    // Smooth micro-animation state (zero idle CPU via UiMotionClock)
+    private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle;
+    private double? _displayQuotaPct;
+    private bool _isBlinking;
+    private readonly System.Windows.Forms.Timer _blinkScheduleTimer = new() { Interval = 4300 };
+    private Bitmap? _orbBackBuffer;
 
     public ModeBadgeForm()
     {
@@ -75,6 +84,7 @@ internal sealed class ModeBadgeForm : Form
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
         BackColor = _palette.Surface;
+        _blinkScheduleTimer.Tick += (_, _) => TriggerMascotBlink();
         UpdateMeasuredSize(96);
     }
 
@@ -110,8 +120,85 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        SyncBlinkTimer();
         if (Visible && _visualMode == BadgeVisualMode.CuteOrb && IsHandleCreated)
             RenderLayeredOrb();
+    }
+
+    private void SyncBlinkTimer()
+    {
+        var shouldBlink = Visible
+            && _visualMode == BadgeVisualMode.CuteOrb
+            && _mascot != OrbMascotKind.MinimalRing
+            && (_mascot != OrbMascotKind.CustomAvatar || _customAvatar?.EnableBlink != false)
+            && !IsDisposed;
+        if (shouldBlink && !_blinkScheduleTimer.Enabled) _blinkScheduleTimer.Start();
+        else if (!shouldBlink && _blinkScheduleTimer.Enabled) _blinkScheduleTimer.Stop();
+    }
+
+    private void TriggerMascotBlink()
+    {
+        if (IsDisposed || !Visible || _visualMode != BadgeVisualMode.CuteOrb || _isDragging) return;
+        _isBlinking = true;
+        _blinkPhase = 0f;
+        _blinkScheduleTimer.Interval = Random.Shared.Next(3600, 5800);
+        RequestMotion();
+    }
+
+    private void RequestMotion()
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        UiMotionClock.Request(this, StepMotion);
+    }
+
+    private bool StepMotion(float dt)
+    {
+        if (IsDisposed || !IsHandleCreated) return false;
+        var alive = false;
+        alive |= UiMotion.Damp(ref _hoverT, _isHovered ? 1f : 0f, 15f, dt);
+        alive |= UiMotion.Damp(ref _toggleHoverT, _isToggleHovered ? 1f : 0f, 18f, dt);
+
+        var targetScale = _mouseDown && !_isDragging ? 0.92f : (_isHovered ? 1.06f : 1f);
+        alive |= UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f);
+
+        if (_quotaPercent.HasValue && _displayQuotaPct.HasValue)
+        {
+            var cur = (float)_displayQuotaPct.Value;
+            if (UiMotion.Damp(ref cur, (float)_quotaPercent.Value, 9f, dt, 0.08f))
+            {
+                _displayQuotaPct = cur;
+                alive = true;
+            }
+            else
+            {
+                _displayQuotaPct = _quotaPercent.Value;
+            }
+        }
+
+        if (_isBlinking)
+        {
+            _blinkPhase += dt / 0.17f;
+            if (_blinkPhase >= 1f)
+            {
+                _isBlinking = false;
+                _blinkPhase = 0f;
+                _blinkT = 0f;
+            }
+            else
+            {
+                _blinkT = MathF.Sin(_blinkPhase * MathF.PI);
+                alive = true;
+            }
+        }
+
+        if (_isBusySwitching)
+        {
+            _busyAngle = (_busyAngle + 300f * dt) % 360f;
+            alive = true;
+        }
+
+        RepaintCurrentMode();
+        return alive;
     }
 
     protected override void OnSizeChanged(EventArgs e)
@@ -167,17 +254,21 @@ internal sealed class ModeBadgeForm : Form
         BadgeVisualMode visualMode = BadgeVisualMode.PillBar,
         OrbMascotKind mascot = OrbMascotKind.MochiCat,
         double? quotaPercent = null,
-        int opacityPercent = 98)
+        int opacityPercent = 98,
+        AvatarRecipe? customAvatar = null)
     {
         var effDpi = dpi == 0 ? 96u : dpi;
         var effText = isBusySwitching ? "切换中…" : badgeText;
         var nextAlpha = (byte)Math.Clamp((int)Math.Round(Math.Clamp(opacityPercent, 75, 100) * 2.55), 185, 255);
+        var nextAvatarCode = mascot == OrbMascotKind.CustomAvatar && customAvatar is not null ? AvatarCodeCodec.Encode(customAvatar) : null;
         var modeChanged = _visualMode != visualMode;
         var layoutChanged = modeChanged || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
         if (!layoutChanged && _appTarget == appTarget && _mode == mode && _isHealthy == isHealthy && _isBusySwitching == isBusySwitching
-            && _palette == palette && _mascot == mascot && _quotaPercent == quotaPercent && _opacityAlpha == nextAlpha)
+            && _palette == palette && _mascot == mascot && _quotaPercent == quotaPercent && _opacityAlpha == nextAlpha
+            && string.Equals(_customAvatarCode, nextAvatarCode, StringComparison.Ordinal))
             return;
 
+        var prevQuota = _quotaPercent;
         _appTarget = appTarget;
         _mode = mode;
         _badgeText = effText;
@@ -186,11 +277,16 @@ internal sealed class ModeBadgeForm : Form
         _palette = palette;
         _visualMode = visualMode;
         _mascot = mascot;
+        _customAvatar = customAvatar?.Clone();
+        _customAvatarCode = nextAvatarCode;
         _quotaPercent = quotaPercent;
         _opacityAlpha = nextAlpha;
         BackColor = palette.Surface;
+        if (!quotaPercent.HasValue || !_displayQuotaPct.HasValue || !Visible || !IsHandleCreated)
+            _displayQuotaPct = quotaPercent;
 
         if (layoutChanged) UpdateMeasuredSize(effDpi);
+        SyncBlinkTimer();
         if (IsHandleCreated)
         {
             if (modeChanged)
@@ -201,11 +297,17 @@ internal sealed class ModeBadgeForm : Form
                 RecreateHandle();
                 Location = savedLoc;
                 if (wasVis && !Visible) Show();
+                _scale = 0.86f;
+                _scaleVel = 0f;
+                RequestMotion();
             }
             else if (visualMode == BadgeVisualMode.PillBar)
             {
                 SyncWindowChromeForMode();
             }
+
+            if (_isBusySwitching || (prevQuota.HasValue && quotaPercent.HasValue && Math.Abs(prevQuota.Value - quotaPercent.Value) > 0.2))
+                RequestMotion();
 
             if (visualMode == BadgeVisualMode.CuteOrb) RenderLayeredOrb();
             else Invalidate();
@@ -258,13 +360,13 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
-        if (!_isHovered) { _isHovered = true; Cursor = Cursors.Hand; RepaintCurrentMode(); }
+        if (!_isHovered) { _isHovered = true; Cursor = Cursors.Hand; RequestMotion(); }
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_isHovered || _isToggleHovered) { _isHovered = false; _isToggleHovered = false; RepaintCurrentMode(); }
+        if (_isHovered || _isToggleHovered) { _isHovered = false; _isToggleHovered = false; RequestMotion(); }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -275,6 +377,7 @@ internal sealed class ModeBadgeForm : Form
         _dragStartCursorScreen = PointToScreen(e.Location);
         _dragStartFormLocation = Location;
         Capture = true;
+        RequestMotion();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -283,7 +386,7 @@ internal sealed class ModeBadgeForm : Form
         if (!_mouseDown)
         {
             var tog = _styleToggleRect.Contains(e.Location);
-            if (tog != _isToggleHovered) { _isToggleHovered = tog; RepaintCurrentMode(); }
+            if (tog != _isToggleHovered) { _isToggleHovered = tog; RequestMotion(); }
             return;
         }
         var pt = PointToScreen(e.Location);
@@ -301,6 +404,7 @@ internal sealed class ModeBadgeForm : Form
 
         var wasDragging = _isDragging;
         _mouseDown = false; _isDragging = false; Capture = false; Cursor = Cursors.Hand;
+        RequestMotion();
         if (wasDragging) { BadgeDragCompleted?.Invoke(this, Location); return; }
         if (_styleToggleRect.Contains(e.Location)) { ToggleStyleRequested?.Invoke(this, EventArgs.Empty); return; }
         if (ClientRectangle.Contains(e.Location)) BadgeClicked?.Invoke(this, EventArgs.Empty);
@@ -326,8 +430,12 @@ internal sealed class ModeBadgeForm : Form
     private void RenderLayeredOrb()
     {
         if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
-        using var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(bmp))
+        if (_orbBackBuffer is null || _orbBackBuffer.Width != Width || _orbBackBuffer.Height != Height)
+        {
+            _orbBackBuffer?.Dispose();
+            _orbBackBuffer = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+        }
+        using (var g = Graphics.FromImage(_orbBackBuffer))
         {
             g.Clear(Color.Transparent);
             PaintOrbCanvas(g, Width, Height);
@@ -339,7 +447,7 @@ internal sealed class ModeBadgeForm : Form
         var oldObj = IntPtr.Zero;
         try
         {
-            hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+            hBmp = _orbBackBuffer.GetHbitmap(Color.FromArgb(0));
             oldObj = SelectObject(memDc, hBmp);
             var sz = new NativeSize { Cx = Width, Cy = Height };
             var srcPt = new NativePoint { X = 0, Y = 0 };
@@ -368,17 +476,17 @@ internal sealed class ModeBadgeForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-        var bg = _isHovered ? _palette.SurfaceHover : _palette.Surface;
+        var bg = UiMotion.LerpColor(_palette.Surface, _palette.SurfaceHover, _hoverT);
         var accent = ResolveAccent();
 
         if (_dwmRoundedApplied)
         {
             g.Clear(bg);
-            if (_isHovered) UiPaintCache.DrawRounded(g, new Rectangle(1, 1, Width - 3, Height - 3), Color.Transparent, accent, S(7), Math.Max(1.4f, 1.4f * _currentDpi / 96f));
+            if (_hoverT > 0.02f) UiPaintCache.DrawRounded(g, new Rectangle(1, 1, Width - 3, Height - 3), Color.Transparent, Color.FromArgb((int)MathF.Round(255 * _hoverT), accent), S(7), Math.Max(1.4f, 1.4f * _currentDpi / 96f));
         }
         else
         {
-            UiPaintCache.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), bg, _isHovered ? accent : _palette.Border, S(10), Math.Max(1f, _currentDpi / 96f));
+            UiPaintCache.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), bg, UiMotion.LerpColor(_palette.Border, accent, _hoverT), S(10), Math.Max(1f, _currentDpi / 96f));
         }
 
         // Mini glowing status orb/ring on the left
@@ -387,7 +495,8 @@ internal sealed class ModeBadgeForm : Form
         var dotY = (Height - dotSz) / 2;
         var dotColor = _isBusySwitching || !_isHealthy ? _palette.WarningDot : UiRings.QuotaToneColor(_quotaPercent, accent, _palette);
         var halo = S(3);
-        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(44, dotColor)), dotX - halo, dotY - halo, dotSz + halo * 2, dotSz + halo * 2);
+        var haloAlpha = _isBusySwitching ? (int)(36 + 54 * (0.5f + 0.5f * MathF.Sin(_busyAngle * MathF.PI / 180f))) : (int)(44 + 28 * _hoverT);
+        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(haloAlpha, dotColor)), dotX - halo, dotY - halo, dotSz + halo * 2, dotSz + halo * 2);
         g.FillEllipse(UiPaintCache.Brush(dotColor), dotX, dotY, dotSz, dotSz);
 
         var textLeft = dotX + dotSz + S(8);
@@ -396,11 +505,14 @@ internal sealed class ModeBadgeForm : Form
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
         // Cute 1-click "switch to Floating Orb" icon button right on the bar
-        var togBg = _isToggleHovered ? _palette.GetSoftTint(accent) : Color.Transparent;
-        if (_isToggleHovered) UiPaintCache.DrawRounded(g, _styleToggleRect, togBg, Color.FromArgb(90, accent), S(6));
-        UiIcons.Orb(g, _styleToggleRect, _isToggleHovered ? accent : _palette.TextSecondary);
+        if (_toggleHoverT > 0.02f)
+        {
+            var togTint = _palette.GetSoftTint(accent);
+            UiPaintCache.DrawRounded(g, _styleToggleRect, Color.FromArgb((int)MathF.Round(255 * _toggleHoverT), togTint), Color.FromArgb((int)MathF.Round(95 * _toggleHoverT), accent), S(6));
+        }
+        UiIcons.Orb(g, _styleToggleRect, UiMotion.LerpColor(_palette.TextSecondary, accent, _toggleHoverT));
 
-        UiIcons.ChevronDown(g, new Point(Width - S(12), Height / 2), _palette.TextSecondary, Math.Max(2.5f, 3f * _currentDpi / 96f));
+        UiIcons.ChevronDown(g, new Point(Width - S(12), Height / 2), UiMotion.LerpColor(_palette.TextSecondary, accent, _hoverT * 0.6f), Math.Max(2.5f, 3f * _currentDpi / 96f));
     }
 
     internal void PaintOrbCanvas(Graphics g, int w, int h)
@@ -410,19 +522,29 @@ internal sealed class ModeBadgeForm : Form
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
         var accent = ResolveAccent();
-        var orbSize = Math.Min(w - S(20), h - S(24));
-        var orbRect = new RectangleF((w - orbSize) / 2f, S(14), orbSize, orbSize);
+        var isCustom = _mascot == OrbMascotKind.CustomAvatar && _customAvatar is not null;
+        var baseOrbSize = isCustom ? Math.Min(w - S(22), h - S(26)) : Math.Min(w - S(20), h - S(24));
+        var orbSize = baseOrbSize * Math.Clamp(_scale, 0.85f, 1.12f);
+        var hoverLift = _hoverT * S(1.6);
+        var orbRect = new RectangleF((w - orbSize) / 2f, S(14) + (baseOrbSize - orbSize) / 2f - hoverLift, orbSize, orbSize);
+        var shownPct = _displayQuotaPct ?? _quotaPercent;
 
-        PaintOrbMascot(g, orbRect, _mascot, _quotaPercent, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered, _currentDpi);
+        if (isCustom)
+            AvatarRenderer.PaintAvatarOrb(g, orbRect, _customAvatar!, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
+        else
+            PaintOrbMascot(g, orbRect, _mascot, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
 
-        // On hover, show tiny pill-switch mini badge on top-right of the orb
-        if (_isHovered)
+        // Smoothly fade in tiny pill-switch mini badge on top-right of the orb while hovered
+        if (_hoverT > 0.04f)
         {
             var r = _styleToggleRect;
-            var fill = _isToggleHovered ? accent : _palette.CardBackground;
-            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(240, fill)), r);
-            g.DrawEllipse(UiPaintCache.Pen(_isToggleHovered ? Color.White : _palette.Border, 1.1f), r);
-            UiIcons.Pill(g, r, _isToggleHovered ? Color.White : _palette.TextSecondary);
+            var alpha = (int)MathF.Round(240f * _hoverT);
+            var fill = UiMotion.LerpColor(_palette.CardBackground, accent, _toggleHoverT);
+            var border = UiMotion.LerpColor(_palette.Border, Color.White, _toggleHoverT);
+            var iconC = UiMotion.LerpColor(_palette.TextSecondary, Color.White, _toggleHoverT);
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(alpha, fill)), r);
+            g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(alpha, border), 1.1f), r);
+            UiIcons.Pill(g, r, Color.FromArgb(alpha, iconC));
         }
     }
 
@@ -437,12 +559,16 @@ internal sealed class ModeBadgeForm : Form
         bool healthy,
         bool busy,
         bool hovered,
-        double dpi)
+        double dpi,
+        float blinkT = 0f,
+        float busyAngleDeg = 0f,
+        float hoverT = 0f)
     {
         var scale = (float)(dpi / 96.0);
         var cx = orbRect.X + orbRect.Width / 2f;
         var cy = orbRect.Y + orbRect.Height / 2f;
         var rad = orbRect.Width / 2f;
+        var effHover = MathF.Max(hoverT, hovered ? 1f : 0f);
         var ringColor = busy || !healthy ? palette.WarningDot : UiRings.QuotaToneColor(quotaPct, accent, palette);
         var shellLight = palette.IsDark ? SwitcherPalette.BlendColor(palette.CardBackground, accent, 0.20) : Color.White;
         var shellDeep = palette.IsDark ? palette.Surface : SwitcherPalette.BlendColor(palette.Surface, accent, 0.14);
@@ -450,25 +576,27 @@ internal sealed class ModeBadgeForm : Form
         var earInner = Color.FromArgb(245, 255, 168, 198);
 
         // 1. Soft ambient circular drop shadow (subtle & smooth, blends naturally into any background)
-        var shadowRect = new RectangleF(orbRect.X + 1.2f * scale, orbRect.Y + 3.2f * scale, orbRect.Width, orbRect.Height);
-        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(palette.IsDark ? 64 : 26, 15, 23, 42)), shadowRect);
+        var shadowRect = new RectangleF(orbRect.X + 1.2f * scale, orbRect.Y + (3.2f + effHover * 1.4f) * scale, orbRect.Width, orbRect.Height);
+        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(palette.IsDark ? 64 : (int)(26 + effHover * 12), 15, 23, 42)), shadowRect);
 
-        // 2. Cute mascot ears behind the orb shell
+        // 2. Cute mascot ears behind the orb shell (subtle playful perk-up on hover!)
+        var earLift = effHover * 1.4f * scale;
         if (mascot == OrbMascotKind.MochiCat)
         {
-            DrawCatEar(g, cx - rad * 0.62f, cy - rad * 0.52f, -1, rad * 0.42f, earOuter, earInner, ringColor);
-            DrawCatEar(g, cx + rad * 0.62f, cy - rad * 0.52f, +1, rad * 0.42f, earOuter, earInner, ringColor);
+            DrawCatEar(g, cx - rad * 0.62f, cy - rad * 0.52f - earLift, -1, rad * 0.42f, earOuter, earInner, ringColor);
+            DrawCatEar(g, cx + rad * 0.62f, cy - rad * 0.52f - earLift, +1, rad * 0.42f, earOuter, earInner, ringColor);
         }
         else if (mascot == OrbMascotKind.StarBunny)
         {
-            DrawBunnyEar(g, cx - rad * 0.42f, cy - rad * 1.02f, -15f, rad * 0.28f, rad * 0.72f, earOuter, earInner, ringColor);
-            DrawBunnyEar(g, cx + rad * 0.42f, cy - rad * 1.02f, +15f, rad * 0.28f, rad * 0.72f, earOuter, earInner, ringColor);
+            var wiggle = effHover * 4.5f;
+            DrawBunnyEar(g, cx - rad * 0.42f, cy - rad * 1.02f - earLift, -15f - wiggle, rad * 0.28f, rad * 0.72f, earOuter, earInner, ringColor);
+            DrawBunnyEar(g, cx + rad * 0.42f, cy - rad * 1.02f - earLift, +15f + wiggle, rad * 0.28f, rad * 0.72f, earOuter, earInner, ringColor);
         }
         else if (mascot == OrbMascotKind.HoneyBear)
         {
             var er = rad * 0.30f;
-            DrawBearEar(g, cx - rad * 0.66f, cy - rad * 0.68f, er, earOuter, earInner, ringColor);
-            DrawBearEar(g, cx + rad * 0.66f, cy - rad * 0.68f, er, earOuter, earInner, ringColor);
+            DrawBearEar(g, cx - rad * 0.66f, cy - rad * 0.68f - earLift, er, earOuter, earInner, ringColor);
+            DrawBearEar(g, cx + rad * 0.66f, cy - rad * 0.68f - earLift, er, earOuter, earInner, ringColor);
         }
 
         // 3. Soft pastel glass orb body
@@ -480,17 +608,25 @@ internal sealed class ModeBadgeForm : Form
         using (var gloss = new LinearGradientBrush(glossRect, Color.FromArgb(palette.IsDark ? 52 : 165, Color.White), Color.FromArgb(0, Color.White), 90f))
             g.FillEllipse(gloss, glossRect);
 
-        // 4. Outer Circular Quota Progress Ring
+        // 4. Outer Circular Quota Progress Ring (+ orbital shimmer when switching/busy!)
         var strokeW = Math.Max(3.2f, 3.8f * scale);
         var ringRect = RectangleF.Inflate(orbRect, -strokeW * 0.45f, -strokeW * 0.45f);
         var trackC = palette.IsDark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(46, ringColor);
         g.DrawEllipse(UiPaintCache.Pen(trackC, strokeW), ringRect);
-        var pct = quotaPct.HasValue ? Math.Clamp(quotaPct.Value, 0.0, 100.0) : (healthy ? 100.0 : 22.0);
-        if (pct > 0.5)
+        if (busy)
         {
-            var sweep = (float)(360.0 * pct / 100.0);
-            if (hovered) g.DrawArc(UiPaintCache.Pen(Color.FromArgb(70, ringColor), strokeW + 3f, roundCap: true), ringRect, -90f, sweep);
-            g.DrawArc(UiPaintCache.Pen(ringColor, strokeW, roundCap: true), ringRect, -90f, sweep);
+            g.DrawArc(UiPaintCache.Pen(Color.FromArgb(72, ringColor), strokeW + 2.8f, roundCap: true), ringRect, busyAngleDeg - 90f, 110f);
+            g.DrawArc(UiPaintCache.Pen(ringColor, strokeW, roundCap: true), ringRect, busyAngleDeg - 90f, 110f);
+        }
+        else
+        {
+            var pct = quotaPct.HasValue ? Math.Clamp(quotaPct.Value, 0.0, 100.0) : (healthy ? 100.0 : 22.0);
+            if (pct > 0.5)
+            {
+                var sweep = (float)(360.0 * pct / 100.0);
+                if (effHover > 0.05f) g.DrawArc(UiPaintCache.Pen(Color.FromArgb((int)(78 * effHover), ringColor), strokeW + 3.2f, roundCap: true), ringRect, -90f, sweep);
+                g.DrawArc(UiPaintCache.Pen(ringColor, strokeW, roundCap: true), ringRect, -90f, sweep);
+            }
         }
 
         // 5. Inner cute face or minimal ring percentage
@@ -507,15 +643,23 @@ internal sealed class ModeBadgeForm : Form
         var eyeDx = rad * 0.30f;
         var isLow = !healthy || (quotaPct.HasValue && quotaPct.Value <= 15.0);
 
-        // Rosy blush cheeks
-        var blushC = Color.FromArgb(palette.IsDark ? 120 : 145, 255, 138, 174);
-        var blushW = rad * 0.28f;
+        // Rosy blush cheeks (glow warmer on hover!)
+        var blushA = Math.Clamp((int)MathF.Round((palette.IsDark ? 120f : 145f) + effHover * 55f), 0, 235);
+        var blushC = Color.FromArgb(blushA, 255, 132, 172);
+        var blushW = rad * (0.28f + effHover * 0.04f);
         var blushH = rad * 0.16f;
         g.FillEllipse(UiPaintCache.Brush(blushC), cx - eyeDx - blushW * 0.72f, eyeY + rad * 0.15f, blushW, blushH);
         g.FillEllipse(UiPaintCache.Brush(blushC), cx + eyeDx - blushW * 0.28f, eyeY + rad * 0.15f, blushW, blushH);
 
-        // Expressive kawaii eyes
-        if (isLow)
+        // Expressive kawaii eyes (with natural periodic blinking!)
+        if (blinkT > 0.55f)
+        {
+            // Mid-blink closed kawaii lashes — —
+            var p = UiPaintCache.Pen(faceInk, Math.Max(1.6f, 1.8f * scale), roundCap: true);
+            g.DrawLine(p, cx - eyeDx - 3.2f * scale, eyeY + 0.5f * scale, cx - eyeDx + 3.2f * scale, eyeY + 0.5f * scale);
+            g.DrawLine(p, cx + eyeDx - 3.2f * scale, eyeY + 0.5f * scale, cx + eyeDx + 3.2f * scale, eyeY + 0.5f * scale);
+        }
+        else if (isLow)
         {
             // Sleepy / low-quota cute eyes (> <) + little sweatdrop
             var p = UiPaintCache.Pen(faceInk, Math.Max(1.5f, 1.7f * scale), roundCap: true);
@@ -528,18 +672,22 @@ internal sealed class ModeBadgeForm : Form
             // Happy smiling crescent eyes ◠ ◠
             var p = UiPaintCache.Pen(faceInk, Math.Max(1.7f, 1.9f * scale), roundCap: true);
             var ew = 6.2f * scale;
-            var eh = 5.4f * scale;
-            g.DrawArc(p, cx - eyeDx - ew / 2f, eyeY - eh / 2f, ew, eh, 195f, 150f);
-            g.DrawArc(p, cx + eyeDx - ew / 2f, eyeY - eh / 2f, ew, eh, 195f, 150f);
+            var eh = (5.4f * (1f - blinkT * 0.7f)) * scale;
+            g.DrawArc(p, cx - eyeDx - ew / 2f, eyeY - eh / 2f, ew, MathF.Max(1.2f, eh), 195f, 150f);
+            g.DrawArc(p, cx + eyeDx - ew / 2f, eyeY - eh / 2f, ew, MathF.Max(1.2f, eh), 195f, 150f);
         }
         else
         {
-            // Bright sparkly round eyes
+            // Bright sparkly round eyes (squish vertically as blink starts)
             var er = 2.6f * scale;
-            g.FillEllipse(UiPaintCache.Brush(faceInk), cx - eyeDx - er, eyeY - er, er * 2, er * 2);
-            g.FillEllipse(UiPaintCache.Brush(faceInk), cx + eyeDx - er, eyeY - er, er * 2, er * 2);
-            g.FillEllipse(UiPaintCache.Brush(Color.White), cx - eyeDx - er * 0.45f, eyeY - er * 0.65f, er * 0.8f, er * 0.8f);
-            g.FillEllipse(UiPaintCache.Brush(Color.White), cx + eyeDx - er * 0.45f, eyeY - er * 0.65f, er * 0.8f, er * 0.8f);
+            var eh = MathF.Max(1.2f, er * 2f * (1f - blinkT * 0.82f));
+            g.FillEllipse(UiPaintCache.Brush(faceInk), cx - eyeDx - er, eyeY - eh / 2f, er * 2, eh);
+            g.FillEllipse(UiPaintCache.Brush(faceInk), cx + eyeDx - er, eyeY - eh / 2f, er * 2, eh);
+            if (blinkT < 0.25f)
+            {
+                g.FillEllipse(UiPaintCache.Brush(Color.White), cx - eyeDx - er * 0.45f, eyeY - er * 0.65f, er * 0.8f, er * 0.8f);
+                g.FillEllipse(UiPaintCache.Brush(Color.White), cx + eyeDx - er * 0.45f, eyeY - er * 0.65f, er * 0.8f, er * 0.8f);
+            }
         }
 
         // Cute tiny nose & ω mouth
@@ -617,7 +765,7 @@ internal sealed class ModeBadgeForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { Region?.Dispose(); Region = null; }
+        if (disposing) { UiMotionClock.Cancel(this); _blinkScheduleTimer.Stop(); _blinkScheduleTimer.Dispose(); _orbBackBuffer?.Dispose(); _orbBackBuffer = null; Region?.Dispose(); Region = null; }
         base.Dispose(disposing);
     }
 }

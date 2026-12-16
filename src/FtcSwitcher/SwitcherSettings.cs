@@ -7,7 +7,7 @@ namespace FtcSwitcher;
 internal enum SwitcherAppTarget { Codex = 0, Antigravity = 1 }
 internal enum BadgeAnchorCorner { TitleBarRight = 0, TopLeft = 1, TopRight = 2, BottomRight = 3, BottomLeft = 4 }
 internal enum BadgeVisualMode { PillBar = 0, CuteOrb = 1 }
-internal enum OrbMascotKind { MochiCat = 0, StarBunny = 1, HoneyBear = 2, MinimalRing = 3 }
+internal enum OrbMascotKind { MochiCat = 0, StarBunny = 1, HoneyBear = 2, MinimalRing = 3, CustomAvatar = 4 }
 internal enum UiCornerStyle { CuteRound = 0, Refined = 1, Crisp = 2 }
 
 internal sealed class SwitcherSettings
@@ -70,6 +70,10 @@ internal sealed class SwitcherSettings
     public OrbMascotKind OrbMascot { get; set; } = OrbMascotKind.MochiCat;
     public UiCornerStyle CornerStyle { get; set; } = UiCornerStyle.CuteRound;
     public int UiWindowOpacityPercent { get; set; } = 98;
+    public bool OrbAlwaysVisible { get; set; } = true;
+    public int? OrbScreenX { get; set; }
+    public int? OrbScreenY { get; set; }
+    public AvatarRecipe? CustomAvatar { get; set; }
 
     public static string GetAppDataRoot(string? overrideRoot = null)
     {
@@ -107,6 +111,8 @@ internal sealed class SwitcherSettings
         }
     }
 
+    public static void ClearLoadCache() => LoadCache.Clear();
+
     public static string GetSettingsPath(string? appDataRoot = null) => Path.Combine(GetAppDataRoot(appDataRoot), "settings.json");
 
     public static SwitcherSettings Load(string? appDataRoot = null)
@@ -136,6 +142,7 @@ internal sealed class SwitcherSettings
             if (string.IsNullOrWhiteSpace(loaded.PreferredGatewayProviderId)) loaded.PreferredGatewayProviderId = "company-gw";
             if (string.IsNullOrWhiteSpace(loaded.UiThemePreset)) loaded.UiThemePreset = "cloud_cream";
             loaded.UiWindowOpacityPercent = Math.Clamp(loaded.UiWindowOpacityPercent <= 0 ? 98 : loaded.UiWindowOpacityPercent, 75, 100);
+            loaded.CustomAvatar?.Clamp();
             if (loaded.Version < 3) { loaded.PreferHotSwitchAntigravity = false; loaded.Version = 3; }
             return loaded;
         }
@@ -157,6 +164,7 @@ internal sealed class SwitcherSettings
 
     public void ResetBadgePlacement() { BadgeAnchor = BadgeAnchorCorner.TitleBarRight; BadgeOffsetXDip = DefaultTitleBarRightOffsetDip; BadgeOffsetYDip = DefaultTitleBarVerticalOffsetDip; }
     public void ResetAntigravityBadgePlacement() { AntigravityBadgeAnchor = BadgeAnchorCorner.TitleBarRight; AntigravityBadgeOffsetXDip = DefaultAntigravityTitleBarRightOffsetDip; AntigravityBadgeOffsetYDip = DefaultAntigravityTitleBarVerticalOffsetDip; }
+    public void ResetOrbPlacement() { OrbScreenX = null; OrbScreenY = null; }
     public void RememberModel(string modeKey, string? model) { if (!string.IsNullOrWhiteSpace(modeKey) && !string.IsNullOrWhiteSpace(model)) LastModelByMode[modeKey.Trim()] = model.Trim(); }
     public string? GetRememberedModel(string modeKey) => !string.IsNullOrWhiteSpace(modeKey) && LastModelByMode.TryGetValue(modeKey.Trim(), out var m) && !string.IsNullOrWhiteSpace(m) ? m : null;
 

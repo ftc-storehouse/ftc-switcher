@@ -22,6 +22,8 @@ internal sealed class TokenUsageForm : ModernFormBase
     private int _loadSeq, _modelScrollOffset;
     private int? _hoveredBucketIndex;
     private string? _hoverHitTag;
+    private float _chartAnimT = 1f;
+    private readonly object _chartAnimKey = new();
 
     private Rectangle _headerDragRect, _refreshBtnRect, _closeBtnRect, _kpiAreaRect, _chartCardRect, _chartPlotRect, _modelsCardRect, _shareBarRect, _modelsListRect;
     private readonly (TokenUsageSourceFilter Value, string Label, Rectangle Rect)[] _sourcePills = new (TokenUsageSourceFilter, string, Rectangle)[3];
@@ -49,17 +51,40 @@ internal sealed class TokenUsageForm : ModernFormBase
         Text = "FTC Switcher · Token 使用量统计";
 
         ApplyDpiSizeAndLayout();
-        Shown += (_, _) => { if (_report is null || _report.Source != _source || _report.Range != _range) _ = LoadUsageAsync(false); };
+        Shown += (_, _) =>
+        {
+            if (_report is null || _report.Source != _source || _report.Range != _range) _ = LoadUsageAsync(false);
+            else TriggerChartReveal();
+        };
+    }
+
+    private void TriggerChartReveal()
+    {
+        if (IsDisposed || !Visible || Location.X < -1000) { _chartAnimT = 1f; Invalidate(_chartCardRect); return; }
+        _chartAnimT = 0f;
+        UiMotionClock.Request(_chartAnimKey, dt =>
+        {
+            if (IsDisposed || !Visible) return false;
+            _chartAnimT = MathF.Min(1f, _chartAnimT + dt / 0.30f);
+            Invalidate(_chartCardRect);
+            return _chartAnimT < 1f;
+        });
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) UiMotionClock.Cancel(_chartAnimKey);
+        base.Dispose(disposing);
     }
 
     private int Dpi => DeviceDpi > 0 ? DeviceDpi : 96;
     private Font F(double px, bool bold = false) => UiPaintCache.PixelFont(px, bold, Dpi);
 
-    public void UpdatePalette(SwitcherPalette palette)
+    public void UpdatePalette(SwitcherPalette palette) => ApplyStyleUpdate(palette, GlobalCornerStyle, GlobalOpacityPercent);
+
+    public override void ApplyStyleUpdate(SwitcherPalette palette, UiCornerStyle cornerStyle, int opacityPercent)
     {
-        Palette = palette;
-        BackColor = palette.Surface; ForeColor = palette.TextPrimary;
-        if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
+        base.ApplyStyleUpdate(palette, cornerStyle, opacityPercent);
         Invalidate();
     }
 
@@ -151,7 +176,7 @@ internal sealed class TokenUsageForm : ModernFormBase
         if (_refreshBtnRect.Contains(pt) && !_isLoading) { _ = LoadUsageAsync(true); return; }
         foreach (var p in _sourcePills) if (p.Rect.Contains(pt)) { if (_source != p.Value) { _source = p.Value; _hoveredBucketIndex = null; _modelScrollOffset = 0; _ = LoadUsageAsync(false); } return; }
         foreach (var p in _rangePills) if (p.Rect.Contains(pt)) { if (_range != p.Value) { _range = p.Value; _hoveredBucketIndex = null; _modelScrollOffset = 0; _ = LoadUsageAsync(false); } return; }
-        foreach (var p in _metricPills) if (p.Rect.Contains(pt)) { if (_metric != p.Value) { _metric = p.Value; _hoveredBucketIndex = null; Invalidate(_chartCardRect); } return; }
+        foreach (var p in _metricPills) if (p.Rect.Contains(pt)) { if (_metric != p.Value) { _metric = p.Value; _hoveredBucketIndex = null; TriggerChartReveal(); } return; }
     }
 
     private string? HitTestInteractive(Point pt)
@@ -176,7 +201,7 @@ internal sealed class TokenUsageForm : ModernFormBase
             _report = res; _hoveredBucketIndex = null; _modelScrollOffset = 0;
         }
         catch { }
-        finally { if (!IsDisposed && seq == Volatile.Read(ref _loadSeq)) { _isLoading = false; Invalidate(); } }
+        finally { if (!IsDisposed && seq == Volatile.Read(ref _loadSeq)) { _isLoading = false; TriggerChartReveal(); Invalidate(); } }
     }
 
     private void ApplyDpiSizeAndLayout()
@@ -308,10 +333,11 @@ internal sealed class TokenUsageForm : ModernFormBase
         var barW = Math.Max(ScalePx(3), Math.Min(ScalePx(14), _chartPlotRect.Width / Math.Max(1, series.Count) - ScalePx(3)));
         var barBrush = UiPaintCache.Brush(Color.FromArgb(Palette.IsDark ? 42 : 34, accent));
         var actBarBrush = UiPaintCache.Brush(Color.FromArgb(Palette.IsDark ? 120 : 95, accent));
+        var ease = UiMotion.EaseOutCubic(_chartAnimT);
         for (var i = 0; i < series.Count; i++)
         {
             var x = series.Count == 1 ? _chartPlotRect.Left + _chartPlotRect.Width / 2f : _chartPlotRect.Left + (float)i / (series.Count - 1) * _chartPlotRect.Width;
-            var y = _chartPlotRect.Bottom - (float)(Math.Clamp(values[i] / yMax, 0, 1) * _chartPlotRect.Height);
+            var y = _chartPlotRect.Bottom - (float)(Math.Clamp(values[i] / yMax, 0, 1) * _chartPlotRect.Height * ease);
             pts[i] = new PointF(x, y);
             if (values[i] > 0) g.FillRectangle(_hoveredBucketIndex == i ? actBarBrush : barBrush, x - barW / 2f, y, barW, Math.Max(ScalePx(2), _chartPlotRect.Bottom - y));
         }

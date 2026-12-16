@@ -35,8 +35,8 @@ internal sealed class GatewayConfigStash
 internal static class CodexConfigService
 {
     private static readonly HashSet<string> GatewayOnlyRootKeys = new(StringComparer.Ordinal) { "disable_response_storage", "model_context_window", "model_auto_compact_token_limit", "model_catalog_json" };
-    private static readonly Regex KeyValueLineRegex = new(@"^(?<indent>\s*)(?<key>[A-Za-z0-9_-]+)\s*=\s*(?<rest>.+)$", RegexOptions.Compiled);
-    private static readonly Regex SectionHeaderRegex = new(@"^\s*\[(?:\[(?<arrayTable>[^\[\]]+)\]|(?<table>[^\[\]]+))\]\s*(?:#.*)?$", RegexOptions.Compiled);
+    private static readonly Regex KeyValueLineRegex = new(@"^(?<indent>\s*)(?<key>[A-Za-z0-9_-]+)\s*=\s*(?<rest>.+)$");
+    private static readonly Regex SectionHeaderRegex = new(@"^\s*\[(?:\[(?<arrayTable>[^\[\]]+)\]|(?<table>[^\[\]]+))\]\s*(?:#.*)?$");
     private static readonly ConcurrentDictionary<string, (long Ticks, long Len, GatewayConfigStash Stash)> StashCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static string ResolveCodexHome(string? overrideHome = null)

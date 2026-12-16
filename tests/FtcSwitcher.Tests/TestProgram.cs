@@ -3664,6 +3664,112 @@ internal static class TestProgram
         using var studioBmp = new Bitmap(studio.Width, studio.Height);
         studio.DrawToBitmap(studioBmp, new Rectangle(0, 0, studio.Width, studio.Height));
         Assert(studio.Width > 380 && studio.Height > 450, "外观样式工坊尺寸异常");
+
+        // 4. Unified rounded buttons, themed context menu renderer, and global live theme hot-reload
+        var copyBtn = typeof(AntigravityAddAccountForm).GetField("_copyOAuthUrlButton", priv)!.GetValue(addDlg);
+        Assert(copyBtn is ModernRoundedButton, "添加账号弹窗按钮应统一升级为 ModernRoundedButton");
+        using var testMenu = new ContextMenuStrip();
+        testMenu.Items.Add(new ToolStripMenuItem("demo-pro@example.com (PRO) · 5h 98%") { Checked = true });
+        testMenu.Items.Add(new ToolStripSeparator());
+        testMenu.Items.Add(new ToolStripMenuItem("🗂 打开账号管理中心 (卡片视图)…"));
+        testMenu.Items.Add(new ToolStripMenuItem("🔑 Token / JSON 批量导入账号…"));
+        ModernMenuStyling.Apply(testMenu, SwitcherPalette.SakuraMochi, UiCornerStyle.CuteRound);
+        Assert(testMenu.Renderer is ModernContextMenuRenderer, "弹出菜单应统一使用 ModernContextMenuRenderer");
+        Assert(!testMenu.ShowImageMargin, "弹出菜单应去除传统灰色左栏");
+
+        ModernFormBase.SetGlobalStyle(SwitcherPalette.MidnightBerry, UiCornerStyle.Refined, 96);
+        AssertEq(SwitcherPalette.MidnightBerry.Surface, addDlg.BackColor);
+        ModernFormBase.SetGlobalStyle(SwitcherPalette.CloudCream, UiCornerStyle.CuteRound, 98);
+
+        // 5. Menu weekly quota suffix (Antigravity dual/single weekly & Codex weekly) + Orb global persistence + UiMotion convergence
+        var nowU = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var dualAg = new AntigravityQuotaSnapshot(86, nowU + 3600, 61, nowU + 86400 * 3, 86, nowU + 3600, "PRO", null, false, null, DateTime.UtcNow,
+        [
+            new("gemini:5h", "5h", 86, nowU + 3600, "Gemini"),
+            new("gemini:weekly", "weekly", 61, nowU + 86400 * 3, "Gemini"),
+            new("claude:weekly", "weekly", 100, nowU + 86400 * 5, "Claude")
+        ]);
+        AssertEq("5h 86% · 周 G61%/C100%", dualAg.FormatMenuQuotaSuffix());
+        var sameAg = new AntigravityQuotaSnapshot(100, nowU + 3600, 100, nowU + 86400 * 3, 100, nowU + 3600, "PRO", null, false, null, DateTime.UtcNow,
+        [
+            new("gemini:weekly", "weekly", 100, nowU + 86400 * 3, "Gemini"),
+            new("claude:weekly", "weekly", 100, nowU + 86400 * 5, "Claude")
+        ]);
+        AssertEq("5h 100% · 周 100%", sameAg.FormatMenuQuotaSuffix());
+        var cxSnap = new AccountQuotaSnapshot(14, nowU + 3600, 28, nowU + 86400 * 4, true, null, DateTime.UtcNow, true);
+        AssertEq("5h 86% · 周 72%", cxSnap.FormatMenuQuotaSuffix());
+
+        reloaded.OrbAlwaysVisible = true;
+        reloaded.OrbScreenX = 1620;
+        reloaded.OrbScreenY = 240;
+        Assert(reloaded.TrySave(env.AppData), "保存全局悬浮球坐标应成功");
+        var orbLoaded = SwitcherSettings.Load(env.AppData);
+        Assert(orbLoaded.OrbAlwaysVisible && orbLoaded.OrbScreenX == 1620 && orbLoaded.OrbScreenY == 240, "全局悬浮球常驻开关与桌面坐标应持久化");
+
+        float springV = 0f, springVel = 0f;
+        for (var k = 0; k < 120; k++) UiMotion.Spring(ref springV, ref springVel, 1f, 420f, 26f, 0.016f);
+        Assert(MathF.Abs(springV - 1f) < 0.01f, $"弹簧动效收敛异常：{springV}");
+
+        // 6. Avatar Creator: Zoro preset, Look Code (FTC1:...) codec round-trip & corruption check, all 8 presets on 76x80 orb, and settings persistence
+        var zoro = AvatarPresets.CreateZoroSwordsman();
+        var zoroCode = AvatarCodeCodec.Encode(zoro);
+        Assert(zoroCode.StartsWith("FTC1:", StringComparison.Ordinal) && zoroCode.Length > 20, $"索隆样子码格式异常：{zoroCode}");
+        Assert(AvatarCodeCodec.TryDecode(zoroCode, out var decodedZoro, out var decodeErr) && decodedZoro is not null, $"索隆样子码解码失败：{decodeErr}");
+        AssertEq(zoro.Name, decodedZoro!.Name);
+        AssertEq(AvatarFrontHairStyle.SpikyShort, decodedZoro.FrontHair);
+        AssertEq(AvatarEyeState.LeftClosed, decodedZoro.EyeState);
+        AssertEq(AvatarMarkStyle.LeftEyeVerticalScar, decodedZoro.MarkStyle);
+        AssertEq(AvatarHeadgearStyle.ForeheadBandana, decodedZoro.Headgear);
+        AssertEq(AvatarEarAccessoryStyle.ZoroThreeGold, decodedZoro.EarAccessory);
+        AssertEq(AvatarBackPropStyle.ThreeKatanaHilts, decodedZoro.BackProp);
+        AssertEq("matcha_latte", decodedZoro.BundledThemePreset);
+
+        // Fine-tuned custom recipe round-trip + corrupted CRC rejection
+        var customZoro = zoro.Clone();
+        customZoro.MouthStyle = AvatarMouthStyle.BiteSwordHilt;
+        customZoro.BrowAngle = 18;
+        customZoro.EyeScale = 115;
+        customZoro.MarkOffsetX = 4;
+        var customCode = AvatarCodeCodec.Encode(customZoro);
+        Assert(AvatarCodeCodec.TryDecode(customCode, out var decodedCustom, out _) && decodedCustom is not null, "微调索隆样子码解码失败");
+        AssertEq(AvatarMouthStyle.BiteSwordHilt, decodedCustom!.MouthStyle);
+        AssertEq(18, decodedCustom.BrowAngle);
+        AssertEq(115, decodedCustom.EyeScale);
+        AssertEq(4, decodedCustom.MarkOffsetX);
+
+        var corrupted = customCode[..^1] + (customCode[^1] == 'A' ? 'B' : 'A');
+        Assert(!AvatarCodeCodec.TryDecode(corrupted, out _, out _), "篡改校验和的样子码应被拒绝");
+        Assert(!AvatarCodeCodec.TryDecode("INVALID:123", out _, out _), "非法前缀的样子码应被拒绝");
+
+        // All 8 avatar presets render cleanly inside 76x80 ModeBadgeForm with 4 corners strictly transparent
+        foreach (var preset in AvatarPresets.All)
+        {
+            badge.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 86%", true, false, SwitcherPalette.MatchaLatte, 96,
+                SwitcherAppTarget.Antigravity, BadgeVisualMode.CuteOrb, OrbMascotKind.CustomAvatar, 86, 98, preset);
+            Assert(badge.Width == 76 && badge.Height == 80, $"自定义捏脸悬浮球尺寸应为 76x80，实际：{badge.Size}");
+            using var pBmp = new Bitmap(badge.Width, badge.Height);
+            using var pg = Graphics.FromImage(pBmp);
+            pg.Clear(Color.Transparent);
+            badge.PaintOrbCanvas(pg, badge.Width, badge.Height);
+            Assert(pBmp.GetPixel(badge.Width / 2, badge.Height / 2).A > 0, $"捏脸模板({preset.Name})中心应有实体像素");
+            Assert(pBmp.GetPixel(0, 0).A == 0 && pBmp.GetPixel(badge.Width - 1, 0).A == 0
+                && pBmp.GetPixel(0, badge.Height - 1).A == 0 && pBmp.GetPixel(badge.Width - 1, badge.Height - 1).A == 0,
+                $"捏脸模板({preset.Name})四角必须全透明无裁切白边");
+        }
+
+        // Settings persistence for CustomAvatar + switching all 7 studio sub-tabs
+        reloaded.OrbMascot = OrbMascotKind.CustomAvatar;
+        reloaded.CustomAvatar = customZoro.Clone();
+        Assert(reloaded.TrySave(env.AppData), "保存自定义捏脸配置失败");
+        var avatarReloaded = SwitcherSettings.Load(env.AppData);
+        AssertEq(OrbMascotKind.CustomAvatar, avatarReloaded.OrbMascot);
+        Assert(avatarReloaded.CustomAvatar is not null, "重载后 CustomAvatar 不应为空");
+        AssertEq(AvatarMouthStyle.BiteSwordHilt, avatarReloaded.CustomAvatar!.MouthStyle);
+
+        for (var tabIdx = 0; tabIdx < 7; tabIdx++) studio.SelectAvatarSubTab(tabIdx);
+        studio.SelectMainTab(1);
+        studio.SelectMainTab(0);
+        Assert(ProcessMemoryTrimmer.TrimIdleMemory(force: true), "空闲内存回收器应执行成功");
     }
 
     private static void RenderRedesignShowcase(string outPath)
@@ -3741,7 +3847,17 @@ internal static class TestProgram
         ModeBadgeForm.PaintOrbMascot(g, minRect, OrbMascotKind.MinimalRing, 79, "79%", SwitcherPalette.TaroMist.AccentAntigravity, SwitcherPalette.TaroMist, true, false, false, 96);
 
         var studioPath = Path.Combine(Path.GetDirectoryName(outPath)!, "style-studio.png");
-        var stSettings = new SwitcherSettings { UiThemePreset = "sakura_mochi", BadgeStyle = BadgeVisualMode.CuteOrb, OrbMascot = OrbMascotKind.MochiCat };
+        var zoroRecipe = AvatarPresets.CreateZoroSwordsman();
+        var stSettings = new SwitcherSettings
+        {
+            UiThemePreset = "matcha_latte",
+            UiCustomAccentHex = "#16A34A",
+            BadgeStyle = BadgeVisualMode.CuteOrb,
+            OrbMascot = OrbMascotKind.CustomAvatar,
+            CornerStyle = UiCornerStyle.Refined,
+            UiWindowOpacityPercent = 100,
+            CustomAvatar = zoroRecipe.Clone()
+        };
         using (var studio = new StyleStudioForm(stSettings, SwitcherPalette.FromSettings(stSettings), () => { }))
         {
             studio.StartPosition = FormStartPosition.Manual;
@@ -3751,7 +3867,53 @@ internal static class TestProgram
             using var sb = new Bitmap(studio.Width, studio.Height);
             studio.DrawToBitmap(sb, new Rectangle(0, 0, studio.Width, studio.Height));
             sb.Save(studioPath, System.Drawing.Imaging.ImageFormat.Png);
+
+            studio.SelectAvatarSubTab(6);
+            Application.DoEvents();
+            using var sb2 = new Bitmap(studio.Width, studio.Height);
+            studio.DrawToBitmap(sb2, new Rectangle(0, 0, studio.Width, studio.Height));
+            sb2.Save(Path.Combine(Path.GetDirectoryName(outPath)!, "style-studio-finetune.png"), System.Drawing.Imaging.ImageFormat.Png);
         }
+
+        // Render Avatar Presets Showcase Grid (all 8 presets + Zoro biting-sword variant, large + 1:1 76x80 orb)
+        var gridItems = new List<AvatarRecipe>(AvatarPresets.All);
+        var zoro3Sword = AvatarPresets.CreateZoroSwordsman();
+        zoro3Sword.Name = "索隆·三刀流咬刀";
+        zoro3Sword.MouthStyle = AvatarMouthStyle.BiteSwordHilt;
+        gridItems.Insert(1, zoro3Sword);
+
+        using (var gridBmp = new Bitmap(960, 740))
+        using (var gg = Graphics.FromImage(gridBmp))
+        {
+            gg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            gg.Clear(Color.FromArgb(241, 246, 252));
+            for (var i = 0; i < gridItems.Count; i++)
+            {
+                int col = i % 3, row = i / 3;
+                int bx = 24 + col * 310, by = 20 + row * 238;
+                var rec = gridItems[i];
+                var cardRect = new Rectangle(bx, by, 294, 222);
+                UiPaintCache.DrawRounded(gg, cardRect, Color.White, Color.FromArgb(215, 226, 239), 14);
+                AvatarRenderer.PaintAvatarOrb(gg, new RectangleF(bx + 28, by + 34, 136, 136), rec, 86, "86%",
+                    SwitcherPalette.MatchaLatte.AccentAntigravity, SwitcherPalette.CloudCream, true, false, false, 96);
+
+                // Right side: real 76x80 desktop orb render on dark chip
+                UiPaintCache.DrawRounded(gg, new Rectangle(bx + 188, by + 56, 88, 92), Color.FromArgb(22, 30, 46), Color.Transparent, 12);
+                using var badgePrev = new ModeBadgeForm();
+                badgePrev.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 86%", true, false, SwitcherPalette.CloudCream, 96,
+                    SwitcherAppTarget.Antigravity, BadgeVisualMode.CuteOrb, OrbMascotKind.CustomAvatar, 86, 100, rec);
+                using var orbShot = new Bitmap(badgePrev.Width, badgePrev.Height);
+                using (var og2 = Graphics.FromImage(orbShot)) { og2.Clear(Color.Transparent); badgePrev.PaintOrbCanvas(og2, badgePrev.Width, badgePrev.Height); }
+                gg.DrawImage(orbShot, bx + 194, by + 62);
+
+                UiTypography.DrawCrispText(gg, rec.Name, UiPaintCache.PixelFont(13, true, 96),
+                    new Rectangle(bx + 14, by + 188, 266, 24), Color.FromArgb(30, 41, 59), Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
+            gridBmp.Save(Path.Combine(Path.GetDirectoryName(outPath)!, "avatar-presets-grid.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+        Console.WriteLine($"ZORO_LOOK_CODE={AvatarCodeCodec.Encode(zoroRecipe)}");
+        Console.WriteLine($"ZORO_BITE_CODE={AvatarCodeCodec.Encode(zoro3Sword)}");
 
         var multiPath = Path.Combine(Path.GetDirectoryName(outPath)!, "multi-tab.png");
         var mSettings = new SwitcherSettings { UiThemePreset = "cloud_cream", BadgeStyle = BadgeVisualMode.CuteOrb, CornerStyle = UiCornerStyle.CuteRound };
@@ -3765,6 +3927,70 @@ internal static class TestProgram
             using (var mpe = new PaintEventArgs(mg, new Rectangle(0, 0, mb.Width, mb.Height)))
                 typeof(SwitcherFlyoutForm).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(mFly, [mpe]);
             mb.Save(multiPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        // Render unified AntigravityAddAccountForm (CloudCream + SakuraMochi) & ModernContextMenuRenderer + MultiInstanceManagerForm
+        var unifiedDir = Path.GetDirectoryName(outPath)!;
+        using (var addEnv = new TestEnv(null))
+        {
+            var s1 = new SwitcherSettings { UiThemePreset = "cloud_cream", CornerStyle = UiCornerStyle.CuteRound, UiWindowOpacityPercent = 100 };
+            var p1 = SwitcherPalette.FromSettings(s1);
+            ModernFormBase.SetGlobalStyle(p1, s1.CornerStyle, 100);
+            using var d1 = new AntigravityAddAccountForm(s1, p1, AddAccountTab.OAuth, appDataOverride: addEnv.AppData);
+            d1.StartPosition = FormStartPosition.Manual; d1.Location = new Point(-2400, -2400); d1.Show(); Application.DoEvents();
+            using var b1 = new Bitmap(d1.Width, d1.Height); d1.DrawToBitmap(b1, new Rectangle(0, 0, d1.Width, d1.Height));
+
+            var s2 = new SwitcherSettings { UiThemePreset = "sakura_mochi", CornerStyle = UiCornerStyle.CuteRound, UiWindowOpacityPercent = 100 };
+            var p2 = SwitcherPalette.FromSettings(s2);
+            ModernFormBase.SetGlobalStyle(p2, s2.CornerStyle, 100);
+            using var d2 = new AntigravityAddAccountForm(s2, p2, AddAccountTab.OAuth, appDataOverride: addEnv.AppData);
+            d2.StartPosition = FormStartPosition.Manual; d2.Location = new Point(-2400, -2400); d2.Show(); Application.DoEvents();
+            using var b2 = new Bitmap(d2.Width, d2.Height); d2.DrawToBitmap(b2, new Rectangle(0, 0, d2.Width, d2.Height));
+
+            using var addCmp = new Bitmap(b1.Width + b2.Width + 36, Math.Max(b1.Height, b2.Height) + 24);
+            using (var ag = Graphics.FromImage(addCmp))
+            {
+                ag.Clear(Color.FromArgb(228, 234, 244));
+                ag.DrawImage(b1, 12, 12);
+                ag.DrawImage(b2, b1.Width + 24, 12);
+            }
+            addCmp.Save(Path.Combine(unifiedDir, "unified-add-account.png"), System.Drawing.Imaging.ImageFormat.Png);
+
+            // Render themed ContextMenuStrip + MultiInstanceManagerForm side by side
+            ModernFormBase.SetGlobalStyle(p1, s1.CornerStyle, 100);
+            using var menu = new ContextMenuStrip();
+            menu.Items.Add(new ToolStripMenuItem("demo-pro@example.com (PRO) · 5h 86% · 周 G61%/C100%") { Checked = true });
+            menu.Items.Add(new ToolStripMenuItem("user2@example.com (PRO) · 5h 100% · 周 100%"));
+            menu.Items.Add(new ToolStripMenuItem("user3@example.com (PRO) · 5h 92% · 周 G84%/C100%"));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("🗂 打开账号管理中心 (卡片视图)…"));
+            menu.Items.Add(new ToolStripMenuItem("🔄 检测全部反重力账号额度"));
+            var sub = new ToolStripMenuItem("🚀 多开指定反重力账号窗口"); sub.DropDownItems.Add("demo-pro@example.com"); menu.Items.Add(sub);
+            menu.Items.Add(new ToolStripMenuItem("🔑 Token / JSON 批量导入账号…"));
+            menu.Items.Add(new ToolStripMenuItem("🌐 Google OAuth 浏览器授权新增…"));
+            menu.Items.Add(new ToolStripMenuItem("📥 扫描本机反重力客户端导入"));
+            menu.Items.Add(new ToolStripMenuItem("⚡ 启动 Gemini 额度接力台…"));
+            menu.Items.Add(new ToolStripMenuItem("移除已存反重力账号"));
+            ModernMenuStyling.Apply(menu, p1, s1.CornerStyle);
+            menu.Show(new Point(-2000, -2000));
+            Application.DoEvents();
+            using var menuBmp = new Bitmap(Math.Max(1, menu.Width), Math.Max(1, menu.Height));
+            menu.DrawToBitmap(menuBmp, new Rectangle(0, 0, menuBmp.Width, menuBmp.Height));
+            menu.Close();
+
+            using var multiDlg = new MultiInstanceManagerForm(s1, p1, addEnv.CodexHome, addEnv.AppData);
+            multiDlg.StartPosition = FormStartPosition.Manual; multiDlg.Location = new Point(-2400, -2400); multiDlg.Show(); Application.DoEvents();
+            using var multiBmp = new Bitmap(multiDlg.Width, multiDlg.Height);
+            multiDlg.DrawToBitmap(multiBmp, new Rectangle(0, 0, multiDlg.Width, multiDlg.Height));
+
+            using var mmCmp = new Bitmap(menuBmp.Width + multiBmp.Width + 36, Math.Max(menuBmp.Height, multiBmp.Height) + 24);
+            using (var mg2 = Graphics.FromImage(mmCmp))
+            {
+                mg2.Clear(Color.FromArgb(228, 234, 244));
+                mg2.DrawImage(menuBmp, 12, 12);
+                mg2.DrawImage(multiBmp, menuBmp.Width + 24, 12);
+            }
+            mmCmp.Save(Path.Combine(unifiedDir, "unified-menu-and-multi.png"), System.Drawing.Imaging.ImageFormat.Png);
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);

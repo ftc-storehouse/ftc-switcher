@@ -85,25 +85,25 @@ internal sealed class MobileAgentSessionManager : IDisposable
 {
     private const int MaxLogEntriesPerSession = 600;
     private const int MaxTextPerEntry = 16000;
-    private static readonly Regex AnsiEscapeRx = new(@"\x1B\[[0-9;?]*[ -/]*[@-~]", RegexOptions.Compiled);
+    private static readonly Regex AnsiEscapeRx = new(@"\x1B\[[0-9;?]*[ -/]*[@-~]");
     private static readonly JsonSerializerOptions CompactJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    private static readonly HttpClient FastStreamHttp = new(new SocketsHttpHandler
+    private static readonly Lazy<HttpClient> FastStreamHttp = new(() => new(new SocketsHttpHandler
     {
         ConnectTimeout = TimeSpan.FromSeconds(8),
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         PooledConnectionIdleTimeout = TimeSpan.FromMinutes(3),
         UseProxy = false, // Local LAN gateway (e.g. 192.168.1.4:4000) should never detour through system proxy
         AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-    }) { Timeout = TimeSpan.FromMinutes(5) };
+    }) { Timeout = TimeSpan.FromMinutes(5) });
 
-    private static readonly HttpClient FastStreamHttpProxy = new(new SocketsHttpHandler
+    private static readonly Lazy<HttpClient> FastStreamHttpProxy = new(() => new(new SocketsHttpHandler
     {
         ConnectTimeout = TimeSpan.FromSeconds(10),
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         UseProxy = true,
         AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-    }) { Timeout = TimeSpan.FromMinutes(5) };
+    }) { Timeout = TimeSpan.FromMinutes(5) });
 
     private static readonly string[] DshTurboDisabledPlugins =
     [
@@ -510,7 +510,7 @@ internal sealed class MobileAgentSessionManager : IDisposable
         var sw = Stopwatch.StartNew();
         long firstTokenMs = 0;
         var model = string.IsNullOrWhiteSpace(session.Model) ? ep.DefaultModel : session.Model.Trim();
-        var client = IsLocalOrLanUrl(ep.BaseUrl) ? FastStreamHttp : FastStreamHttpProxy;
+        var client = IsLocalOrLanUrl(ep.BaseUrl) ? FastStreamHttp.Value : FastStreamHttpProxy.Value;
         var endpoint = ep.BaseUrl.TrimEnd('/') + "/chat/completions";
 
         try

@@ -25,7 +25,7 @@ internal static class CodexDesktopController
 {
     private const string DefaultCodexAumid = "OpenAI.Codex_2p2nqsd0c76g0!App";
     private static readonly ConcurrentDictionary<uint, (long Tick, bool IsUi, bool IsPkg)> ProcessKindCache = new();
-    private static readonly Regex ThreadIdFromPathRegex = new(@"(?<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$", RegexOptions.Compiled);
+    private static readonly Regex ThreadIdFromPathRegex = new(@"(?<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$");
 
     public static void MoveTopMostNoActivate(IntPtr hwnd, int x, int y) => DesktopWin32.MoveTopMostNoActivate(hwnd, x, y);
 

@@ -29,7 +29,15 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     private bool _isBusy, _suppressAutoClose, _mobileRemoteRunning;
     private bool _codexAutoRestartChecked = true, _codexAutoFailoverChecked = true, _agAutoRestartChecked = true, _agAutoFailoverChecked = true;
     private BadgeVisualMode _badgeStyle = BadgeVisualMode.PillBar;
-    private UiCornerStyle _cornerStyle = UiCornerStyle.CuteRound;
+
+    // Fluid motion state (zero idle CPU when hidden/settled via UiMotionClock)
+    private HoverZone _pressedZone = HoverZone.None;
+    private float _tabSliderPos = 1f, _tabSliderVel;
+    private float _ringRevealT = 1f, _sparkRevealT = 1f;
+    private float _refreshSpinDeg, _mobilePulseRad;
+    private float _entranceT = 1f;
+    private int _entranceTargetY;
+    private double _targetOpacity = 0.98;
 
     // Preserved private fields (also inspected by automated layout & hit-test suite)
     private Rectangle _orbToggleRect, _styleStudioRect, _mobileRemoteRect, _accountManagerRect, _refreshRect;
@@ -48,9 +56,70 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         DragHeaderHeight = 0; // Custom header drag handled cleanly in OnMouseDown
+        AnimateEntrance = false; // Custom anchored slide-up + fade handled in ShowAnchored
         FallbackCornerRadius = 16;
         AllowEscapeClose = false;
         Size = new Size(336, 366);
+    }
+
+    private void RequestFlyoutMotion()
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible) return;
+        UiMotionClock.Request(this, StepFlyoutMotion);
+    }
+
+    private bool StepFlyoutMotion(float dt)
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible) return false;
+        var alive = false;
+
+        if (_entranceT < 1f)
+        {
+            _entranceT = MathF.Min(1f, _entranceT + dt / 0.17f);
+            var ease = UiMotion.EaseOutCubic(_entranceT);
+            Opacity = Math.Min(_targetOpacity, Math.Max(0.08, _targetOpacity * ease));
+            var yOff = (int)MathF.Round((1f - ease) * ScalePx(7));
+            var nextY = _entranceTargetY + yOff;
+            if (Top != nextY) Top = nextY;
+            if (_entranceT < 1f) alive = true;
+            else { Opacity = _targetOpacity; if (Top != _entranceTargetY) Top = _entranceTargetY; }
+        }
+
+        if (UiMotion.Spring(ref _tabSliderPos, ref _tabSliderVel, (int)_activeTab, 430f, 26f, dt, 0.002f))
+        {
+            alive = true;
+            Invalidate(_tabBarRect);
+        }
+
+        if (_ringRevealT < 1f)
+        {
+            _ringRevealT = MathF.Min(1f, _ringRevealT + dt / 0.30f);
+            alive = true;
+            Invalidate(_card1Rect);
+        }
+
+        if (_sparkRevealT < 1f)
+        {
+            _sparkRevealT = MathF.Min(1f, _sparkRevealT + dt / 0.28f);
+            alive = true;
+            if (!_usageStripRect.IsEmpty) Invalidate(_usageStripRect);
+        }
+
+        if (_isBusy)
+        {
+            _refreshSpinDeg = (_refreshSpinDeg + 360f * dt) % 360f;
+            alive = true;
+            Invalidate(_refreshRect);
+        }
+
+        if (_mobileRemoteRunning)
+        {
+            _mobilePulseRad = (_mobilePulseRad + 3.2f * dt) % (MathF.PI * 2f);
+            alive = true;
+            Invalidate(_mobileRemoteRect);
+        }
+
+        return alive;
     }
 
     public FlyoutSectionTab ActiveTab => _activeTab;
@@ -92,8 +161,6 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private int Dpi => DeviceDpi > 0 ? DeviceDpi : 96;
     private Font F(double px, bool bold = false) => UiPaintCache.PixelFont(px, bold, Dpi);
-    private int CardR => ScalePx(UiStyleMetrics.CardRadius(_cornerStyle));
-    private int BtnR => ScalePx(UiStyleMetrics.ButtonRadius(_cornerStyle));
 
     public void SelectTab(FlyoutSectionTab tab, bool notify = false)
     {
@@ -101,8 +168,22 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         _activeTab = tab;
         _bannerFeedback = null;
         _hoverZone = HoverZone.None;
+        _pressedZone = HoverZone.None;
         _hoveredUsageRangeIndex = -1;
         ApplyDpiLayout();
+        if (Visible && IsHandleCreated)
+        {
+            _ringRevealT = 0f;
+            _sparkRevealT = 0f;
+            RequestFlyoutMotion();
+        }
+        else
+        {
+            _tabSliderPos = (int)tab;
+            _tabSliderVel = 0f;
+            _ringRevealT = 1f;
+            _sparkRevealT = 1f;
+        }
         Invalidate();
         if (notify) ActiveTabChanged?.Invoke(this, tab);
     }
@@ -129,8 +210,8 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         Palette = palette;
         _isBusy = isBusy;
         _badgeStyle = settings.BadgeStyle;
-        _cornerStyle = settings.CornerStyle;
-        FallbackCornerRadius = UiStyleMetrics.CardRadius(_cornerStyle);
+        CornerStyle = settings.CornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
         _codexAutoRestartChecked = settings.AutoRestartDesktop;
         _codexAutoFailoverChecked = settings.AutoFailoverOnQuotaZero;
         _agAutoRestartChecked = settings.AutoRestartAntigravity;
@@ -146,10 +227,11 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         }
 
         BackColor = palette.Surface;
-        var targetOpacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
-        if (Math.Abs(Opacity - targetOpacity) > 0.005) Opacity = targetOpacity;
+        _targetOpacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
+        if (_entranceT >= 1f && Math.Abs(Opacity - _targetOpacity) > 0.005) Opacity = _targetOpacity;
         if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         ApplyDpiLayout();
+        if (Visible && (_isBusy || _mobileRemoteRunning)) RequestFlyoutMotion();
         Invalidate();
     }
 
@@ -157,6 +239,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     {
         _bannerFeedback = null;
         _hoverZone = HoverZone.None;
+        _pressedZone = HoverZone.None;
         _hoveredUsageRangeIndex = -1;
         ApplyDpiLayout();
         var screen = Screen.FromRectangle(anchor).WorkingArea;
@@ -165,10 +248,18 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         var gap = ScalePx(6);
         var y = anchor.Bottom + gap + Height > screen.Bottom - 8 ? anchor.Top - Height - gap : anchor.Bottom + gap;
         y = Math.Clamp(y, screen.Top + 8, Math.Max(screen.Top + 8, screen.Bottom - Height - 8));
-        Location = new Point(x, y);
+        _entranceTargetY = y;
+        _entranceT = 0f;
+        _ringRevealT = 0f;
+        _sparkRevealT = 0f;
+        _tabSliderPos = (int)_activeTab;
+        _tabSliderVel = 0f;
+        Opacity = 0.08;
+        Location = new Point(x, y + ScalePx(7));
         if (!Visible) Show();
         Activate();
         Focus();
+        RequestFlyoutMotion();
     }
 
     public void ShowNearCursor()
@@ -352,7 +443,17 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         // Allow smooth dragging of the compact flyout itself from its header title area or empty margins!
         var z = HitTestZone(e.Location);
         if (z == HoverZone.None && e.Y < _tabBarRect.Top)
+        {
             BeginWindowDrag();
+            return;
+        }
+        if (z != _pressedZone)
+        {
+            var prev = _pressedZone;
+            _pressedZone = z;
+            InvalidateZone(prev);
+            InvalidateZone(z);
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -378,18 +479,27 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverZone == HoverZone.None && _hoveredUsageRangeIndex == -1) return;
+        if (_hoverZone == HoverZone.None && _pressedZone == HoverZone.None && _hoveredUsageRangeIndex == -1) return;
         var prev = _hoverZone;
+        var prevP = _pressedZone;
         _hoverZone = HoverZone.None;
+        _pressedZone = HoverZone.None;
         _hoveredUsageRangeIndex = -1;
         Cursor = Cursors.Default;
         InvalidateZone(prev);
+        InvalidateZone(prevP);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
+        if (_pressedZone != HoverZone.None)
+        {
+            var prevP = _pressedZone;
+            _pressedZone = HoverZone.None;
+            InvalidateZone(prevP);
+        }
         var z = HitTestZone(e.Location);
         if (z == HoverZone.TabCodex) { SelectTab(FlyoutSectionTab.Codex, true); return; }
         if (z == HoverZone.TabAntigravity) { SelectTab(FlyoutSectionTab.Antigravity, true); return; }
@@ -402,6 +512,8 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
             if (idx >= 0 && _usageRangePills[idx].Value != _usageRange)
             {
                 _usageRange = _usageRangePills[idx].Value;
+                _sparkRevealT = 0f;
+                RequestFlyoutMotion();
                 Invalidate(_usageStripRect);
                 TokenUsageRangeChanged?.Invoke(this, _usageRange);
             }
@@ -499,10 +611,11 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
                 Palette.TextPrimary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
             DrawHeaderIconBtn(g, _orbToggleRect, _hoverZone == HoverZone.OrbToggle, _badgeStyle == BadgeVisualMode.CuteOrb, accent,
-                (gr, r, c) => { if (_badgeStyle == BadgeVisualMode.CuteOrb) UiIcons.Pill(gr, r, c); else UiIcons.Orb(gr, r, c); });
-            DrawHeaderIconBtn(g, _styleStudioRect, _hoverZone == HoverZone.StyleStudio, false, accent, UiIcons.PaletteBrush);
-            DrawHeaderIconBtn(g, _mobileRemoteRect, _hoverZone == HoverZone.MobileRemote, _mobileRemoteRunning, Palette.HealthyDot, UiIcons.MobilePhone, showLiveDot: _mobileRemoteRunning);
-            DrawHeaderIconBtn(g, _refreshRect, _hoverZone == HoverZone.Refresh, _isBusy, accent, UiIcons.Refresh);
+                (gr, r, c) => { if (_badgeStyle == BadgeVisualMode.CuteOrb) UiIcons.Pill(gr, r, c); else UiIcons.Orb(gr, r, c); }, pressed: _pressedZone == HoverZone.OrbToggle);
+            DrawHeaderIconBtn(g, _styleStudioRect, _hoverZone == HoverZone.StyleStudio, false, accent, UiIcons.PaletteBrush, pressed: _pressedZone == HoverZone.StyleStudio);
+            DrawHeaderIconBtn(g, _mobileRemoteRect, _hoverZone == HoverZone.MobileRemote, _mobileRemoteRunning, Palette.HealthyDot, UiIcons.MobilePhone, showLiveDot: _mobileRemoteRunning, pressed: _pressedZone == HoverZone.MobileRemote);
+            DrawHeaderIconBtn(g, _refreshRect, _hoverZone == HoverZone.Refresh, _isBusy, accent,
+                (gr, r, c) => UiIcons.RefreshRotated(gr, r, c, _isBusy ? _refreshSpinDeg : 0f), pressed: _pressedZone == HoverZone.Refresh);
         }
 
         if (clip.IntersectsWith(_tabBarRect)) DrawSegmentedTabBar(g);
@@ -512,17 +625,23 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         else PaintMultiInstanceSection(g, clip);
     }
 
-    private void DrawHeaderIconBtn(Graphics g, Rectangle rect, bool hovered, bool active, Color accent, Action<Graphics, Rectangle, Color> drawIcon, bool showLiveDot = false)
+    private void DrawHeaderIconBtn(Graphics g, Rectangle rect, bool hovered, bool active, Color accent, Action<Graphics, Rectangle, Color> drawIcon, bool showLiveDot = false, bool pressed = false)
     {
+        var drawRect = pressed ? new Rectangle(rect.X, rect.Y + 1, rect.Width, rect.Height - 1) : rect;
         var bg = active ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground);
         var border = active || hovered ? Color.FromArgb(active ? 140 : 95, accent) : Palette.Border;
-        UiPaintCache.DrawRounded(g, rect, bg, border, ScalePx(8), Math.Max(1f, Dpi / 96f));
+        UiPaintCache.DrawRounded(g, drawRect, bg, border, ScalePx(8), Math.Max(1f, Dpi / 96f));
         var iconC = active || hovered ? accent : Palette.TextSecondary;
-        drawIcon(g, rect, iconC);
+        drawIcon(g, drawRect, iconC);
         if (showLiveDot)
         {
             var d = ScalePx(5);
-            g.FillEllipse(UiPaintCache.Brush(Palette.HealthyDot), rect.Right - d - ScalePx(2), rect.Top + ScalePx(2), d, d);
+            var dx = drawRect.Right - d - ScalePx(2);
+            var dy = drawRect.Top + ScalePx(2);
+            var pulse = 0.5f + 0.5f * MathF.Sin(_mobilePulseRad);
+            var halo = ScalePx(2);
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb((int)(45 + 90 * pulse), Palette.HealthyDot)), dx - halo, dy - halo, d + halo * 2, d + halo * 2);
+            g.FillEllipse(UiPaintCache.Brush(Palette.HealthyDot), dx, dy, d, d);
         }
     }
 
@@ -530,16 +649,42 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     {
         var track = Palette.GetTrackBackground();
         UiPaintCache.DrawRounded(g, _tabBarRect, track, Palette.Border, ScalePx(10), Math.Max(1f, Dpi / 96f));
+
+        // Spring-sliding active tab pill!
+        var t = Math.Clamp(_tabSliderPos, 0f, 2f);
+        Rectangle pillRect;
+        Color pillColor;
+        if (t <= 1f)
+        {
+            pillRect = new Rectangle(
+                (int)MathF.Round(UiMotion.Lerp(_tabCodexRect.X, _tabAgRect.X, t)),
+                _tabCodexRect.Y,
+                (int)MathF.Round(UiMotion.Lerp(_tabCodexRect.Width, _tabAgRect.Width, t)),
+                _tabCodexRect.Height);
+            pillColor = UiMotion.LerpColor(Palette.AccentAccount, Palette.AccentAntigravity, t);
+        }
+        else
+        {
+            var u = t - 1f;
+            pillRect = new Rectangle(
+                (int)MathF.Round(UiMotion.Lerp(_tabAgRect.X, _tabMultiRect.X, u)),
+                _tabAgRect.Y,
+                (int)MathF.Round(UiMotion.Lerp(_tabAgRect.Width, _tabMultiRect.Width, u)),
+                _tabAgRect.Height);
+            pillColor = UiMotion.LerpColor(Palette.AccentAntigravity, Palette.AccentGateway, u);
+        }
+        UiPaintCache.DrawRounded(g, pillRect, pillColor, Color.Transparent, ScalePx(7));
+
         var running = _instances.Count(i => i.IsRunning);
-        DrawTabPill(g, _tabCodexRect, "Codex", _activeTab == FlyoutSectionTab.Codex, _hoverZone == HoverZone.TabCodex, Palette.AccentAccount, _codexStatus?.IsCurrentModeHealthy ?? true, track);
-        DrawTabPill(g, _tabAgRect, "反重力", _activeTab == FlyoutSectionTab.Antigravity, _hoverZone == HoverZone.TabAntigravity, Palette.AccentAntigravity, _agStatus?.IsHealthy ?? false, track);
-        DrawTabPill(g, _tabMultiRect, running > 0 ? $"多开 ({running})" : "多开", _activeTab == FlyoutSectionTab.MultiInstance, _hoverZone == HoverZone.TabMultiInstance, Palette.AccentGateway, running > 0, track);
+        DrawTabPill(g, _tabCodexRect, "Codex", _activeTab == FlyoutSectionTab.Codex, _hoverZone == HoverZone.TabCodex, Palette.AccentAccount, _codexStatus?.IsCurrentModeHealthy ?? true, track, pillColor);
+        DrawTabPill(g, _tabAgRect, "反重力", _activeTab == FlyoutSectionTab.Antigravity, _hoverZone == HoverZone.TabAntigravity, Palette.AccentAntigravity, _agStatus?.IsHealthy ?? false, track, pillColor);
+        DrawTabPill(g, _tabMultiRect, running > 0 ? $"多开 ({running})" : "多开", _activeTab == FlyoutSectionTab.MultiInstance, _hoverZone == HoverZone.TabMultiInstance, Palette.AccentGateway, running > 0, track, pillColor);
     }
 
-    private void DrawTabPill(Graphics g, Rectangle rect, string label, bool active, bool hovered, Color accent, bool healthy, Color trackBg)
+    private void DrawTabPill(Graphics g, Rectangle rect, string label, bool active, bool hovered, Color accent, bool healthy, Color trackBg, Color activePillColor)
     {
-        var bg = active ? accent : (hovered ? Palette.CardHover : trackBg);
-        if (active || hovered) UiPaintCache.DrawRounded(g, rect, bg, Color.Transparent, ScalePx(7));
+        var bg = active ? activePillColor : (hovered ? Palette.CardHover : trackBg);
+        if (!active && hovered) UiPaintCache.DrawRounded(g, rect, bg, Color.Transparent, ScalePx(7));
         var font = F(11.5, active);
         var dotSz = ScalePx(5);
         var textSz = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
@@ -605,12 +750,14 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         float slotW = (_card1Rect.Width - ScalePx(16)) / (float)count;
         float startX = _card1Rect.Left + ScalePx(8);
 
+        var ease = UiMotion.EaseOutCubic(_ringRevealT);
         for (var i = 0; i < count; i++)
         {
             var r = rings[i];
             var rx = startX + i * slotW + (slotW - dia) / 2f;
             var ringColor = UiRings.QuotaToneColor(r.Pct, r.Accent, Palette);
-            UiRings.DrawQuotaRing(g, new RectangleF(rx, areaTop, dia, dia), r.Pct, ringColor, track, Palette.CardBackground, r.Center, r.Title, r.Sub, Palette, Dpi, stroke);
+            var animatedPct = r.Pct.HasValue ? r.Pct.Value * ease : (double?)null;
+            UiRings.DrawQuotaRing(g, new RectangleF(rx, areaTop, dia, dia), animatedPct, ringColor, track, Palette.CardBackground, r.Center, r.Title, r.Sub, Palette, Dpi, stroke);
         }
     }
 
@@ -765,15 +912,18 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private void DrawActionTile(Graphics g, Rectangle rect, string label, bool hovered, bool highlighted, Color accent, Action<Graphics, Rectangle, Color> drawIcon)
     {
-        var bg = highlighted ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground);
-        var border = highlighted || hovered ? Color.FromArgb(highlighted ? 165 : 115, accent) : Palette.Border;
-        UiPaintCache.DrawRounded(g, rect, bg, border, BtnR, Math.Max(1f, Dpi / 96f));
+        var pressed = _pressedZone != HoverZone.None && ZoneBounds(_pressedZone) == rect;
+        var yShift = pressed ? 1 : (hovered ? -1 : 0);
+        var drawRect = new Rectangle(rect.X, rect.Y + yShift, rect.Width, rect.Height);
+        var bg = pressed ? Palette.GetSoftTint(accent) : (highlighted ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground));
+        var border = highlighted || hovered || pressed ? Color.FromArgb(highlighted || pressed ? 175 : 120, accent) : Palette.Border;
+        UiPaintCache.DrawRounded(g, drawRect, bg, border, BtnR, Math.Max(1f, Dpi / 96f));
 
-        var iconRect = new Rectangle(rect.Left + (rect.Width - ScalePx(18)) / 2, rect.Top + ScalePx(7), ScalePx(18), ScalePx(18));
-        drawIcon(g, iconRect, highlighted || hovered ? accent : Palette.TextPrimary);
+        var iconRect = new Rectangle(drawRect.Left + (drawRect.Width - ScalePx(18)) / 2, drawRect.Top + ScalePx(7), ScalePx(18), ScalePx(18));
+        drawIcon(g, iconRect, highlighted || hovered || pressed ? accent : Palette.TextPrimary);
 
-        var textRect = new Rectangle(rect.Left + ScalePx(2), rect.Top + ScalePx(27), rect.Width - ScalePx(4), ScalePx(17));
-        UiTypography.DrawCrispText(g, label, F(10.5, highlighted || hovered), textRect, highlighted || hovered ? accent : Palette.TextPrimary, bg,
+        var textRect = new Rectangle(drawRect.Left + ScalePx(2), drawRect.Top + ScalePx(27), drawRect.Width - ScalePx(4), ScalePx(17));
+        UiTypography.DrawCrispText(g, label, F(10.5, highlighted || hovered), textRect, highlighted || hovered || pressed ? accent : Palette.TextPrimary, bg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
@@ -811,11 +961,12 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
                 var step = (float)sr.Width / matched.Series.Count;
                 var bw = Math.Max(1.4f, Math.Min(ScalePx(5), step - 0.8f));
                 var br = UiPaintCache.Brush(Color.FromArgb(Palette.IsDark ? 190 : 165, accent));
+                var sparkEase = UiMotion.EaseOutCubic(_sparkRevealT);
                 for (var i = 0; i < matched.Series.Count; i++)
                 {
                     var v = matched.Series[i].Tokens.TotalTokens;
                     if (v == 0) continue;
-                    var barH = Math.Max(2f, (float)((double)v / maxTok * (sr.Height - 1)));
+                    var barH = Math.Max(2f, (float)((double)v / maxTok * (sr.Height - 1)) * sparkEase);
                     g.FillRectangle(br, sr.Left + i * step + Math.Max(0f, (step - bw) / 2f), sr.Bottom - barH, bw, barH);
                 }
             }
@@ -883,7 +1034,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _toolTip.Dispose();
+        if (disposing) { UiMotionClock.Cancel(this); _toolTip.Dispose(); }
         base.Dispose(disposing);
     }
 }

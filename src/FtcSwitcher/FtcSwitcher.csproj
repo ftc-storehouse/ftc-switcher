@@ -9,7 +9,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FtcSwitcher</AssemblyName>
     <RootNamespace>FtcSwitcher</RootNamespace>
-    <Version>2.2.0</Version>
+    <Version>2.5.1</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>
@@ -20,7 +20,16 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <Deterministic>true</Deterministic>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <EventSourceSupport>false</EventSourceSupport>
+    <MetricsSupport>false</MetricsSupport>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\FtcSwitcher.ico" LogicalName="FtcSwitcher.Assets.FtcSwitcher.ico" />

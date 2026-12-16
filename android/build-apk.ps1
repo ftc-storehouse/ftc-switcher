@@ -20,7 +20,7 @@ try {
 
     $outDir = Join-Path $scriptDir "release"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    $apkDest = Join-Path $outDir "FtcRemote-v2.2.0.apk"
+    $apkDest = Join-Path $outDir "FtcRemote-v2.5.1.apk"
     Copy-Item -Path $apkSrc -Destination $apkDest -Force
 
     # Verify APK signature with apksigner

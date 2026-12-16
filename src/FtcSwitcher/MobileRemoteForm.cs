@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 
 namespace FtcSwitcher;
 
@@ -40,22 +41,25 @@ internal sealed class MobileRemoteForm : ModernFormBase
         _settings = settings;
         _server = server;
         _appDataOverride = appDataOverride;
+        CornerStyle = settings.CornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
+        Opacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
         ShowInTaskbar = true;
-        DragHeaderHeight = 58;
-        Font = UiTypography.CreatePointFont(9.5f);
+        DragHeaderHeight = 62;
+        Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
         Text = "FTC Switcher · 手机远程控制中心 (Orca 模式)";
-        ClientSize = new Size(S(840), S(680));
+        ClientSize = new Size(S(844), S(684));
 
         _serverToggleBtn = MakeFlatButton("▶ 启动手机服务", true, Palette.AccentGateway);
-        _tunnelToggleBtn = MakeFlatButton("☁ 开启 Cloudflare 隧道", true, Palette.AccentAntigravity);
-        _installCfBtn = MakeFlatButton("⬇ 安装 cloudflared");
-        _rotatePairBtn = MakeFlatButton("🔄 换配对码");
-        _copyLinkBtn = MakeFlatButton("📋 复制链接");
-        _openBrowserBtn = MakeFlatButton("🌐 打开");
-        _saveConfigBtn = MakeFlatButton("💾 保存配置", true, Palette.AccentGateway);
-        _testNotifyBtn = MakeFlatButton("🔔 测试推送");
+        _tunnelToggleBtn = MakeFlatButton("◉ 开启 Cloudflare 隧道", true, Palette.AccentAntigravity);
+        _installCfBtn = MakeFlatButton("↓ 安装 cloudflared");
+        _rotatePairBtn = MakeFlatButton("↻ 换配对码");
+        _copyLinkBtn = MakeFlatButton("◈ 复制链接");
+        _openBrowserBtn = MakeFlatButton("↗ 打开");
+        _saveConfigBtn = MakeFlatButton("✓ 保存配置", true, Palette.AccentAntigravity);
+        _testNotifyBtn = MakeFlatButton("✦ 测试推送");
         _revokeOneBtn = MakeFlatButton("踢下线");
-        _revokeAllBtn = MakeFlatButton("全部注销");
+        _revokeAllBtn = MakeFlatButton("全部注销", danger: true);
 
         BuildUi();
 
@@ -72,28 +76,22 @@ internal sealed class MobileRemoteForm : ModernFormBase
 
     private void BuildUi()
     {
-        var header = new Panel { Bounds = new Rectangle(0, 0, ClientSize.Width, S(62)), BackColor = Palette.Surface };
-        header.Paint += (_, e) =>
-        {
-            e.Graphics.DrawLine(UiPaintCache.Pen(Palette.Border), 0, header.Height - 1, header.Width, header.Height - 1);
-            UiPaintCache.DrawRounded(e.Graphics, new Rectangle(S(20), S(14), S(4), S(34)), Palette.AccentGateway, Color.Transparent, S(2));
-        };
-        header.Controls.Add(new Label { Text = "手机远程控制中心（类 Orca 模式）", Font = UiTypography.CreatePointFont(13f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(S(32), S(11)) });
-        header.Controls.Add(new Label { Text = "手机扫码控制切号/额度/多开 · 托管 Codex / Gemini / Claude Code / DeepSeek Harness · Cloudflare Tunnel 外网直连", Font = UiTypography.CreatePointFont(8.7f), ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(S(32), S(36)) });
-        var closeBtn = new Button { Text = "✕", FlatStyle = FlatStyle.Flat, ForeColor = Palette.TextSecondary, Size = new Size(S(34), S(34)), Location = new Point(ClientSize.Width - S(46), S(14)), Cursor = Cursors.Hand };
-        closeBtn.FlatAppearance.BorderSize = 0; closeBtn.FlatAppearance.MouseOverBackColor = Palette.SurfaceHover;
-        closeBtn.Click += (_, _) => Close();
-        header.Controls.Add(closeBtn);
-        Controls.Add(header);
+        Controls.Add(CreateModernHeader("手机远程控制中心（类 Orca 模式）", "手机扫码控制切号/额度/多开 · 托管 Codex / Gemini / Claude Code / DeepSeek · Cloudflare 外网直连", Palette.AccentAntigravity, heightDip: 62));
 
         int pad = S(20), top = S(74);
         int leftW = S(276);
         int rightX = pad + leftW + S(18);
         int rightW = ClientSize.Width - rightX - pad;
 
-        // ===== Left Column: QR Pairing + Tunnel Controls =====
-        var qrPanel = new Panel { Bounds = new Rectangle(pad, top, leftW, S(268)), BackColor = Color.White };
-        qrPanel.Paint += (_, e) => e.Graphics.DrawRectangle(UiPaintCache.Pen(Palette.Border), 0, 0, qrPanel.Width - 1, qrPanel.Height - 1);
+        // ===== Left Column: Rounded QR Card + Tunnel Controls =====
+        var qrPanel = new Panel { Bounds = new Rectangle(pad, top, leftW, S(268)), BackColor = Palette.Surface, Tag = "themed_surface" };
+        qrPanel.Paint += (_, e) =>
+        {
+            e.Graphics.Clear(Palette.Surface);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            UiPaintCache.DrawRounded(e.Graphics, new Rectangle(0, 0, qrPanel.Width - 1, qrPanel.Height - 1), Color.White, Palette.Border, CardR);
+        };
         _qrBox.Bounds = new Rectangle(S(14), S(14), leftW - S(28), S(240));
         _qrBox.SizeMode = PictureBoxSizeMode.Zoom;
         _qrBox.BackColor = Color.White;
@@ -198,29 +196,30 @@ internal sealed class MobileRemoteForm : ModernFormBase
         PlaceBtn(_revokeAllBtn, rightX + rightW - S(72), ry - S(4), S(72), S(24), () => { var n = _server.RevokeAllDevices(); AppendLog(n > 0 ? $"已注销全部 {n} 台设备。" : "当前无已配对设备。"); });
         ry += S(24);
 
-        _devicesList.BackColor = Palette.CardBackground; _devicesList.ForeColor = Palette.TextPrimary; _devicesList.BorderStyle = BorderStyle.FixedSingle;
-        _devicesList.Font = UiTypography.CreatePointFont(8.8f);
-        _devicesList.SetBounds(rightX, ry, rightW, S(86));
-        Controls.Add(_devicesList);
+        _devicesList.BackColor = Palette.CardBackground; _devicesList.ForeColor = Palette.TextPrimary; _devicesList.BorderStyle = BorderStyle.None;
+        _devicesList.Font = UiPaintCache.PixelFont(11.6, false, DeviceDpi);
+        var devWrap = WrapRoundedContainer(_devicesList, radiusDip: UiStyleMetrics.ButtonRadius(CornerStyle), pad: new Padding(8, 6, 8, 6));
+        devWrap.SetBounds(rightX, ry, rightW, S(86));
+        Controls.Add(devWrap);
         ry += S(94);
 
         Controls.Add(SecLbl("运行日志", rightX, ry)); ry += S(20);
-        _logBox.Multiline = true; _logBox.ReadOnly = true; _logBox.ScrollBars = ScrollBars.Vertical; _logBox.Font = new Font(UiTypography.MonoFamilyName, 8.4f);
-        var logWrap = WrapRoundedInput(_logBox, 8, new Padding(8, 6, 8, 6));
+        _logBox.Multiline = true; _logBox.ReadOnly = true; _logBox.ScrollBars = ScrollBars.Vertical; _logBox.Font = UiPaintCache.PixelFont(11.2, false, DeviceDpi, mono: true);
+        var logWrap = WrapRoundedInput(_logBox, pad: new Padding(8, 6, 8, 6));
         logWrap.SetBounds(rightX, ry, rightW, ClientSize.Height - ry - S(16));
         Controls.Add(logWrap);
     }
 
     private void PlaceBtn(Button btn, int x, int y, int w, int h, Action onClick)
     {
-        btn.Font = UiTypography.CreatePointFont(8.8f, btn == _serverToggleBtn || btn == _tunnelToggleBtn);
+        btn.Font = UiPaintCache.PixelFont(11.8, btn == _serverToggleBtn || btn == _tunnelToggleBtn, DeviceDpi);
         btn.SetBounds(x, y, w, h);
         btn.Click += (_, _) => onClick();
         Controls.Add(btn);
     }
 
-    private Label Lbl(string t, int x, int y) => new() { Text = t, ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(x, y) };
-    private Label SecLbl(string t, int x, int y) => new() { Text = t, Font = UiTypography.CreatePointFont(9.1f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(x, y) };
+    private Label Lbl(string t, int x, int y) => new() { Text = t, ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.6, false, DeviceDpi), AutoSize = true, Location = new Point(x, y), Tag = "themed_sub" };
+    private Label SecLbl(string t, int x, int y) => new() { Text = t, Font = UiPaintCache.PixelFont(12.0, true, DeviceDpi), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(x, y), Tag = "themed_title" };
 
     private void LoadSettingsToInputs()
     {
@@ -327,7 +326,7 @@ internal sealed class MobileRemoteForm : ModernFormBase
             if (!IsDisposed)
             {
                 _installCfBtn.Enabled = true;
-                _installCfBtn.Text = "⬇ 安装 cloudflared";
+                _installCfBtn.Text = "↓ 安装 cloudflared";
                 RefreshAllUi();
             }
         }
@@ -372,8 +371,8 @@ internal sealed class MobileRemoteForm : ModernFormBase
         var tunnelRunning = _server.IsTunnelRunning;
         var hasCf = !string.IsNullOrWhiteSpace(GeminiRelayService.ResolveCloudflaredExecutable());
 
-        _serverToggleBtn.Text = running ? $"⏹ 停止手机服务 (:{_server.Port})" : "▶ 启动手机服务";
-        _tunnelToggleBtn.Text = tunnelRunning ? "⏹ 关闭 Cloudflare 隧道" : "☁ 开启 Cloudflare 隧道";
+        _serverToggleBtn.Text = running ? $"■ 停止手机服务 (:{_server.Port})" : "▶ 启动手机服务";
+        _tunnelToggleBtn.Text = tunnelRunning ? "■ 关闭 Cloudflare 隧道" : "◉ 开启 Cloudflare 隧道";
         _installCfBtn.Visible = !hasCf;
 
         var clis = MobileAgentSessionManager.DetectInstalledAgents();

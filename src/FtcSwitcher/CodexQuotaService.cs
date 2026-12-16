@@ -25,6 +25,11 @@ internal sealed record AccountQuotaSnapshot(double? FiveHourUsedPercent, long? F
     }
 
     public string FormatCompactBadgeSuffix() => EffectiveFiveHourRemainingPercent is > 0 && EffectiveWeeklyRemainingPercent <= 0 ? $"5h {Fmt(EffectiveFiveHourRemainingPercent)} · 周 0%" : $"5h {Fmt(EffectiveFiveHourRemainingPercent)}";
+    public string FormatMenuQuotaSuffix()
+    {
+        var head = $"5h {Fmt(EffectiveFiveHourRemainingPercent)}";
+        return EffectiveWeeklyRemainingPercent is { } wk ? $"{head} · 周 {Fmt(wk)}" : head;
+    }
     private static string Fmt(double? p) => p is null ? "未知" : p is > 0 and < 1 ? "<1%" : $"{p:0}%";
 
     public string FormatDetailedSummary()

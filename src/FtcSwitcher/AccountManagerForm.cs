@@ -63,6 +63,8 @@ internal sealed class AccountManagerForm : ModernFormBase
     private List<AccountCardViewModel> _filteredItems = [];
     private readonly HashSet<string> _refreshingKeys = new(StringComparer.OrdinalIgnoreCase);
     private bool _batchRefreshing;
+    private float _refreshSpinDeg;
+    private readonly object _spinAnimKey = new();
     private CancellationTokenSource? _batchRefreshCts;
     private string? _statusFeedback;
     private DateTime _statusFeedbackUntilUtc = DateTime.MinValue;
@@ -106,7 +108,7 @@ internal sealed class AccountManagerForm : ModernFormBase
         AutoScaleMode = AutoScaleMode.None;
         DragHeaderHeight = 0; // Custom WndProc handles both resize edges + header drag
         Text = "FTC Switcher · 账号总览";
-        _popupMenu.Font = UiTypography.CreatePointFont(9.5f);
+        ModernMenuStyling.Apply(_popupMenu, Palette, CornerStyle);
 
         _searchBox = new TextBox { BorderStyle = BorderStyle.None, PlaceholderText = "搜索账号 / 备注...", BackColor = palette.CardBackground, ForeColor = palette.TextPrimary };
         _searchBox.TextChanged += (_, _) => { ApplyFilterAndSort(); Invalidate(_toolbarRect); };
@@ -123,16 +125,15 @@ internal sealed class AccountManagerForm : ModernFormBase
 
     public AccountManagerPlatform CurrentPlatform => _platform;
 
-    public void UpdatePalette(SwitcherPalette palette)
+    public void UpdatePalette(SwitcherPalette palette) => ApplyStyleUpdate(palette, GlobalCornerStyle, GlobalOpacityPercent);
+
+    public override void ApplyStyleUpdate(SwitcherPalette palette, UiCornerStyle cornerStyle, int opacityPercent)
     {
-        Palette = palette;
-        BackColor = palette.Surface;
-        ForeColor = palette.TextPrimary;
+        base.ApplyStyleUpdate(palette, cornerStyle, opacityPercent);
         _searchBox.BackColor = palette.CardBackground;
         _searchBox.ForeColor = palette.TextPrimary;
         _viewport.BackColor = palette.Surface;
-        if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
-        Invalidate(true);
+        ModernMenuStyling.Apply(_popupMenu, palette, cornerStyle);
     }
 
     internal void RenderOffscreenPreview(Bitmap target)
@@ -467,7 +468,7 @@ internal sealed class AccountManagerForm : ModernFormBase
         var refR = new Rectangle(rx - refW, cy - bh / 2, refW, bh);
         var refBg = _batchRefreshing ? Palette.GetSoftTint(Palette.AccentGateway) : (_hoveredChromeKey == "act_refresh_all" ? Palette.SurfaceHover : Palette.Surface);
         UiPaintCache.DrawRounded(g, refR, refBg, _batchRefreshing ? Palette.AccentGateway : Palette.Border, ScalePx(8));
-        UiIcons.Refresh(g, new Rectangle(refR.Left + ScalePx(7), cy - ScalePx(6), ScalePx(12), ScalePx(12)), _batchRefreshing ? Palette.AccentGateway : Palette.TextSecondary);
+        UiIcons.RefreshRotated(g, new Rectangle(refR.Left + ScalePx(7), cy - ScalePx(6), ScalePx(12), ScalePx(12)), _batchRefreshing ? Palette.AccentGateway : Palette.TextSecondary, _batchRefreshing ? _refreshSpinDeg : 0f);
         UiTypography.DrawCrispText(g, refText, tinyBold, new Rectangle(refR.Left + ScalePx(22), refR.Top, refR.Width - ScalePx(26), refR.Height), _batchRefreshing ? Palette.AccentGateway : Palette.TextPrimary, refBg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         _chromeHits.Add(new(refR, "act_refresh_all", null, _batchRefreshing ? "取消批量刷新" : "刷新全部账号配额 (F5)"));
         rx = refR.Left - ScalePx(6);
@@ -565,6 +566,7 @@ internal sealed class AccountManagerForm : ModernFormBase
         _popupMenu.Items.Add("🌐 浏览器登录新账号 (codex login)…", null, (_, _) => LoginCodexBrowserRequested?.Invoke(this, EventArgs.Empty));
         _popupMenu.Items.Add("📂 导入 auth.json 文件…", null, (_, _) => AddCodexAccountRequested?.Invoke(this, EventArgs.Empty));
         _popupMenu.Items.Add("🚀 从 Cockpit Tools 导入 Codex 账号", null, (_, _) => ImportCockpitToolsRequested?.Invoke(this, AccountManagerPlatform.Codex));
+        ModernMenuStyling.Apply(_popupMenu, Palette, CornerStyle);
         _popupMenu.Show(this, new Point(anchor.Left, anchor.Bottom + 4));
     }
 
@@ -603,6 +605,13 @@ internal sealed class AccountManagerForm : ModernFormBase
         _batchRefreshCts?.Dispose();
         _batchRefreshCts = new CancellationTokenSource();
         var ct = _batchRefreshCts.Token;
+        UiMotionClock.Request(_spinAnimKey, dt =>
+        {
+            if (IsDisposed || !_batchRefreshing) return false;
+            _refreshSpinDeg = (_refreshSpinDeg + 360f * dt) % 360f;
+            Invalidate(_toolbarRect);
+            return true;
+        });
         Invalidate(_toolbarRect);
 
         int done = 0, ok = 0;
@@ -674,22 +683,17 @@ internal sealed class AccountManagerForm : ModernFormBase
         if (!vm.IsPendingOAuth) _popupMenu.Items.Add("导出账号 JSON…", null, (_, _) => ExportAccount(vm));
         _popupMenu.Items.Add(new ToolStripSeparator());
         _popupMenu.Items.Add("从本地移除", null, (_, _) => DeleteAccount(vm));
+        ModernMenuStyling.Apply(_popupMenu, Palette, CornerStyle);
         _popupMenu.Show(_viewport, pt);
     }
 
     private void EditNotes(AccountCardViewModel vm)
     {
         if (_isPreviewFixture) return;
-        using var dlg = new Form { Text = "编辑备注与标签", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(390, 200), BackColor = Palette.Surface, ForeColor = Palette.TextPrimary, Font = UiTypography.CreatePointFont(9.5f), Icon = TrayIconFactory.GetAppWindowIcon() };
-        var tbN = new TextBox { Bounds = new Rectangle(18, 42, 354, 26), Text = vm.Notes ?? "", PlaceholderText = "例如：主力开发号…", BackColor = Palette.CardBackground, ForeColor = Palette.TextPrimary };
-        var tbT = new TextBox { Bounds = new Rectangle(18, 98, 354, 26), Text = string.Join(", ", vm.Tags), PlaceholderText = "标签（逗号分隔）", BackColor = Palette.CardBackground, ForeColor = Palette.TextPrimary };
-        var ok = MakeFlatButton("保存", primary: true); ok.DialogResult = DialogResult.OK; ok.Bounds = new Rectangle(200, 148, 82, 30);
-        var cancel = MakeFlatButton("取消"); cancel.DialogResult = DialogResult.Cancel; cancel.Bounds = new Rectangle(290, 148, 82, 30);
-        dlg.Controls.AddRange([new Label { Text = $"备注（{vm.Email}）：", Bounds = new Rectangle(18, 18, 354, 20), ForeColor = Palette.TextSecondary }, tbN, new Label { Text = "标签：", Bounds = new Rectangle(18, 76, 120, 20), ForeColor = Palette.TextSecondary }, tbT, ok, cancel]);
-        dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+        using var dlg = new EditNotesDialog(Palette, vm);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        var tags = tbT.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var saved = vm.Platform == AccountManagerPlatform.Antigravity ? AntigravityVault.UpdateAccountMetadata(vm.AccountKey, tbN.Text, tags, _appDataOverride) : CodexAuthVault.UpdateAccountMetadata(vm.AccountKey, tbN.Text, tags, _appDataOverride);
+        var tags = dlg.TagsText.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var saved = vm.Platform == AccountManagerPlatform.Antigravity ? AntigravityVault.UpdateAccountMetadata(vm.AccountKey, dlg.NotesText, tags, _appDataOverride) : CodexAuthVault.UpdateAccountMetadata(vm.AccountKey, dlg.NotesText, tags, _appDataOverride);
         if (saved) { ReloadAccountsFromStore(); SetTransientStatus($"已更新备注：{MaskEmail(vm.Email)}"); }
     }
 
@@ -707,15 +711,92 @@ internal sealed class AccountManagerForm : ModernFormBase
         if (vm.QuotaCells.Count > 0) { sb.AppendLine("\n【配额明细】"); foreach (var c in vm.QuotaCells) sb.AppendLine($"  • {c.FullLabel}：{c.Percent:0.#}%（重置：{c.ResetText}）"); }
         if (vm.RefreshedAtUtc.HasValue) sb.AppendLine($"\n最后刷新：{vm.RefreshedAtUtc.Value.ToLocalTime():yyyy/MM/dd HH:mm:ss}");
 
-        using var dlg = new Form { Text = $"账号详情 · {vm.Email}", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(490, 370), BackColor = Palette.Surface, ForeColor = Palette.TextPrimary, Font = UiTypography.CreatePointFont(9.5f), Icon = TrayIconFactory.GetAppWindowIcon() };
-        var box = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Bounds = new Rectangle(16, 16, 458, 296), Text = sb.ToString(), BackColor = Palette.CardBackground, ForeColor = Palette.TextPrimary, Font = new Font(UiTypography.MonoFamilyName, 9.2f) };
-        var bNote = MakeFlatButton("编辑备注"); bNote.Bounds = new Rectangle(16, 326, 84, 30); bNote.Click += (_, _) => { dlg.Close(); EditNotes(vm); };
-        var bMulti = MakeFlatButton("独立多开"); bMulti.Bounds = new Rectangle(108, 326, 84, 30); bMulti.Enabled = !vm.IsPendingOAuth; bMulti.Click += (_, _) => { dlg.Close(); if (vm.Platform == AccountManagerPlatform.Antigravity) MultiOpenAntigravityRequested?.Invoke(this, vm.AccountKey); else MultiOpenCodexRequested?.Invoke(this, vm.AccountKey); };
-        var bExp = MakeFlatButton("导出 JSON"); bExp.Bounds = new Rectangle(200, 326, 88, 30); bExp.Enabled = !vm.IsPendingOAuth; bExp.Click += (_, _) => { dlg.Close(); ExportAccount(vm); };
-        var bClose = MakeFlatButton("关闭", primary: true); bClose.DialogResult = DialogResult.OK; bClose.Bounds = new Rectangle(390, 326, 84, 30);
-        dlg.Controls.AddRange([box, bNote, bMulti, bExp, bClose]);
-        dlg.AcceptButton = bClose; dlg.CancelButton = bClose;
+        using var dlg = new AccountDetailsDialog(Palette, vm, sb.ToString(),
+            onEditNotes: () => EditNotes(vm),
+            onMultiOpen: () => { if (vm.Platform == AccountManagerPlatform.Antigravity) MultiOpenAntigravityRequested?.Invoke(this, vm.AccountKey); else MultiOpenCodexRequested?.Invoke(this, vm.AccountKey); },
+            onExport: () => ExportAccount(vm));
         dlg.ShowDialog(this);
+    }
+
+    private sealed class EditNotesDialog : ModernFormBase
+    {
+        private readonly TextBox _notesBox = new(), _tagsBox = new();
+        public string NotesText => _notesBox.Text;
+        public string TagsText => _tagsBox.Text;
+
+        public EditNotesDialog(SwitcherPalette palette, AccountCardViewModel vm) : base(palette)
+        {
+            StartPosition = FormStartPosition.CenterParent;
+            TopMost = true;
+            ShowInTaskbar = false;
+            DragHeaderHeight = 52;
+            Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
+            ClientSize = new Size(ScalePx(430), ScalePx(250));
+            Controls.Add(CreateModernHeader("编辑备注与标签", vm.Email, Palette.AccentAntigravity, heightDip: 52));
+
+            var pad = ScalePx(18);
+            var fullW = ClientSize.Width - pad * 2;
+            Controls.Add(new Label { Text = "账号备注：", ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.6, true, DeviceDpi), AutoSize = true, Location = new Point(pad, ScalePx(64)), Tag = "themed_sub" });
+            _notesBox.Text = vm.Notes ?? "";
+            _notesBox.PlaceholderText = "例如：主力开发号…";
+            var nWrap = WrapRoundedInput(_notesBox, pad: new Padding(10, 6, 10, 6));
+            nWrap.SetBounds(pad, ScalePx(86), fullW, ScalePx(34));
+            Controls.Add(nWrap);
+
+            Controls.Add(new Label { Text = "标签（逗号分隔）：", ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.6, true, DeviceDpi), AutoSize = true, Location = new Point(pad, ScalePx(130)), Tag = "themed_sub" });
+            _tagsBox.Text = string.Join(", ", vm.Tags);
+            _tagsBox.PlaceholderText = "例如：主力, 备用, PRO";
+            var tWrap = WrapRoundedInput(_tagsBox, pad: new Padding(10, 6, 10, 6));
+            tWrap.SetBounds(pad, ScalePx(152), fullW, ScalePx(34));
+            Controls.Add(tWrap);
+
+            var cancel = MakeFlatButton("取消");
+            cancel.DialogResult = DialogResult.Cancel;
+            cancel.SetBounds(ClientSize.Width - pad - ScalePx(82), ScalePx(200), ScalePx(82), ScalePx(34));
+            var ok = MakeFlatButton("保存", primary: true, accentOverride: Palette.AccentAntigravity);
+            ok.DialogResult = DialogResult.OK;
+            ok.SetBounds(cancel.Left - ScalePx(90), ScalePx(200), ScalePx(82), ScalePx(34));
+            Controls.AddRange([ok, cancel]);
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+    }
+
+    private sealed class AccountDetailsDialog : ModernFormBase
+    {
+        public AccountDetailsDialog(SwitcherPalette palette, AccountCardViewModel vm, string detailText, Action onEditNotes, Action onMultiOpen, Action onExport) : base(palette)
+        {
+            StartPosition = FormStartPosition.CenterParent;
+            TopMost = true;
+            ShowInTaskbar = false;
+            DragHeaderHeight = 52;
+            Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
+            ClientSize = new Size(ScalePx(520), ScalePx(416));
+            Controls.Add(CreateModernHeader("账号详情", vm.Email, Palette.AccentAntigravity, heightDip: 52));
+
+            var pad = ScalePx(18);
+            var fullW = ClientSize.Width - pad * 2;
+            var box = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Text = detailText,
+                Font = UiPaintCache.PixelFont(11.8, false, DeviceDpi, mono: true)
+            };
+            var boxWrap = WrapRoundedInput(box, pad: new Padding(10, 8, 10, 8));
+            boxWrap.SetBounds(pad, ScalePx(64), fullW, ScalePx(292));
+            Controls.Add(boxWrap);
+
+            var by = ScalePx(368);
+            var bNote = MakeFlatButton("编辑备注"); bNote.SetBounds(pad, by, ScalePx(86), ScalePx(34)); bNote.Click += (_, _) => { Close(); onEditNotes(); };
+            var bMulti = MakeFlatButton("独立多开"); bMulti.SetBounds(pad + ScalePx(94), by, ScalePx(86), ScalePx(34)); bMulti.Enabled = !vm.IsPendingOAuth; bMulti.Click += (_, _) => { Close(); onMultiOpen(); };
+            var bExp = MakeFlatButton("导出 JSON"); bExp.SetBounds(pad + ScalePx(188), by, ScalePx(92), ScalePx(34)); bExp.Enabled = !vm.IsPendingOAuth; bExp.Click += (_, _) => { Close(); onExport(); };
+            var bClose = MakeFlatButton("关闭", primary: true, accentOverride: Palette.AccentAntigravity); bClose.DialogResult = DialogResult.OK; bClose.SetBounds(ClientSize.Width - pad - ScalePx(84), by, ScalePx(84), ScalePx(34));
+            Controls.AddRange([bNote, bMulti, bExp, bClose]);
+            AcceptButton = bClose;
+            CancelButton = bClose;
+        }
     }
 
     private void ExportAccount(AccountCardViewModel vm)
@@ -754,7 +835,7 @@ internal sealed class AccountManagerForm : ModernFormBase
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _batchRefreshCts?.Cancel(); _batchRefreshCts?.Dispose(); _popupMenu.Dispose(); _toolTip.Dispose(); }
+        if (disposing) { UiMotionClock.Cancel(_spinAnimKey); _batchRefreshCts?.Cancel(); _batchRefreshCts?.Dispose(); _popupMenu.Dispose(); _toolTip.Dispose(); }
         base.Dispose(disposing);
     }
 

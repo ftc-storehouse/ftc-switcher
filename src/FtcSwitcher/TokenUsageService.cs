@@ -524,6 +524,15 @@ internal static class TokenUsageService
         catch { return (0, 0); }
     }
 
+    public static void ReleaseMemoryCache()
+    {
+        lock (CacheGate)
+        {
+            _memoryCache = null;
+            _memoryCachePath = null;
+        }
+    }
+
     private static PersistedUsageCache LoadOrInitCache(string path, bool force)
     {
         lock (CacheGate)

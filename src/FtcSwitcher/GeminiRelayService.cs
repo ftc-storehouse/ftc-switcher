@@ -13,18 +13,18 @@ internal sealed record GeminiRelayActionResult(bool Success, string Message, str
 
 internal static class GeminiRelayService
 {
-    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), UseProxy = true, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }) { Timeout = TimeSpan.FromSeconds(90) };
+    private static readonly Lazy<HttpClient> SharedHttp = new(() => new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), UseProxy = true, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }) { Timeout = TimeSpan.FromSeconds(90) });
 
     private static readonly Regex[] SecretPatterns =
     [
-        new(@"AIza[0-9A-Za-z\-_]{30,}", RegexOptions.Compiled), new(@"sk-[A-Za-z0-9\-_]{16,}", RegexOptions.Compiled),
-        new(@"gh[pousr]_[A-Za-z0-9]{20,}", RegexOptions.Compiled), new(@"github_pat_[A-Za-z0-9_]{20,}", RegexOptions.Compiled),
-        new(@"GOCSPX-[A-Za-z0-9\-_]{16,}", RegexOptions.Compiled), new(@"1//[0-9A-Za-z\-_]{24,}", RegexOptions.Compiled),
-        new(@"ya29\.[0-9A-Za-z\-_\.]{24,}", RegexOptions.Compiled), new(@"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----", RegexOptions.Compiled)
+        new(@"AIza[0-9A-Za-z\-_]{30,}"), new(@"sk-[A-Za-z0-9\-_]{16,}"),
+        new(@"gh[pousr]_[A-Za-z0-9]{20,}"), new(@"github_pat_[A-Za-z0-9_]{20,}"),
+        new(@"GOCSPX-[A-Za-z0-9\-_]{16,}"), new(@"1//[0-9A-Za-z\-_]{24,}"),
+        new(@"ya29\.[0-9A-Za-z\-_\.]{24,}"), new(@"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----")
     ];
 
-    private static readonly Regex WinPathRx = new(@"(?<path>[A-Za-z]:\\(?:[^\\/:*?""<>|\r\n\s]+\\){1,8}[^\\/:*?""<>|\r\n\s]+)", RegexOptions.Compiled, TimeSpan.FromMilliseconds(250));
-    private static readonly Regex FileUriRx = new(@"file:///(?<path>[A-Za-z]:/[^\s\)\]\""'<>#]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
+    private static readonly Regex WinPathRx = new(@"(?<path>[A-Za-z]:\\(?:[^\\/:*?""<>|\r\n\s]+\\){1,8}[^\\/:*?""<>|\r\n\s]+)", RegexOptions.None, TimeSpan.FromMilliseconds(250));
+    private static readonly Regex FileUriRx = new(@"file:///(?<path>[A-Za-z]:/[^\s\)\]\""'<>#]+)", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
 
     public static string ResolveAntigravityBrainRoot(string? brainRootOverride = null) =>
         !string.IsNullOrWhiteSpace(brainRootOverride) ? brainRootOverride : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini", "antigravity", "brain");
@@ -237,7 +237,7 @@ internal static class GeminiRelayService
             var sm = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-pro" : model.Trim();
             var bodyJson = JsonSerializer.Serialize(new { contents = new[] { new { role = "user", parts = new[] { new { text = pkt.ClipboardPrompt } } } } });
             using var req = new HttpRequestMessage(HttpMethod.Post, $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(sm)}:generateContent?key={Uri.EscapeDataString(key)}") { Content = new StringContent(bodyJson, Encoding.UTF8, "application/json") };
-            using var resp = await SharedHttp.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            using var resp = await SharedHttp.Value.SendAsync(req, cancellationToken).ConfigureAwait(false);
             var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return new(false, $"Gemini API 请求失败 (HTTP {(int)resp.StatusCode})。", body.Length > 1000 ? body[..1000] : body, pkt);
             var ans = ExtractGeminiApiResponseText(body);

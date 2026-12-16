@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 
 namespace FtcSwitcher;
 
@@ -11,7 +12,7 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
     private readonly string? _codexHomeOverride, _appDataOverride;
     private readonly ListView _listView = new();
     private readonly Label _statusLabel = new();
-    private readonly Button _btnLaunch, _btnStop, _btnOpenDir, _btnDelete;
+    private readonly ModernRoundedButton _btnLaunch, _btnStop, _btnOpenDir, _btnDelete;
     private IReadOnlyList<MultiInstanceRuntimeView> _views = [];
 
     public event EventHandler? InstancesChanged;
@@ -21,16 +22,19 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
         _settings = settings;
         _codexHomeOverride = codexHomeOverride;
         _appDataOverride = appDataOverride;
+        CornerStyle = settings.CornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
+        Opacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
         ShowInTaskbar = false;
         TopMost = true;
-        Font = UiTypography.CreatePointFont(9.5f);
-        ClientSize = new Size(S(720), S(480));
+        DragHeaderHeight = 56;
+        Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
+        ClientSize = new Size(S(728), S(492));
 
         _btnLaunch = MakeFlatButton("▶ 启动 / 置顶", primary: true, Palette.AccentAccount);
-        _btnStop = MakeFlatButton("⏹ 停止实例");
-        _btnOpenDir = MakeFlatButton("📁 打开数据目录");
-        _btnDelete = MakeFlatButton("🗑 删除实例");
-        _btnDelete.ForeColor = Color.FromArgb(239, 68, 68);
+        _btnStop = MakeFlatButton("■ 停止实例");
+        _btnOpenDir = MakeFlatButton("◈ 打开数据目录");
+        _btnDelete = MakeFlatButton("✕ 删除实例", danger: true);
 
         BuildUi();
         ReloadList();
@@ -40,39 +44,68 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
 
     private void BuildUi()
     {
-        var header = new Panel { Bounds = new Rectangle(0, 0, ClientSize.Width, S(54)), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface };
-        header.Paint += (_, e) => e.Graphics.DrawLine(UiPaintCache.Pen(Palette.Border), 0, header.Height - 1, header.Width, header.Height - 1);
-        header.Controls.Add(new Label { Text = "应用多开管理器（独立隔离环境）", Font = UiTypography.CreatePointFont(13f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(S(20), S(15)) });
-        var closeBtn = new Button { Text = "✕", FlatStyle = FlatStyle.Flat, ForeColor = Palette.TextSecondary, Size = new Size(S(34), S(34)), Location = new Point(ClientSize.Width - S(44), S(10)), Anchor = AnchorStyles.Top | AnchorStyles.Right, Cursor = Cursors.Hand };
-        closeBtn.FlatAppearance.BorderSize = 0; closeBtn.FlatAppearance.MouseOverBackColor = Palette.SurfaceHover;
-        closeBtn.Click += (_, _) => Close();
-        header.Controls.Add(closeBtn);
-        Controls.Add(header);
+        Controls.Add(CreateModernHeader("应用多开管理器", "独立隔离环境 · 零拷贝共享插件 / Skills / MCP 配置", Palette.AccentGateway, heightDip: 56));
 
-        var bar = new FlowLayoutPanel { Bounds = new Rectangle(S(20), S(62), ClientSize.Width - S(40), S(40)), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface, WrapContents = false };
+        var bar = new FlowLayoutPanel { Bounds = new Rectangle(S(20), S(66), ClientSize.Width - S(40), S(40)), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface, WrapContents = false, Tag = "themed_surface" };
         AddBarBtn(bar, "+ 新建反重力多开", true, ShowCreateAntigravityInstanceDialog);
         AddBarBtn(bar, "+ 新建 Codex 多开", false, ShowCreateCodexInstanceDialog);
-        AddBarBtn(bar, "添加自定义应用 (.exe)", false, ShowCreateCustomAppDialog);
+        AddBarBtn(bar, "+ 自定义应用 (.exe)", false, ShowCreateCustomAppDialog);
         AddBarBtn(bar, "↻ 刷新状态", false, () => ReloadList("已刷新实例运行状态。"));
         Controls.Add(bar);
 
-        var listWrap = new Panel { Bounds = new Rectangle(S(20), S(110), ClientSize.Width - S(40), ClientSize.Height - S(210)), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(1), BackColor = Palette.Border };
-        _listView.Dock = DockStyle.Fill; _listView.View = View.Details; _listView.FullRowSelect = true; _listView.MultiSelect = false; _listView.HideSelection = false;
+        _listView.View = View.Details; _listView.FullRowSelect = true; _listView.MultiSelect = false; _listView.HideSelection = false;
         _listView.BorderStyle = BorderStyle.None; _listView.BackColor = Palette.CardBackground; _listView.ForeColor = Palette.TextPrimary; _listView.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-        _listView.Columns.Add("应用", S(76)); _listView.Columns.Add("实例名称", S(168)); _listView.Columns.Add("绑定账号 / 网关", S(220)); _listView.Columns.Add("运行状态", S(116)); _listView.Columns.Add("隔离目录", S(90));
+        _listView.OwnerDraw = true;
+        _listView.Font = UiPaintCache.PixelFont(12.0, false, DeviceDpi);
+        _listView.Columns.Add("应用", S(76)); _listView.Columns.Add("实例名称", S(168)); _listView.Columns.Add("绑定账号 / 网关", S(222)); _listView.Columns.Add("运行状态", S(116)); _listView.Columns.Add("隔离目录", S(98));
+        _listView.Resize += (_, _) =>
+        {
+            if (_listView.Columns.Count == 5)
+            {
+                var used = _listView.Columns[0].Width + _listView.Columns[1].Width + _listView.Columns[2].Width + _listView.Columns[3].Width;
+                _listView.Columns[4].Width = Math.Max(S(88), _listView.ClientSize.Width - used);
+            }
+        };
+        _listView.DrawColumnHeader += (_, e) =>
+        {
+            var g = e.Graphics;
+            var bg = Palette.GetTrackBackground();
+            g.FillRectangle(UiPaintCache.Brush(bg), e.Bounds);
+            g.DrawLine(UiPaintCache.Pen(Palette.Border), e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            var tr = new Rectangle(e.Bounds.Left + S(8), e.Bounds.Top, Math.Max(10, e.Bounds.Width - S(12)), e.Bounds.Height);
+            UiTypography.DrawCrispText(g, e.Header?.Text ?? "", UiPaintCache.PixelFont(11.4, true, DeviceDpi), tr, Palette.TextSecondary, bg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        };
+        _listView.DrawItem += (_, e) =>
+        {
+            var bg = e.Item.Selected ? Palette.GetSoftTint(Palette.AccentAntigravity) : (e.ItemIndex % 2 == 1 ? Palette.Surface : Palette.CardBackground);
+            e.Graphics.FillRectangle(UiPaintCache.Brush(bg), e.Bounds);
+        };
+        _listView.DrawSubItem += (_, e) =>
+        {
+            var g = e.Graphics;
+            var sel = e.Item?.Selected == true;
+            var bg = sel ? Palette.GetSoftTint(Palette.AccentAntigravity) : (e.ItemIndex % 2 == 1 ? Palette.Surface : Palette.CardBackground);
+            g.FillRectangle(UiPaintCache.Brush(bg), e.Bounds);
+            var txt = e.SubItem?.Text ?? "";
+            var fg = e.ColumnIndex == 3 && txt.StartsWith("●", StringComparison.Ordinal) ? Palette.HealthyDot : (sel ? Palette.AccentAntigravity : Palette.TextPrimary);
+            var tr = new Rectangle(e.Bounds.Left + S(8), e.Bounds.Top, Math.Max(8, e.Bounds.Width - S(12)), e.Bounds.Height);
+            UiTypography.DrawCrispText(g, txt, UiPaintCache.PixelFont(11.8, sel || e.ColumnIndex == 0, DeviceDpi), tr, fg, bg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        };
         _listView.SelectedIndexChanged += (_, _) => SyncSelectionButtons();
         _listView.DoubleClick += async (_, _) => await LaunchSelectedAsync();
-        listWrap.Controls.Add(_listView);
+        var listWrap = WrapRoundedContainer(_listView, pad: new Padding(4, 4, 4, 4));
+        listWrap.Bounds = new Rectangle(S(20), S(114), ClientSize.Width - S(40), ClientSize.Height - S(214));
+        listWrap.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         Controls.Add(listWrap);
 
-        var footer = new Panel { Bounds = new Rectangle(S(20), ClientSize.Height - S(90), ClientSize.Width - S(40), S(76)), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface };
+        var footer = new Panel { Bounds = new Rectangle(S(20), ClientSize.Height - S(90), ClientSize.Width - S(40), S(76)), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface, Tag = "themed_surface" };
         _statusLabel.SetBounds(0, S(2), footer.Width, S(22)); _statusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _statusLabel.ForeColor = Palette.TextSecondary; _statusLabel.Font = UiTypography.CreatePointFont(9f);
+        _statusLabel.ForeColor = Palette.TextSecondary; _statusLabel.Font = UiPaintCache.PixelFont(11.6, false, DeviceDpi); _statusLabel.Tag = "themed_sub";
         _statusLabel.Text = "提示：每个实例均使用独立 --user-data-dir 与独立凭据目录，可同时登录不同账号并排运行。";
 
         _btnLaunch.SetBounds(0, S(32), S(126), S(34)); _btnLaunch.Click += async (_, _) => await LaunchSelectedAsync();
         _btnStop.SetBounds(S(136), S(32), S(108), S(34)); _btnStop.Click += (_, _) => StopSelected();
-        _btnOpenDir.SetBounds(S(252), S(32), S(120), S(34)); _btnOpenDir.Click += (_, _) => OpenSelectedDir();
+        _btnOpenDir.SetBounds(S(252), S(32), S(128), S(34)); _btnOpenDir.Click += (_, _) => OpenSelectedDir();
         _btnDelete.SetBounds(footer.Width - S(112), S(32), S(112), S(34)); _btnDelete.Anchor = AnchorStyles.Top | AnchorStyles.Right; _btnDelete.Click += (_, _) => DeleteSelected();
         footer.Controls.AddRange([_statusLabel, _btnLaunch, _btnStop, _btnOpenDir, _btnDelete]);
         Controls.Add(footer);
@@ -80,8 +113,11 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
 
     private void AddBarBtn(FlowLayoutPanel bar, string text, bool primary, Action onClick)
     {
-        var btn = MakeFlatButton(text, primary, Palette.AccentGateway);
-        btn.AutoSize = true; btn.Height = S(32); btn.Padding = new Padding(S(10), 0, S(10), 0); btn.Margin = new Padding(0, S(2), S(8), S(2));
+        var btn = MakeFlatButton(text, primary, Palette.AccentAntigravity);
+        btn.Font = UiPaintCache.PixelFont(11.8, primary, DeviceDpi);
+        var w = TextRenderer.MeasureText(text, btn.Font).Width + S(24);
+        btn.Size = new Size(Math.Max(S(96), w), S(32));
+        btn.Margin = new Padding(0, S(2), S(8), S(2));
         btn.Click += (_, _) => onClick();
         bar.Controls.Add(btn);
     }
@@ -194,16 +230,18 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
         {
             _defaultName = defaultName;
             StartPosition = FormStartPosition.CenterParent; TopMost = true; ShowInTaskbar = false;
-            Font = UiTypography.CreatePointFont(9.5f); ClientSize = new Size(ScalePx(436), ScalePx(210));
-            Controls.Add(new Label { Text = title, Font = UiTypography.CreatePointFont(11f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(ScalePx(18), ScalePx(14)) });
-            Controls.Add(new Label { Text = "实例名称：", ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(ScalePx(18), ScalePx(46)) });
+            DragHeaderHeight = 50;
+            Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
+            ClientSize = new Size(ScalePx(446), ScalePx(246));
+            Controls.Add(CreateModernHeader(title, null, Palette.AccentAntigravity, heightDip: 50));
+            Controls.Add(new Label { Text = "实例名称：", ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.6, true, DeviceDpi), AutoSize = true, Location = new Point(ScalePx(18), ScalePx(64)), Tag = "themed_sub" });
             _nameBox.Text = defaultName;
-            var nameWrap = WrapRoundedInput(_nameBox); nameWrap.SetBounds(ScalePx(18), ScalePx(68), ScalePx(400), ScalePx(32)); Controls.Add(nameWrap);
-            Controls.Add(new Label { Text = comboLabel, ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(ScalePx(18), ScalePx(108)) });
+            var nameWrap = WrapRoundedInput(_nameBox); nameWrap.SetBounds(ScalePx(18), ScalePx(86), ScalePx(410), ScalePx(34)); Controls.Add(nameWrap);
+            Controls.Add(new Label { Text = comboLabel, ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.6, true, DeviceDpi), AutoSize = true, Location = new Point(ScalePx(18), ScalePx(130)), Tag = "themed_sub" });
             _combo.DropDownStyle = ComboBoxStyle.DropDownList; _combo.BackColor = Palette.CardBackground; _combo.ForeColor = Palette.TextPrimary;
-            _combo.SetBounds(ScalePx(18), ScalePx(130), ScalePx(400), ScalePx(28)); _combo.Items.AddRange(items); if (_combo.Items.Count > 0) _combo.SelectedIndex = 0; Controls.Add(_combo);
-            var ok = MakeFlatButton("创建", true, Palette.AccentGateway); ok.DialogResult = DialogResult.OK; ok.SetBounds(ScalePx(242), ScalePx(168), ScalePx(84), ScalePx(32));
-            var cancel = MakeFlatButton("取消"); cancel.DialogResult = DialogResult.Cancel; cancel.SetBounds(ScalePx(334), ScalePx(168), ScalePx(84), ScalePx(32));
+            _combo.SetBounds(ScalePx(18), ScalePx(152), ScalePx(410), ScalePx(30)); _combo.Items.AddRange(items); if (_combo.Items.Count > 0) _combo.SelectedIndex = 0; Controls.Add(_combo);
+            var ok = MakeFlatButton("创建", true, Palette.AccentAntigravity); ok.DialogResult = DialogResult.OK; ok.SetBounds(ScalePx(252), ScalePx(198), ScalePx(84), ScalePx(34));
+            var cancel = MakeFlatButton("取消"); cancel.DialogResult = DialogResult.Cancel; cancel.SetBounds(ScalePx(344), ScalePx(198), ScalePx(84), ScalePx(34));
             Controls.AddRange([ok, cancel]); AcceptButton = ok; CancelButton = cancel;
         }
     }

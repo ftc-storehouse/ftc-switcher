@@ -26,20 +26,23 @@ internal sealed class GeminiRelayForm : ModernFormBase
     public GeminiRelayForm(SwitcherSettings settings, SwitcherPalette palette, GeminiWebMcpServer mcpServer, string? appDataOverride = null, bool autoTriggeredByQuotaZero = false) : base(palette)
     {
         _settings = settings; _mcpServer = mcpServer; _appDataOverride = appDataOverride;
-        ShowInTaskbar = true; DragHeaderHeight = 58;
-        Font = UiTypography.CreatePointFont(9.5f);
+        CornerStyle = settings.CornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
+        Opacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
+        ShowInTaskbar = true; DragHeaderHeight = 62;
+        Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
         Text = "FTC Switcher · 反重力 → Gemini 额度接力台";
-        ClientSize = new Size(S(780), S(660));
+        ClientSize = new Size(S(780), S(664));
 
-        _refreshSessionsBtn = MakeFlatButton("刷新会话");
+        _refreshSessionsBtn = MakeFlatButton("↻ 刷新会话");
         _browseWorkspaceBtn = MakeFlatButton("浏览…");
-        _cliInteractiveBtn = MakeFlatButton("⚡ 启动 Gemini CLI 终端接力", true, Palette.AccentAntigravity);
+        _cliInteractiveBtn = MakeFlatButton("✦ 启动 Gemini CLI 终端接力", true, Palette.AccentAntigravity);
         _cliHeadlessBtn = MakeFlatButton("▶ 后台执行");
-        _webRelayBtn = MakeFlatButton("🌐 复制接力包并打开 Gemini");
-        _mcpToggleBtn = MakeFlatButton("🔌 启动本地 MCP 桥");
-        _tunnelToggleBtn = MakeFlatButton("☁ 公网 HTTPS 隧道");
+        _webRelayBtn = MakeFlatButton("↗ 复制接力包并打开 Gemini");
+        _mcpToggleBtn = MakeFlatButton("◈ 启动本地 MCP 桥");
+        _tunnelToggleBtn = MakeFlatButton("◉ 公网 HTTPS 隧道");
         _copyMcpUrlBtn = MakeFlatButton("复制");
-        _apiRelayBtn = MakeFlatButton("🤖 Gemini API 接力");
+        _apiRelayBtn = MakeFlatButton("✦ Gemini API 接力");
         _takebackBtn = MakeFlatButton("↩ 交回反重力（复制收工回执）");
 
         BuildUi();
@@ -70,19 +73,7 @@ internal sealed class GeminiRelayForm : ModernFormBase
 
     private void BuildUi()
     {
-        var header = new Panel { Bounds = new Rectangle(0, 0, ClientSize.Width, S(62)), BackColor = Palette.Surface };
-        header.Paint += (_, e) =>
-        {
-            e.Graphics.DrawLine(UiPaintCache.Pen(Palette.Border), 0, header.Height - 1, header.Width, header.Height - 1);
-            UiPaintCache.DrawRounded(e.Graphics, new Rectangle(S(20), S(14), S(4), S(34)), Palette.AccentAntigravity, Color.Transparent, S(2));
-        };
-        header.Controls.Add(new Label { Text = "反重力 → Gemini 额度接力台", Font = UiTypography.CreatePointFont(13f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(S(32), S(11)) });
-        header.Controls.Add(new Label { Text = "反重力额度见底时，自动提取当前对话上下文并脱敏，无缝交由 Gemini CLI / 网页版 MCP / AI Studio API 继续执行", Font = UiTypography.CreatePointFont(8.8f), ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(S(32), S(36)) });
-        var closeBtn = new Button { Text = "✕", FlatStyle = FlatStyle.Flat, ForeColor = Palette.TextSecondary, Size = new Size(S(34), S(34)), Location = new Point(ClientSize.Width - S(46), S(14)), Cursor = Cursors.Hand };
-        closeBtn.FlatAppearance.BorderSize = 0; closeBtn.FlatAppearance.MouseOverBackColor = Palette.SurfaceHover;
-        closeBtn.Click += (_, _) => Close();
-        header.Controls.Add(closeBtn);
-        Controls.Add(header);
+        Controls.Add(CreateModernHeader("反重力 → Gemini 额度接力台", "反重力额度见底时自动提取对话上下文并脱敏，无缝交由 Gemini CLI / 网页 MCP / API 继续执行", Palette.AccentAntigravity, heightDip: 62));
 
         int y = S(74), left = S(20), fullW = ClientSize.Width - S(40);
         Controls.Add(Lbl("反重力会话：", left, y + S(5)));
@@ -157,12 +148,12 @@ internal sealed class GeminiRelayForm : ModernFormBase
 
     private void PlaceBtn(Button btn, int x, int y, int w, int h, Action onClick)
     {
-        btn.Font = UiTypography.CreatePointFont(9f, btn == _cliInteractiveBtn);
+        btn.Font = UiPaintCache.PixelFont(11.8, btn == _cliInteractiveBtn, DeviceDpi);
         btn.SetBounds(x, y, w, h); btn.Click += (_, _) => onClick(); Controls.Add(btn);
     }
 
-    private Label Lbl(string t, int x, int y) => new() { Text = t, ForeColor = Palette.TextSecondary, AutoSize = true, Location = new Point(x, y) };
-    private Label SecLbl(string t, int x, int y) => new() { Text = t, Font = UiTypography.CreatePointFont(9.2f, true), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(x, y) };
+    private Label Lbl(string t, int x, int y) => new() { Text = t, ForeColor = Palette.TextSecondary, Font = UiPaintCache.PixelFont(11.8, false, DeviceDpi), AutoSize = true, Location = new Point(x, y), Tag = "themed_sub" };
+    private Label SecLbl(string t, int x, int y) => new() { Text = t, Font = UiPaintCache.PixelFont(12.2, true, DeviceDpi), ForeColor = Palette.TextPrimary, AutoSize = true, Location = new Point(x, y), Tag = "themed_title" };
 
     private async Task InitializeOnShownAsync()
     {
@@ -347,8 +338,8 @@ internal sealed class GeminiRelayForm : ModernFormBase
     private void SyncMcpUi()
     {
         if (IsDisposed) return;
-        _mcpToggleBtn.Text = _mcpServer.IsRunning ? "⏹ 停止本地 MCP 桥" : "🔌 启动本地 MCP 桥";
-        _tunnelToggleBtn.Text = _mcpServer.IsTunnelRunning ? "⏹ 停止公网隧道" : "☁ 公网 HTTPS 隧道";
+        _mcpToggleBtn.Text = _mcpServer.IsRunning ? "■ 停止本地 MCP 桥" : "◈ 启动本地 MCP 桥";
+        _tunnelToggleBtn.Text = _mcpServer.IsTunnelRunning ? "■ 停止公网隧道" : "◉ 公网 HTTPS 隧道";
         _mcpUrlBox.Text = !string.IsNullOrWhiteSpace(_mcpServer.PublicTunnelUrl) ? $"{_mcpServer.PublicTunnelUrl}/mcp" : _mcpServer.LocalEndpointUrl;
     }
 

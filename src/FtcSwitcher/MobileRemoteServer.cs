@@ -32,7 +32,7 @@ internal sealed class MobileRemoteServer : IDisposable
     public const int DefaultPort = 8790;
     private const string CookieName = "ftc_remote_session";
     private const string EmbeddedHtmlResource = "FtcSwitcher.Assets.MobileRemoteApp.html";
-    private static readonly Regex CloudflareRx = new(@"https://[a-z0-9\-]+\.trycloudflare\.com", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex CloudflareRx = new(@"https://[a-z0-9\-]+\.trycloudflare\.com", RegexOptions.IgnoreCase);
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,

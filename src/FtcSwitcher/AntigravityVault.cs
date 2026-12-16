@@ -100,7 +100,7 @@ internal sealed record SavedAntigravityAccount(
 
 internal static class AntigravityVault
 {
-    private static readonly Regex RefreshTokenRegex = new(@"1//[A-Za-z0-9_\-\.]{20,}", RegexOptions.Compiled);
+    private static readonly Regex RefreshTokenRegex = new(@"1//[A-Za-z0-9_\-\.]{20,}");
     private static readonly ConcurrentDictionary<string, (long Ticks, long Len, string RawJson)> FileJsonCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static string? NormalizeProjectId(string? projectId)
