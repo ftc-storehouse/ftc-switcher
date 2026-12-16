@@ -337,16 +337,21 @@ internal static class CodexDesktopController
     private static bool TryLaunchCodexDesktopApp(out string error)
     {
         error = string.Empty;
-        try { Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"shell:AppsFolder\\{DefaultCodexAumid}", UseShellExecute = false, CreateNoWindow = true }); return true; }
+        try
+        {
+            var psi = new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"shell:AppsFolder\\{DefaultCodexAumid}", UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+            StartupElevationService.TryLaunchAsDesktopUser(psi, out _);
+            return true;
+        }
         catch (Exception ex) { error = ex.Message; }
         if (CodexConfigService.FindCodexCliExecutable() is { } cli)
         {
             try
             {
-                var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+                var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
                 if (cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) { psi.FileName = "cmd.exe"; psi.Arguments = $"/d /s /c \"\"{cli}\" app\""; }
                 else { psi.FileName = cli; psi.ArgumentList.Add("app"); }
-                Process.Start(psi); error = string.Empty; return true;
+                StartupElevationService.TryLaunchAsDesktopUser(psi, out _); error = string.Empty; return true;
             }
             catch (Exception ex) { error = ex.Message; }
         }

@@ -484,6 +484,71 @@ internal sealed class MobileAgentSessionManager : IDisposable
         return (true, killed ? "已终止运行中的 Agent 进程。" : "当前会话已停止。");
     }
 
+    public (bool Success, string Message, MobileAgentSessionRecord? Session) UpdateSessionOptions(
+        string sessionId,
+        MobileAgentPermissionMode? permissionMode = null,
+        string? model = null,
+        bool? turboMode = null)
+    {
+        MobileAgentSessionRecord? session;
+        lock (_sync)
+        {
+            if (!_sessions.TryGetValue(sessionId, out session))
+                return (false, "未找到该会话。", null);
+            if (permissionMode.HasValue) session.PermissionMode = permissionMode.Value;
+            if (model is not null) session.Model = model.Trim();
+            if (turboMode.HasValue) session.TurboMode = turboMode.Value;
+            session.UpdatedUtc = DateTime.UtcNow;
+            SavePersistedSessionsLocked();
+        }
+        EmitSessionSnapshot(session);
+        return (true, "已更新会话运行策略。", session);
+    }
+
+    public (bool Success, string Message) CommitSessionChanges(string sessionId, string commitMessage)
+    {
+        if (string.IsNullOrWhiteSpace(commitMessage))
+            return (false, "请输入提交说明（Commit Message）。");
+
+        string dir;
+        MobileAgentPermissionMode perm;
+        lock (_sync)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var s))
+                return (false, "未找到该会话。");
+            dir = s.EffectiveWorkingDir;
+            perm = s.PermissionMode;
+        }
+        if (perm == MobileAgentPermissionMode.PlanReadOnly)
+            return (false, "当前会话处于只读规划模式，已阻止 Git 提交。请先切为自动编辑模式。");
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            return (false, "会话目录不存在。");
+
+        var git = FindInPath("git.exe");
+        if (string.IsNullOrWhiteSpace(git))
+            return (false, "本机未检测到 git.exe。");
+
+        var (okAdd, _, errAdd) = RunGitCapture(git, dir, "add -A");
+        if (!okAdd) return (false, $"git add 失败：{errAdd.Trim()}");
+
+        var cleanMsg = commitMessage.Trim().Replace("\r", " ").Replace("\n", " ");
+        var (okCommit, outCommit, errCommit) = RunGitCapture(git, dir, $"commit -m {QuoteArg(cleanMsg)}");
+        if (!okCommit)
+        {
+            var combined = (outCommit + " " + errCommit).Trim();
+            return (false, combined.Contains("nothing to commit", StringComparison.OrdinalIgnoreCase)
+                ? "工作区暂无需要提交的改动。"
+                : $"git commit 失败：{Truncate(combined, 240)}");
+        }
+
+        lock (_sync)
+        {
+            if (_sessions.TryGetValue(sessionId, out var s))
+                AppendLogLocked(s, "system", $"✓ 已在手机端完成 Git 提交：{cleanMsg}", emit: true);
+        }
+        return (true, $"已提交：{cleanMsg}");
+    }
+
     public (bool Success, string Message) DeleteSession(string sessionId, bool removeWorktree = true)
     {
         StopSession(sessionId);

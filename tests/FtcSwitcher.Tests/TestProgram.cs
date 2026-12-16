@@ -79,6 +79,12 @@ internal static class TestProgram
             return 0;
         }
 
+        if (args.Length >= 2 && args[0].Equals("--render-clothesline-preview", StringComparison.OrdinalIgnoreCase))
+        {
+            RenderClotheslinePreview(args[1]);
+            return 0;
+        }
+
         Run("解析：识别顶层模式、模型与网关定义（忽略子表）", ParseSnapshotDetectsGatewayAndProviders);
         Run("彻底隔离：切到账号模式清空网关段与代理项，切回完整恢复", FullIsolationStripsAndRestoresGateways);
         Run("分模式记忆 model", RemembersModelPerMode);
@@ -136,6 +142,18 @@ internal static class TestProgram
         Run("手机远程网关：一次性配对鉴权、SSE 实时流、四引擎状态接口与设备撤销", MobileRemoteServerAuthSseAndAgentsApiTest);
         Run("外观样式工坊、可爱悬浮球、圆环迷你主面板与全窗口拖动校验", StyleStudioCuteOrbAndUniversalWindowDragTest);
         Run("截图翻译与桌面贴图：原生 WinRT OCR、自动中英翻译、热键注册与贴图开关闭环", ScreenshotOcrTranslateAndPinTest);
+        Run("云同步加密：DPAPI 本地凭据封装、PBKDF2+AES-256-GCM 端到端加密与主密码校验", CloudSyncAndStartupTests.RunCryptoAndDpapiTest);
+        Run("云同步过滤：智能排除 node_modules/.venv/超大文件、确定性 Skill 打包、Zip-Slip 拦截与跨机路径归一化", CloudSyncAndStartupTests.RunFilterDeterministicZipAndPathNormalizationTest);
+        Run("多 Agent 适配：Codex TOML / Claude JSON / DeepSeek Harness YAML 外科手术级无损 MCP 合并", CloudSyncAndStartupTests.RunMultiAgentSurgicalMergeTest);
+        Run("关于我的记忆：条目级三路合并、墓碑删除与多 Agent（含 DeepSeek Harness/自定义）幂等非破坏式注入", CloudSyncAndStartupTests.RunPersonalMemoryMergeAndInjectionTest);
+        Run("云同步引擎：端到端加密上传、新机首登主密码解锁、双端冲突自动快照与一键回滚闭环", CloudSyncAndStartupTests.RunCloudSyncEngineE2eConflictAndRollbackTest);
+        Run("Notion 双向镜像：记忆数据库自动识别、手机端改动拉回与本地条目回推", CloudSyncAndStartupTests.RunNotionBidirectionalSyncMockTest);
+        Run("Google Drive 协议：根目录初始化、multipart/related 上传/更新、媒体下载与回收站软删除", CloudSyncAndStartupTests.RunGoogleDriveProviderHttpProtocolTest);
+        Run("管理员零延迟自启与防闪窗：任务计划 XML (Priority=1/HIGHEST/0s)、启动助推、管道 ACL、agy 禁自更新与 Job Object", CloudSyncAndStartupTests.RunElevatedStartupFlashFixAndCliTest);
+        Run("捏脸工坊 729 部件（+570 动漫与多元美学）：24 套预设样式码往返与全部件无异常渲染", CloudSyncAndStartupTests.RunAvatar570PartsAndStyleStudioRenderTest);
+        Run("已登录账号云同步与极速去重：Codex/反重力加密同步、新机自动恢复、易变配额零重传与 MD5 秒级复用", CloudSyncAndStartupTests.RunSavedAccountsCloudSyncAndFastDedupTest);
+        Run("周额度 0% 自动切号（排除 Claude 周）：Gemini/Codex 周归零切号、忽略 Claude 周防误切与周额度择优", CloudSyncAndStartupTests.RunWeeklyQuotaFailoverExcludingClaudeTest);
+        Run("Orca 风格手机控制台：舰队抽屉/Markdown/逐行 Diff 审查/实时策略切换与远程 Git 提交闭环", CloudSyncAndStartupTests.RunOrcaMobileUpgradeEndpointsTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -1114,7 +1132,9 @@ internal static class TestProgram
         catch (Exception ex)
         {
             _failed++;
-            Console.WriteLine($"  [FAIL] {name}\n         {ex.GetType().Name}: {ex.Message}");
+            Console.WriteLine($"  [FAIL] {name}\n         {ex.GetType().Name}: {ex.Message}{(ex.InnerException is not null ? $" | Inner: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}" : "")}");
+            var firstFrame = (ex.StackTrace ?? "").Split('\n').FirstOrDefault(l => l.Contains("TestProgram.cs") || l.Contains("MobileRemoteServer.cs"))?.Trim();
+            if (!string.IsNullOrEmpty(firstFrame)) Console.WriteLine($"         at {firstFrame}");
         }
     }
 
@@ -1630,22 +1650,22 @@ internal static class TestProgram
         Assert(accentPixels > 20, $"圆环额度卡片内应绘制反重力主题圆环（命中像素：{accentPixels}）");
 
         var relayClicks = 0;
-        var orbToggleClicks = 0;
+        var cloudSyncClicks = 0;
         var styleStudioClicks = 0;
         flyout.GeminiRelayRequested += (_, _) => relayClicks++;
-        flyout.ToggleBadgeStyleRequested += (_, _) => orbToggleClicks++;
+        flyout.CloudSyncRequested += (_, _) => cloudSyncClicks++;
         flyout.StyleStudioRequested += (_, _) => styleStudioClicks++;
         var relayCard = (Rectangle)formType.GetField("_card2Rect", privateInstance)!.GetValue(flyout)!;
-        var orbBtn = (Rectangle)formType.GetField("_orbToggleRect", privateInstance)!.GetValue(flyout)!;
+        var cloudBtn = (Rectangle)formType.GetField("_cloudSyncRect", privateInstance)!.GetValue(flyout)!;
         var styleBtn = (Rectangle)formType.GetField("_styleStudioRect", privateInstance)!.GetValue(flyout)!;
         var onMouseUp = formType.GetMethod("OnMouseUp", privateInstance)!;
         onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Left + 12, relayCard.Top + 12, 0)]);
         onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Right - 12, relayCard.Bottom - 12, 0)]);
-        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, orbBtn.Left + 8, orbBtn.Top + 8, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, cloudBtn.Left + 8, cloudBtn.Top + 8, 0)]);
         onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, styleBtn.Left + 8, styleBtn.Top + 8, 0)]);
 
-        Assert(relayClicks == 2 && orbToggleClicks == 1 && styleStudioClicks == 1,
-            $"功能按钮点击事件应正常触发（relay={relayClicks}, orb={orbToggleClicks}, style={styleStudioClicks}）");
+        Assert(relayClicks == 2 && cloudSyncClicks == 1 && styleStudioClicks == 1,
+            $"功能按钮点击事件应正常触发（relay={relayClicks}, cloud={cloudSyncClicks}, style={styleStudioClicks}）");
 
         var singleWk = SwitcherFlyoutForm.BuildAntigravityWeeklyQuotaBadge(quota);
         Assert(singleWk?.Text == "周额度 50%" && Math.Abs((singleWk?.Percent ?? 0) - 50) < 0.01,
@@ -1901,6 +1921,54 @@ internal static class TestProgram
             migrated, agRoot, env.AppData, probeQuotaLive: false, checkRealProcesses: false).GetAwaiter().GetResult();
         Assert(idleStatus.HasUsableLocalCredential && idleStatus.IsHealthy,
             "本机存在有效 refresh_token + 已写出的 access_token 时（即使 1h 令牌空闲过期）不得误报待授权");
+
+        // 8. OAuth client mismatch guard, native agy CLI token/URL parsing, and Cockpit import resilience
+        var b64Header = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"alg\":\"RS256\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var b64Payload = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"aud\":\"1071006060591-official.apps.googleusercontent.com\",\"email\":\"cockpit-user@gmail.com\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var fakeIdToken = $"{b64Header}.{b64Payload}.sig";
+        AssertEq("1071006060591-official.apps.googleusercontent.com", AntigravityOAuthService.TryExtractJwtAudience(fakeIdToken));
+
+        AntigravityOAuthService.SaveLocalClientsConfig("256688380657-personal.apps.googleusercontent.com", "demo-personal-secret", appDataRoot: env.AppData);
+        Assert(!AntigravityOAuthService.HasMatchingConfiguredClient(fakeIdToken, AntigravityOAuthService.StandardClientKey, env.AppData),
+            "当账号 id_token 的 aud 与本地自定义 OAuth client_id 不一致时，应识别为客户端不匹配，避免误刷报 unauthorized_client");
+        Assert(AntigravityOAuthService.IsClientMismatchError("OAuth 错误 (unauthorized_client): Unauthorized"), "应识别 unauthorized_client 错误");
+
+        // Importing a Cockpit candidate with expired access_token + cached quota when local OAuth client mismatches must NOT fail/discard!
+        var cachedCockpitQuota = new AntigravityQuotaSnapshot(88, soon, 92, soon, 88, soon, "PRO", "proj-demo", false, null, DateTime.UtcNow);
+        var cockpitCand = new AntigravityImportCandidate(
+            RefreshToken: "1//0eCockpitIssuedRefreshToken999999999",
+            Email: "cockpit-user@gmail.com",
+            AccessToken: "ya29.expired-from-cockpit",
+            ExpiryTimestampSeconds: DateTimeOffset.UtcNow.AddHours(-5).ToUnixTimeSeconds(),
+            IdToken: fakeIdToken,
+            ProjectId: "proj-demo",
+            OAuthClientKey: AntigravityOAuthService.StandardClientKey,
+            InitialQuota: cachedCockpitQuota);
+        var cockpitImp = AntigravitySwitchCoordinator.ImportCandidatesAsync(
+            [cockpitCand], AntigravityOAuthService.StandardClientKey, migrated, env.AppData, fetchLiveTokenAndQuota: true).GetAwaiter().GetResult();
+        AssertEq(1, cockpitImp.ImportedCount);
+        AssertEq(0, cockpitImp.FailedCount);
+        AssertEq("PRO", cockpitImp.ImportedAccounts[0].SubscriptionTier);
+
+        // Native agy CLI token parser & OAuth URL helper
+        var agyTokPath = Path.Combine(env.Root, "agy-oauth-token");
+        var futureIso = DateTimeOffset.UtcNow.AddHours(1).ToString("O");
+        File.WriteAllText(agyTokPath,
+            $"{{\"token\":{{\"access_token\":\"ya29.native-fresh-token-1234567890\",\"token_type\":\"Bearer\",\"refresh_token\":\"1//0eNativeRefresh\",\"expiry\":\"{futureIso}\"}},\"auth_method\":\"consumer\",\"id_token_email\":\"native@gmail.com\"}}",
+            new UTF8Encoding(false));
+        Assert(AntigravityNativeCliAuthService.TryParseAgyTokenFile(agyTokPath, null, false, true, out var parsedAgyTok, out var parsedAgyEmail),
+            "应解析官方 agy.exe 写回的刷新令牌文件");
+        AssertEq("ya29.native-fresh-token-1234567890", parsedAgyTok?.AccessToken);
+        AssertEq("native@gmail.com", parsedAgyEmail);
+
+        var rawCliStderr = "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?client_id=1071&state=abc\nWaiting...";
+        var extractedUrl = AntigravityNativeCliAuthService.TryExtractOAuthUrl(rawCliStderr);
+        AssertEq("https://accounts.google.com/o/oauth2/auth?client_id=1071&state=abc", extractedUrl);
+        var hintedUrl = AntigravityNativeCliAuthService.AppendLoginHint(extractedUrl!, "alice@gmail.com");
+        Assert(hintedUrl.Contains("login_hint=alice%40gmail.com", StringComparison.OrdinalIgnoreCase), hintedUrl);
+
+        Assert(AntigravityOAuthService.DeleteLocalClientsConfig(env.AppData), "清除本地自定义 OAuth 配置应成功");
+        Assert(!AntigravityOAuthService.HasConfiguredClient(null, env.AppData), "清除后本地 OAuth 配置应为空");
     }
 
     private static void MultiInstancePrepareCodexAndAntigravityAndCliList()
@@ -3381,7 +3449,7 @@ internal static class TestProgram
         var (started, startMsg) = srv.Start(preferredPort: 0, allowLan: false);
         Assert(started && srv.Port > 0, $"手机远程服务启动失败：{startMsg}");
 
-        using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(srv.LocalUrl), Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(srv.LocalUrl), Timeout = TimeSpan.FromSeconds(10) };
 
         // 1. Static PWA HTML & Health
         var html = http.GetStringAsync("/").GetAwaiter().GetResult();
@@ -3814,13 +3882,34 @@ internal static class TestProgram
         AssertEq("zh-CN", trRes.TargetLang);
         Assert(trRes.Lines.Count >= 1 && ScreenshotOcrTranslateService.IsMostlyCjk(trRes.FullTranslatedText),
             $"英译中结果应包含中文：{trRes.FullTranslatedText}");
-        // Dark screenshot sample should auto-sample dark bg & light fg for immersive overlay!
-        Assert(trRes.Lines[0].SampledBg.R < 100 && trRes.Lines[0].SampledFg.R > 200,
-            $"深色截图原位翻译应自适应深底浅字：Bg={trRes.Lines[0].SampledBg}, Fg={trRes.Lines[0].SampledFg}");
+        // Dark screenshot sample should auto-sample opaque dark bg & crisp light fg for ClearType overlay!
+        Assert(trRes.Lines[0].SampledBg.A == 255 && trRes.Lines[0].SampledBg.R < 100 && trRes.Lines[0].SampledFg.R > 235,
+            $"深色截图原位翻译应自适应不透明深底高对比浅字：Bg={trRes.Lines[0].SampledBg}, Fg={trRes.Lines[0].SampledFg}");
 
-        // 4. ScreenshotPinManager: default enabled, Shift+Win+X & · (VK_OEM_3) hotkey registration, pin render, and toggle ON/OFF
+        // 3b. Image enhancer: luminance USM sharpening increases edge contrast & 2x super-res scales cleanly
+        using (var edgeBmp = new Bitmap(80, 40, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var eg = Graphics.FromImage(edgeBmp))
+            {
+                eg.Clear(Color.FromArgb(40, 44, 52));
+                using var b = new SolidBrush(Color.FromArgb(180, 184, 192));
+                eg.FillRectangle(b, 40, 0, 40, 40);
+            }
+            using var sharp = ScreenshotImageEnhancer.CreateSharpened(edgeBmp, amount: 0.85f, noiseThreshold: 2);
+            var origDiff = edgeBmp.GetPixel(40, 20).R - edgeBmp.GetPixel(39, 20).R;
+            var sharpDiff = sharp.GetPixel(40, 20).R - sharp.GetPixel(39, 20).R;
+            Assert(sharpDiff > origDiff, $"亮度 USM 锐化应增强边缘反差（原={origDiff}, 锐化后={sharpDiff}）");
+            AssertEq(edgeBmp.GetPixel(10, 20).R, sharp.GetPixel(10, 20).R);
+
+            using var hiRes = ScreenshotImageEnhancer.CreateSuperResSharpened(edgeBmp, requestedScale: 2.0f);
+            AssertEq(160, hiRes.Width);
+            AssertEq(80, hiRes.Height);
+        }
+
+        // 4. ScreenshotPinManager: default enabled, Shift+Win+X & · (VK_OEM_3) hotkey registration, bottom action bar (never overlaps image), Clothesline multi-photo rack, and toggle ON/OFF
+        using var pinEnv = new TestEnv(null);
         var cleanupCalls = 0;
-        using var mgr = new ScreenshotPinManager(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, () => cleanupCalls++, registerSystemHotkeys: true);
+        using var mgr = new ScreenshotPinManager(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, () => cleanupCalls++, registerSystemHotkeys: true, appDataOverride: pinEnv.AppData);
         Assert(mgr.IsEnabled, "截图翻译功能默认必须开启");
         Assert(mgr.IsToggleHotkeyRegistered, "· (VK_OEM_3) 开关快捷键应注册成功");
         Assert(mgr.IsSnipHotkeyRegistered, "Shift+Win+X 截图快捷键应注册成功");
@@ -3828,6 +3917,8 @@ internal static class TestProgram
         var pinBmp = (Bitmap)enBmp.Clone();
         var pin = mgr.PinBitmap(pinBmp, new Point(-2000, -2000), autoTranslate: false);
         AssertEq(1, mgr.ActivePinCount);
+        Assert(pin.ActionBarBounds.Top >= pin.ImageDisplayBounds.Bottom,
+            $"操作栏（原图/对照/中⇄英/挂绳/复制）必须位于图片正下方且不遮挡图片像素：BarTop={pin.ActionBarBounds.Top}, ImgBottom={pin.ImageDisplayBounds.Bottom}");
         var pinTask = pin.RunTranslateAsync("zh-CN");
         var waitUntil = Environment.TickCount64 + 15_000;
         while (!pinTask.IsCompleted && Environment.TickCount64 < waitUntil)
@@ -3838,15 +3929,47 @@ internal static class TestProgram
         Assert(pinTask.IsCompleted, "贴图翻译任务超时未完成");
         pinTask.GetAwaiter().GetResult();
         Assert(pin.ShowingTranslationOverlay && pin.CurrentTranslation?.Success == true, "贴图窗口应成功渲染沉浸式原位译文层");
+        Assert(pin.IsSharpenEnabled, "贴图默认应启用图像锐化与超清增强");
         using (var shot = new Bitmap(pin.Width, pin.Height))
             pin.DrawToBitmap(shot, new Rectangle(0, 0, pin.Width, pin.Height));
+        using (var hdExport = pin.BuildHighResRenderedBitmap())
+        {
+            Assert(hdExport is not null && hdExport.Width == enBmp.Width * 2 && hdExport.Height == enBmp.Height * 2,
+                $"2× 超清导出尺寸应为 {enBmp.Width * 2}×{enBmp.Height * 2}，实际：{hdExport?.Width}×{hdExport?.Height}");
+        }
 
-        // Pressing `·` turns feature OFF: unregisters Shift+Win+X and hides active pins
+        // 5. Desktop Clothesline (晾衣架): hang multiple photos, render collapsed & expanded rope/clothespins, persist across reload, remove & clear
+        var item1 = mgr.HangBitmap((Bitmap)enBmp.Clone(), pin.CurrentTranslation);
+        var item2 = mgr.HangBitmap((Bitmap)sampleBmp.Clone(), null);
+        Assert(item1 is not null && item2 is not null, "晾衣架应支持连续挂起多张照片");
+        AssertEq(2, mgr.ClotheslineItemCount);
+        Assert(File.Exists(item1!.FilePath) && File.Exists(item2!.FilePath), "晾衣架挂起的照片应以 PNG 落盘以保持低内存");
+
+        var rack = mgr.EnsureClothesline(enableEdgeTimer: false);
+        rack.SetExpanded(true);
+        using (var rackShot = new Bitmap(Math.Max(1, rack.Width), Math.Max(1, rack.Height)))
+            rack.DrawToBitmap(rackShot, new Rectangle(0, 0, rackShot.Width, rackShot.Height));
+        using (var reloadedBmp = rack.LoadFullBitmap(item1))
+            Assert(reloadedBmp is not null && reloadedBmp.Width == enBmp.Width && reloadedBmp.Height == enBmp.Height, "从晾衣架随时查看应还原完整原图分辨率");
+
+        // Verify persistence on reload in a fresh ClotheslineForm instance
+        using (var reloadedRack = new ClotheslineForm(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, (_, _, _, _) => { }, () => { }, pinEnv.AppData, enableEdgeTimer: false))
+        {
+            AssertEq(2, reloadedRack.ItemCount);
+        }
+
+        Assert(rack.RemoveItem(item1.Id), "应支持从晾衣架单独取下照片");
+        AssertEq(1, mgr.ClotheslineItemCount);
+        Assert(!File.Exists(item1.FilePath), "取下照片后应清理对应磁盘缓存 PNG");
+
+        // Pressing `·` turns feature OFF: unregisters Shift+Win+X and hides active pins & clothesline
         mgr.ToggleFeature();
-        Assert(!mgr.IsEnabled && !mgr.IsSnipHotkeyRegistered && !pin.Visible, "按 · 关闭后应禁用截图热键并隐藏贴图");
-        // Pressing `·` again turns feature ON: re-registers Shift+Win+X and restores pins
+        Assert(!mgr.IsEnabled && !mgr.IsSnipHotkeyRegistered && !pin.Visible && !rack.Visible, "按 · 关闭后应禁用截图热键并隐藏贴图与晾衣架");
+        // Pressing `·` again turns feature ON: re-registers Shift+Win+X and restores pins & clothesline
         mgr.ToggleFeature();
         Assert(mgr.IsEnabled && mgr.IsSnipHotkeyRegistered && pin.Visible, "再次按 · 开启后应恢复截图热键与贴图");
+        rack.ClearAll();
+        AssertEq(0, mgr.ClotheslineItemCount);
         mgr.CloseAllPins();
         AssertEq(0, mgr.ActivePinCount);
         Assert(cleanupCalls > 0, "关闭贴图后应触发空闲内存回收回调");
@@ -4076,6 +4199,105 @@ internal static class TestProgram
         Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         canvas.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
         Console.WriteLine($"Rendered redesign showcase: {outPath}");
+    }
+
+    private static void RenderClotheslinePreview(string outPath)
+    {
+        using var env = new TestEnv(null);
+        const int W = 900, H = 980;
+        using var sheet = new Bitmap(W, H, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(sheet);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        g.Clear(Color.FromArgb(14, 17, 26));
+
+        void DrawStarryPanel(Rectangle area, string label)
+        {
+            using var bg = new System.Drawing.Drawing2D.LinearGradientBrush(area, Color.FromArgb(6, 10, 24), Color.FromArgb(16, 26, 62), 35f);
+            g.FillRectangle(bg, area);
+            var rng = new Random(area.Y * 31 + 7);
+            for (int s = 0; s < 95; s++)
+            {
+                int sx = area.X + rng.Next(area.Width);
+                int sy = area.Y + rng.Next(area.Height);
+                int sz = rng.Next(1, 3);
+                int a = rng.Next(80, 220);
+                using var sb = new SolidBrush(Color.FromArgb(a, 180 + rng.Next(75), 200 + rng.Next(55), 255));
+                g.FillEllipse(sb, sx, sy, sz, sz);
+            }
+            using var lb = new SolidBrush(Color.FromArgb(170, 200, 214, 240));
+            g.DrawString(label, UiPaintCache.PixelFont(12, true, 96), lb, area.X + 14, area.Bottom - 24);
+        }
+
+        void DrawLightPanel(Rectangle area, string label)
+        {
+            g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(244, 247, 252)), area);
+            using var lb = new SolidBrush(Color.FromArgb(90, 106, 130));
+            g.DrawString(label, UiPaintCache.PixelFont(12, true, 96), lb, area.X + 14, area.Bottom - 24);
+        }
+
+        Bitmap MakeDemoPhoto(Color c1, Color c2, string title)
+        {
+            var b = new Bitmap(320, 210, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using var bg = Graphics.FromImage(b);
+            bg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+            using var br = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 320, 210), c1, c2, 32f);
+            bg.FillRectangle(br, 0, 0, 320, 210);
+            bg.FillEllipse(UiPaintCache.Brush(Color.FromArgb(70, 255, 255, 255)), 200, 22, 74, 74);
+            bg.FillRectangle(UiPaintCache.Brush(Color.FromArgb(220, 255, 255, 255)), 24, 128, 200, 14);
+            bg.FillRectangle(UiPaintCache.Brush(Color.FromArgb(150, 255, 255, 255)), 24, 152, 140, 10);
+            using var f = new Font("Microsoft YaHei UI", 22, FontStyle.Bold, GraphicsUnit.Pixel);
+            bg.DrawString(title, f, Brushes.White, 22, 32);
+            return b;
+        }
+
+        using var rackEmpty = new ClotheslineForm(() => SwitcherPalette.TaroMist, () => UiCornerStyle.CuteRound, (_, _, _, _) => { }, () => { }, env.AppData, enableEdgeTimer: false);
+
+        // 1. Collapsed Empty (Dark Starry vs Light)
+        var r1a = new Rectangle(16, 16, 426, 78);
+        var r1b = new Rectangle(458, 16, 426, 78);
+        DrawStarryPanel(r1a, "1a. 收起态（空 · 深色星空壁纸）");
+        DrawLightPanel(r1b, "1b. 收起态（空 · 浅色界面顶部）");
+        var st1 = g.Save(); g.TranslateTransform(r1a.X, r1a.Y); rackEmpty.RenderStatePreview(g, r1a.Width, r1a.Height, expandT: 0f, pillHoverT: 0f); g.Restore(st1);
+        var st2 = g.Save(); g.TranslateTransform(r1b.X, r1b.Y); rackEmpty.RenderStatePreview(g, r1b.Width, r1b.Height, expandT: 0f, pillHoverT: 0.7f); g.Restore(st2);
+
+        // 2. Expanded Empty (Dark Starry)
+        var r2 = new Rectangle(16, 108, 868, 250);
+        DrawStarryPanel(r2, "2. 展开态（空 · 幽灵拍立得占位 + 居中 '+' 快捷添加）");
+        var st3 = g.Save(); g.TranslateTransform(r2.X, r2.Y); rackEmpty.RenderStatePreview(g, r2.Width, r2.Height, expandT: 1f); g.Restore(st3);
+
+        // Populate 4 sample photos (one with cached translation)
+        using var p1 = MakeDemoPhoto(Color.FromArgb(56, 189, 248), Color.FromArgb(37, 99, 235), "API Docs");
+        using var p2 = MakeDemoPhoto(Color.FromArgb(168, 85, 247), Color.FromArgb(236, 72, 153), "Design UI");
+        using var p3 = MakeDemoPhoto(Color.FromArgb(16, 185, 129), Color.FromArgb(13, 148, 136), "Terminal");
+        using var p4 = MakeDemoPhoto(Color.FromArgb(245, 158, 11), Color.FromArgb(239, 68, 68), "Chart 2026");
+        var fakeTr = new ScreenshotTranslationResult(true, "en", "zh-Hans", "Demo", "demo", "演示", [], null);
+        rackEmpty.HangBitmap(p1, fakeTr, revealBriefly: false);
+        rackEmpty.HangBitmap(p2, null, revealBriefly: false);
+        rackEmpty.HangBitmap(p3, fakeTr, revealBriefly: false);
+        rackEmpty.HangBitmap(p4, null, revealBriefly: false);
+
+        // 3. Collapsed With 4 Photos (Dark Starry vs Light)
+        var r3a = new Rectangle(16, 372, 426, 84);
+        var r3b = new Rectangle(458, 372, 426, 84);
+        DrawStarryPanel(r3a, "3a. 收起态（4张照片 · 灵动岛胶囊）");
+        DrawLightPanel(r3b, "3b. 收起态（4张照片 · 悬停高亮）");
+        var st4 = g.Save(); g.TranslateTransform(r3a.X, r3a.Y); rackEmpty.RenderStatePreview(g, r3a.Width, r3a.Height, expandT: 0f, pillHoverT: 0f); g.Restore(st4);
+        var st5 = g.Save(); g.TranslateTransform(r3b.X, r3b.Y); rackEmpty.RenderStatePreview(g, r3b.Width, r3b.Height, expandT: 0f, pillHoverT: 1f); g.Restore(st5);
+
+        // 4. Expanded Populated (Dark Starry, 2nd card hovered showing chips + '译' badge)
+        var r4 = new Rectangle(16, 470, 868, 252);
+        DrawStarryPanel(r4, "4. 展开态（4张照片 · 深色壁纸 · 悬停第2张浮现操作胶囊）");
+        var st6 = g.Save(); g.TranslateTransform(r4.X, r4.Y); rackEmpty.RenderStatePreview(g, r4.Width, r4.Height, expandT: 1f, hoveredCardIndex: 1); g.Restore(st6);
+
+        // 5. Expanded Populated on Light Desktop + Drag Glow
+        var r5 = new Rectangle(16, 736, 868, 232);
+        DrawLightPanel(r5, "5. 展开态（浅色桌面 · 拖入文件翡翠发光态）");
+        var st7 = g.Save(); g.TranslateTransform(r5.X, r5.Y); rackEmpty.RenderStatePreview(g, r5.Width, r5.Height, expandT: 1f, dragGlowT: 0.9f); g.Restore(st7);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+        sheet.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+        Console.WriteLine($"Rendered clothesline preview: {outPath}");
     }
 
     private static string Show<T>(T value) =>

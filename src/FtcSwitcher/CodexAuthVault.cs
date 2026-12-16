@@ -374,6 +374,47 @@ internal static class CodexAuthVault
 
     internal static bool IsValidChatGptAuthFile(string path) => ParseAuthFile(path).IsChatGptAuthenticated;
 
+    /// <summary>
+    /// Builds deterministic, portable UTF-8 JSON bytes for cloud sync without volatile local-only fields.
+    /// </summary>
+    internal static bool TryBuildPortableAccountBytesForSync(string slotPath, out byte[] portableBytes)
+    {
+        portableBytes = [];
+        try
+        {
+            if (string.IsNullOrWhiteSpace(slotPath) || !File.Exists(slotPath)) return false;
+            var raw = AtomicIo.ReadNormalizedUtf8BytesShared(slotPath);
+            var parsed = ParseAuth(raw, allowSalvage: true);
+            if (!parsed.IsChatGptAuthenticated || (string.IsNullOrWhiteSpace(parsed.AccessToken) && !parsed.HasRefreshToken))
+                return false;
+            if (parsed.IsCanonicalChatGptJson)
+            {
+                portableBytes = raw;
+                return true;
+            }
+            var tokens = new Dictionary<string, object?>
+            {
+                ["id_token"] = parsed.IdToken?.Trim() ?? "",
+                ["access_token"] = parsed.AccessToken?.Trim() ?? "",
+                ["refresh_token"] = parsed.RefreshToken?.Trim() ?? ""
+            };
+            if (!string.IsNullOrWhiteSpace(parsed.AccountId)) tokens["account_id"] = parsed.AccountId.Trim();
+            var root = new Dictionary<string, object?>
+            {
+                ["auth_mode"] = "chatgpt",
+                ["OPENAI_API_KEY"] = null,
+                ["tokens"] = tokens
+            };
+            if (!string.IsNullOrWhiteSpace(parsed.LastRefresh)) root["last_refresh"] = parsed.LastRefresh.Trim();
+            portableBytes = AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(root, JsonRead.Indented));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private sealed record ExportCandidate(string SourcePath, byte[] Utf8, ParsedAuthInfo Parsed, int Priority);
     private sealed record ParsedAuthInfo(bool IsChatGptAuthenticated, bool IsExpired, string? Email, string? PlanType, string? AccountId, bool HasRefreshToken,
         bool AccessTokenExpired = false, long? CredentialTimestamp = null, string? IdToken = null, string? AccessToken = null, string? RefreshToken = null, string? LastRefresh = null, bool IsCanonicalChatGptJson = false);

@@ -9,7 +9,6 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading.Channels;
 
 namespace FtcSwitcher;
 
@@ -473,7 +472,7 @@ internal sealed class MobileRemoteServer : IDisposable
                         }
                         if (req.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
                         {
-                            await WriteJsonAsync(stream, 200, new { ok = true, version = "2.2.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
+                            await WriteJsonAsync(stream, 200, new { ok = true, version = "3.0.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
                             if (!keepAlive) return;
                             continue;
                         }
@@ -509,7 +508,10 @@ internal sealed class MobileRemoteServer : IDisposable
                     if (!keepAlive) return;
                 }
             }
-            catch { }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (ex is not IOException) Emit($"[HTTP] {ex.GetType().Name}: {ex.Message}");
+            }
         }
     }
 
@@ -641,7 +643,7 @@ internal sealed class MobileRemoteServer : IDisposable
                 pingCts.CancelAfter(TimeSpan.FromSeconds(12));
                 try
                 {
-                    var frame = await client.Reader.ReadAsync(pingCts.Token).ConfigureAwait(false);
+                    var frame = await client.ReadAsync(pingCts.Token).ConfigureAwait(false);
                     await WriteChunkedSseFrameAsync(stream, frame, linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!linked.IsCancellationRequested)
@@ -775,6 +777,32 @@ internal sealed class MobileRemoteServer : IDisposable
             return;
         }
 
+        if (method == "POST" && path.Equals("/api/cloud/sync", StringComparison.OrdinalIgnoreCase))
+        {
+            using var doc = ParseBody(req.Body);
+            var dirStr = (JsonRead.Str(doc.RootElement, "direction") ?? "auto").Trim().ToLowerInvariant();
+            var dir = dirStr switch
+            {
+                "push" => CloudSyncDirection.Push,
+                "pull" => CloudSyncDirection.Pull,
+                _ => CloudSyncDirection.Auto
+            };
+            var res = await CloudSyncEngine.SyncAsync(dir, trigger: "mobile", onProgress: null, ct: ct, appDataOverride: _appDataOverride).ConfigureAwait(false);
+            Emit($"[Cloud] 手机端云同步 ({dirStr}) -> {res.Success}: {res.Message}");
+            NotifyStateChanged();
+            if (_onDesktopStateMutated is not null) _ = _onDesktopStateMutated();
+            await WriteJsonAsync(stream, res.Success ? 200 : 400, new
+            {
+                success = res.Success,
+                message = res.Message,
+                uploaded = res.UploadedCount,
+                downloaded = res.DownloadedCount,
+                merged = res.MergedCount,
+                needsPassphraseUnlock = res.NeedsPassphraseUnlock
+            }, ct).ConfigureAwait(false);
+            return;
+        }
+
         if (method == "GET" && path.Equals("/api/workspaces", StringComparison.OrdinalIgnoreCase))
         {
             if (req.Query.TryGetValue("browse", out var browsePath))
@@ -874,6 +902,26 @@ internal sealed class MobileRemoteServer : IDisposable
                         await WriteJsonAsync(stream, 200, diff, ct).ConfigureAwait(false);
                         return;
                     }
+                    if (action == "config" && method == "POST")
+                    {
+                        using var doc = ParseBody(req.Body);
+                        MobileAgentPermissionMode? perm = JsonRead.Str(doc.RootElement, "permissionMode") is { } ps ? MobileAgentSessionManager.ParsePermissionMode(ps) : null;
+                        string? model = doc.RootElement.TryGetProperty("model", out var me) && me.ValueKind == JsonValueKind.String ? me.GetString() : null;
+                        bool? turbo = JsonRead.Bool(doc.RootElement, "turboMode");
+                        var (ok, msg, _) = _agents.UpdateSessionOptions(sid, perm, model, turbo);
+                        NotifyStateChanged();
+                        await WriteJsonAsync(stream, ok ? 200 : 404, new { success = ok, message = msg, session = ok ? _agents.GetSessionDetail(sid) : null }, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    if (action == "commit" && method == "POST")
+                    {
+                        using var doc = ParseBody(req.Body);
+                        var commitMsg = JsonRead.Str(doc.RootElement, "message") ?? "";
+                        var (ok, msg) = _agents.CommitSessionChanges(sid, commitMsg);
+                        NotifyStateChanged();
+                        await WriteJsonAsync(stream, ok ? 200 : 400, new { success = ok, message = msg }, ct).ConfigureAwait(false);
+                        return;
+                    }
                     if (action == "delete" && method == "POST")
                     {
                         using var doc = ParseBody(req.Body);
@@ -944,12 +992,14 @@ internal sealed class MobileRemoteServer : IDisposable
         var inst = instTask.Result;
 
         var notifyChan = MobileNotificationService.DetectChannel(_settings.MobileNotifyWebhookUrl);
+        var cloudAcc = GoogleCloudAuthService.LoadAccount(_appDataOverride);
+        var cloudCfg = CloudSyncConfig.Load(_appDataOverride);
         return new
         {
             timestampUtc = DateTime.UtcNow.ToString("O"),
             remoteInfo = new
             {
-                version = "2.2.0",
+                version = "3.0.0",
                 port = _port,
                 publicUrl = PublicTunnelUrl,
                 lanUrl = LanUrl,
@@ -957,16 +1007,42 @@ internal sealed class MobileRemoteServer : IDisposable
                 notifyConfigured = !string.IsNullOrWhiteSpace(_settings.MobileNotifyWebhookUrl),
                 notifyChannel = MobileNotificationService.FormatChannelLabel(notifyChan)
             },
+            cloudSync = new
+            {
+                signedIn = cloudAcc is not null,
+                email = cloudAcc?.Email,
+                syncAccounts = cloudCfg.SyncAccounts,
+                isRunning = CloudSyncEngine.IsSyncRunning,
+                lastSyncUtc = _settings.CloudSyncLastUtc?.ToString("O"),
+                lastSummary = _settings.CloudSyncLastSummary
+            },
             antigravity = new
             {
                 isDesktopRunning = ag.IsDesktopRunning,
                 isHealthy = ag.IsHealthy,
                 activeAccount = ag.ActiveAccount is null ? null : new { ag.ActiveAccount.AccountKey, ag.ActiveAccount.Email, tier = ag.ActiveAccount.SubscriptionTier },
-                activeQuota = ag.ActiveQuota is null ? null : new { fiveHourRemainingPercent = ag.ActiveQuota.EffectiveFiveHourRemainingPercent, weeklyRemainingPercent = ag.ActiveQuota.EffectiveWeeklyRemainingPercent, isExhausted = ag.ActiveQuota.IsQuotaExhausted },
+                activeQuota = ag.ActiveQuota is null ? null : new
+                {
+                    fiveHourRemainingPercent = ag.ActiveQuota.EffectiveNonClaudeFiveHourRemainingPercent ?? ag.ActiveQuota.EffectiveFiveHourRemainingPercent,
+                    weeklyRemainingPercent = ag.ActiveQuota.EffectiveNonClaudeWeeklyRemainingPercent ?? ag.ActiveQuota.EffectiveWeeklyRemainingPercent,
+                    geminiWeeklyRemainingPercent = ag.ActiveQuota.GetGeminiWeeklyBucket() is { } gw ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(gw) : ag.ActiveQuota.EffectiveNonClaudeWeeklyRemainingPercent,
+                    claudeWeeklyRemainingPercent = ag.ActiveQuota.GetClaudeWeeklyBucket() is { } cw ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(cw) : (double?)null,
+                    isExhausted = ag.ActiveQuota.IsQuotaExhausted
+                },
                 savedAccounts = ag.SavedAccounts.Select(a =>
                 {
                     var q = a.CachedQuota ?? AntigravityQuotaService.GetCachedQuota(a.AccountKey);
-                    return new { a.AccountKey, a.Email, tier = a.SubscriptionTier, a.IsSelected, a.IsForbidden, fiveHourRemainingPercent = q?.EffectiveFiveHourRemainingPercent };
+                    return new
+                    {
+                        a.AccountKey,
+                        a.Email,
+                        tier = a.SubscriptionTier,
+                        a.IsSelected,
+                        a.IsForbidden,
+                        fiveHourRemainingPercent = q?.EffectiveNonClaudeFiveHourRemainingPercent ?? q?.EffectiveFiveHourRemainingPercent,
+                        geminiWeeklyRemainingPercent = q?.GetGeminiWeeklyBucket() is { } sgw ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(sgw) : q?.EffectiveNonClaudeWeeklyRemainingPercent,
+                        claudeWeeklyRemainingPercent = q?.GetClaudeWeeklyBucket() is { } scw ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(scw) : (double?)null
+                    };
                 }).ToList()
             },
             codex = new
@@ -983,7 +1059,7 @@ internal sealed class MobileRemoteServer : IDisposable
                 savedAccounts = (cx.Account.SavedAccounts ?? []).Select(a =>
                 {
                     var q = CodexQuotaService.GetCachedQuota(a.AccountKey);
-                    return new { a.AccountKey, a.DisplayLabel, a.Email, a.IsSelected, fiveHourRemainingPercent = q?.EffectiveFiveHourRemainingPercent };
+                    return new { a.AccountKey, a.DisplayLabel, a.Email, a.IsSelected, fiveHourRemainingPercent = q?.EffectiveFiveHourRemainingPercent, weeklyRemainingPercent = q?.EffectiveWeeklyRemainingPercent };
                 }).ToList(),
                 gateways = cx.Gateways.Select(g => new { g.ProviderId, g.DisplayName, g.BaseUrl, g.StatusText }).ToList()
             },
@@ -1253,14 +1329,57 @@ internal sealed class MobileRemoteServer : IDisposable
 
     private sealed class SseClient : IDisposable
     {
-        private readonly Channel<string> _channel = Channel.CreateBounded<string>(new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false });
+        private const int MaxQueueSize = 256;
+        private readonly object _gate = new();
+        private readonly Queue<string> _queue = new();
+        private readonly SemaphoreSlim _signal = new(0);
         private readonly CancellationTokenSource _cts = new();
+        private bool _disposed;
 
         public SseClient(string deviceId) => DeviceId = deviceId;
         public string DeviceId { get; }
-        public ChannelReader<string> Reader => _channel.Reader;
         public CancellationToken Token => _cts.Token;
-        public void TryEnqueue(string frame) => _channel.Writer.TryWrite(frame);
-        public void Dispose() { try { _cts.Cancel(); } catch { } _channel.Writer.TryComplete(); _cts.Dispose(); }
+
+        public void TryEnqueue(string frame)
+        {
+            bool signaled = false;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                while (_queue.Count >= MaxQueueSize) _queue.Dequeue();
+                _queue.Enqueue(frame);
+                signaled = true;
+            }
+            if (signaled)
+            {
+                try { _signal.Release(); } catch { }
+            }
+        }
+
+        public async Task<string> ReadAsync(CancellationToken ct)
+        {
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (_queue.Count > 0) return _queue.Dequeue();
+                    if (_disposed) throw new OperationCanceledException();
+                }
+                await _signal.WaitAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _queue.Clear();
+            }
+            try { _cts.Cancel(); } catch { }
+            try { _signal.Dispose(); } catch { }
+            _cts.Dispose();
+        }
     }
 }

@@ -1,4 +1,3 @@
-using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -31,6 +30,17 @@ internal static class Program
             try { return ExecuteCliAsync(parsed).GetAwaiter().GetResult(); } catch { return 1; }
         }
 
+        var startupSettings = SwitcherSettings.Load(parsed.AppDataRoot);
+        if (parsed.StartupBoost || startupSettings.StartupBoostEnabled)
+            StartupElevationService.ApplyStartupPriorityBoost(TimeSpan.FromSeconds(5));
+
+        if (!parsed.NoElevate && startupSettings.AlwaysRunAsAdministrator && !StartupElevationService.IsCurrentProcessElevated())
+        {
+            var forwardArgs = string.Join(" ", args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a).Append("--no-elevate"));
+            if (StartupElevationService.TryRelaunchElevated(forwardArgs, out _))
+                return 0;
+        }
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -41,7 +51,7 @@ internal static class Program
         using var mutex = new Mutex(true, @"Local\FtcSwitcher.SingleInstance", out var createdNew);
         if (!createdNew)
         {
-            TrySignalExistingInstance(parsed.OpenAccountsOnStartup ? (byte)2 : (byte)1);
+            TrySignalExistingInstance(parsed.OpenCloudSyncOnStartup ? (byte)3 : parsed.OpenAccountsOnStartup ? (byte)2 : (byte)1);
             return 0;
         }
 
@@ -123,7 +133,138 @@ internal static class Program
                   FtcSwitcher.exe --multi-stop <instance-id>         停止指定多开实例
                   --- 手机远程控制 (Orca 模式) ---
                   FtcSwitcher.exe --mobile-serve [--port 8790] [--tunnel] 启动手机远程控制网关并输出配对码与访问地址
+                  --- 云同步与个人记忆中心 ---
+                  FtcSwitcher.exe --cloud-status                     输出 Google 云账号、Notion 与各 Agent 资产状态 JSON
+                  FtcSwitcher.exe --cloud-sync [--direction auto|push|pull] 执行一次云端同步与个人记忆注入
+                  FtcSwitcher.exe --memory-list                      输出当前「关于我的记忆」条目列表 JSON
+                  FtcSwitcher.exe --memory-add --category <cat> --title <t> --content <c> 新增个人记忆并立即注入各 Agent
+                  FtcSwitcher.exe --memory-inject                    将个人记忆无损注入所有已启用的 Agent 规则文件
+                  --- 管理员零延迟开机自启 ---
+                  FtcSwitcher.exe --startup-status                   查看当前开机自启模式、权限级别与 CPU 优先级 JSON
+                  FtcSwitcher.exe --install-startup-task             注册管理员零延迟任务计划（ONLOGON 0s · Priority=1）
+                  FtcSwitcher.exe --remove-startup-task              移除管理员开机自启任务计划
                 """);
+            return 0;
+        }
+
+        if (options.StartupStatus)
+        {
+            var st = StartupElevationService.QueryStatus(Environment.ProcessPath);
+            WriteJson(w, new { st.Enabled, mode = st.Mode.ToString(), st.IsCurrentProcessElevated, st.CurrentPriorityClass, st.TaskName, st.ExecutablePath, st.Message });
+            return 0;
+        }
+
+        if (options.InstallStartupTask)
+        {
+            var exe = !string.IsNullOrWhiteSpace(options.StartupExeOverride) ? options.StartupExeOverride : (Environment.ProcessPath ?? Application.ExecutablePath);
+            var ok = StartupElevationService.EnableElevatedStartup(exe, out var msg, allowUacPrompt: false);
+            WriteJson(w, new { success = ok, message = msg, executablePath = exe });
+            return ok ? 0 : 1;
+        }
+
+        if (options.RemoveStartupTask)
+        {
+            var ok = StartupElevationService.DisableElevatedStartup(out var msg, allowUacPrompt: false);
+            WriteJson(w, new { success = ok, message = msg });
+            return ok ? 0 : 1;
+        }
+
+        if (options.CloudStatus)
+        {
+            var cfg = CloudSyncConfig.Load(options.AppDataRoot);
+            var acc = GoogleCloudAuthService.LoadAccount(options.AppDataRoot);
+            var mem = PersonalMemoryService.Load(options.AppDataRoot);
+            var agents = AgentSyncAdapters.InspectAgents(cfg);
+            WriteJson(w, new
+            {
+                signedIn = acc is not null,
+                email = acc?.Email,
+                displayName = acc?.DisplayName,
+                oauthClientConfigured = GoogleCloudAuthService.LoadOAuthClientConfig(options.AppDataRoot)?.IsValid == true,
+                encryptMcpSecrets = cfg.EncryptMcpSecrets,
+                passphraseUnlocked = CloudSyncCrypto.TryGetCachedPassphraseKey(cfg, out _),
+                notionEnabled = cfg.Notion.Enabled,
+                notionConfigured = cfg.Notion.IsConfigured,
+                autoSyncOnStartup = cfg.AutoSyncOnStartup,
+                lastSyncUtc = settings.CloudSyncLastUtc,
+                lastSyncSummary = settings.CloudSyncLastSummary,
+                memoryActiveCount = mem.Entries.Count(e => !e.Deleted && e.Enabled),
+                memoryTotalCount = mem.Entries.Count(e => !e.Deleted),
+                agents = agents.Select(a => new
+                {
+                    id = a.Descriptor.Id,
+                    name = a.Descriptor.DisplayName,
+                    detected = a.IsDetected,
+                    enabled = a.IsEnabled,
+                    skillCount = a.SkillCount,
+                    hasMcp = a.HasMcpConfig,
+                    nativeMemoryFiles = a.NativeMemoryFileCount
+                })
+            });
+            return 0;
+        }
+
+        if (options.CloudSync)
+        {
+            var dir = (options.CloudSyncDirection ?? "auto").Trim().ToLowerInvariant() switch
+            {
+                "push" => CloudSyncDirection.Push,
+                "pull" => CloudSyncDirection.Pull,
+                _ => CloudSyncDirection.Auto
+            };
+            var res = await CloudSyncEngine.SyncAsync(dir, trigger: "cli", onProgress: null, ct: CancellationToken.None, appDataOverride: options.AppDataRoot).ConfigureAwait(false);
+            WriteJson(w, new
+            {
+                res.Success, res.Message, res.UploadedCount, res.DownloadedCount, res.MergedCount, res.ConflictCount,
+                res.NotionPulledCount, res.NotionPushedCount, res.NeedsPassphraseUnlock, res.SnapshotId,
+                injectedTargets = res.InjectedTargets,
+                skippedLargeFilesCount = res.SkippedLargeFiles.Count
+            });
+            return res.Success ? 0 : 1;
+        }
+
+        if (options.MemoryList)
+        {
+            var mem = PersonalMemoryService.Load(options.AppDataRoot);
+            WriteJson(w, new
+            {
+                updatedUtc = mem.UpdatedUtc,
+                entries = mem.Entries.Where(e => !e.Deleted).Select(e => new
+                {
+                    e.Id, category = e.Category.ToString(), categoryLabel = PersonalMemoryService.GetCategoryDisplayName(e.Category),
+                    e.Title, e.Content, e.Tags, e.Pinned, e.Enabled, e.UpdatedUtc, e.Source
+                })
+            });
+            return 0;
+        }
+
+        if (options.MemoryAdd)
+        {
+            if (string.IsNullOrWhiteSpace(options.MemoryTitle) && string.IsNullOrWhiteSpace(options.MemoryContent))
+            {
+                WriteJson(w, new { success = false, message = "请提供 --title 或 --content。" });
+                return 1;
+            }
+            var mem = PersonalMemoryService.Load(options.AppDataRoot);
+            var cfg = CloudSyncConfig.Load(options.AppDataRoot);
+            var tags = (options.MemoryTags ?? string.Empty).Split([',', '，'], StringSplitOptions.RemoveEmptyEntries);
+            var entry = PersonalMemoryService.UpsertEntry(
+                mem, null, PersonalMemoryService.ParseCategory(options.MemoryCategory),
+                options.MemoryTitle ?? string.Empty, options.MemoryContent ?? string.Empty,
+                tags, options.MemoryPinned, enabled: true, source: "cli");
+            PersonalMemoryService.Save(mem, options.AppDataRoot);
+            var injected = PersonalMemoryService.InjectIntoAllEnabledAgents(mem, cfg);
+            WriteJson(w, new { success = true, id = entry.Id, title = entry.Title, injectedTargets = injected });
+            return 0;
+        }
+
+        if (options.MemoryInject)
+        {
+            var mem = PersonalMemoryService.Load(options.AppDataRoot);
+            var cfg = CloudSyncConfig.Load(options.AppDataRoot);
+            PersonalMemoryService.Save(mem, options.AppDataRoot);
+            var injected = PersonalMemoryService.InjectIntoAllEnabledAgents(mem, cfg);
+            WriteJson(w, new { success = true, injectedCount = injected.Count, injectedTargets = injected });
             return 0;
         }
 
@@ -426,8 +567,7 @@ internal static class Program
 
     private static void TrySignalExistingInstance(byte command = 1)
     {
-        try { using var c = new NamedPipeClientStream(".", SwitcherTrayContext.WakePipeName, PipeDirection.Out); c.Connect(400); c.WriteByte(command); }
-        catch { }
+        StartupElevationService.TrySendWakeByte(SwitcherTrayContext.WakePipeName, command, 400);
     }
 }
 
@@ -478,6 +618,24 @@ internal sealed class CliOptions
     public string? AntigravityDataDir { get; private set; }
     public bool MobileServe { get; private set; }
     public bool MobileTunnel { get; private set; }
+    public bool OpenCloudSyncOnStartup { get; private set; }
+    public bool StartupBoost { get; private set; }
+    public bool NoElevate { get; private set; }
+    public bool StartupStatus { get; private set; }
+    public bool InstallStartupTask { get; private set; }
+    public bool RemoveStartupTask { get; private set; }
+    public string? StartupExeOverride { get; private set; }
+    public bool CloudStatus { get; private set; }
+    public bool CloudSync { get; private set; }
+    public string? CloudSyncDirection { get; private set; }
+    public bool MemoryList { get; private set; }
+    public bool MemoryAdd { get; private set; }
+    public bool MemoryInject { get; private set; }
+    public string? MemoryCategory { get; private set; }
+    public string? MemoryTitle { get; private set; }
+    public string? MemoryContent { get; private set; }
+    public string? MemoryTags { get; private set; }
+    public bool MemoryPinned { get; private set; }
 
     public bool IsCliCommand => ShowHelp || StatusOnly || Toggle || RepairSessions || CheckQuotaFailover
         || !string.IsNullOrWhiteSpace(SwitchTarget) || !string.IsNullOrWhiteSpace(ImportAuthPath)
@@ -485,7 +643,9 @@ internal sealed class CliOptions
         || ImportCockpitAll || AgImportCockpit || CodexImportCockpit
         || !string.IsNullOrWhiteSpace(AgSwitchTarget) || !string.IsNullOrWhiteSpace(AgImportToken)
         || !string.IsNullOrWhiteSpace(GeminiRelayPackWorkspace) || !string.IsNullOrWhiteSpace(GeminiRelayCliWorkspace) || !string.IsNullOrWhiteSpace(GeminiMcpServeWorkspace)
-        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId) || TokenUsage || MobileServe;
+        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId) || TokenUsage || MobileServe
+        || StartupStatus || InstallStartupTask || RemoveStartupTask
+        || CloudStatus || CloudSync || MemoryList || MemoryAdd || MemoryInject;
 
     public static CliOptions Parse(IReadOnlyList<string> args)
     {
@@ -543,6 +703,24 @@ internal sealed class CliOptions
                 case "--ag-data-dir": o.AntigravityDataDir = Next(); break;
                 case "--mobile-serve": o.MobileServe = true; break;
                 case "--tunnel": o.MobileTunnel = true; break;
+                case "--cloud": o.OpenCloudSyncOnStartup = true; break;
+                case "--startup-boost": o.StartupBoost = true; break;
+                case "--no-elevate": o.NoElevate = true; break;
+                case "--startup-status": o.StartupStatus = true; break;
+                case "--install-startup-task": o.InstallStartupTask = true; break;
+                case "--remove-startup-task": o.RemoveStartupTask = true; break;
+                case "--startup-exe": o.StartupExeOverride = Next(); break;
+                case "--cloud-status": o.CloudStatus = true; break;
+                case "--cloud-sync": o.CloudSync = true; break;
+                case "--direction": o.CloudSyncDirection = Next(); break;
+                case "--memory-list": o.MemoryList = true; break;
+                case "--memory-add": o.MemoryAdd = true; break;
+                case "--memory-inject": o.MemoryInject = true; break;
+                case "--category": o.MemoryCategory = Next(); break;
+                case "--title": o.MemoryTitle = Next(); break;
+                case "--content": o.MemoryContent = Next(); break;
+                case "--tags": o.MemoryTags = Next(); break;
+                case "--pinned": o.MemoryPinned = true; break;
             }
         }
         return o;

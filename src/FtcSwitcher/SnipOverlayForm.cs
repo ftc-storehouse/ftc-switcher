@@ -1,9 +1,10 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace FtcSwitcher;
 
-internal enum SnipActionKind { Cancel = 0, TranslateAndPin = 1, PinOnly = 2, CopyImage = 3 }
+internal enum SnipActionKind { Cancel = 0, TranslateAndPin = 1, PinOnly = 2, CopyImage = 3, HangOnClothesline = 4 }
 
 internal sealed record SnipCompletedArgs(SnipActionKind Action, Bitmap? CroppedBitmap, Point ScreenTopLeft);
 
@@ -17,6 +18,12 @@ internal sealed class SnipOverlayForm : Form
     private enum DragMode { None, Creating, Moving, ResizeTL, ResizeT, ResizeTR, ResizeR, ResizeBR, ResizeB, ResizeBL, ResizeL }
 
     private const int HandleHitPx = 7;
+    private const uint SrcCopyCaptureBlt = 0x00CC0020 | 0x40000000;
+
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("gdi32.dll")][return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
 
     private readonly SwitcherPalette _palette;
     private readonly Rectangle _virtualBounds;
@@ -31,6 +38,7 @@ internal sealed class SnipOverlayForm : Form
     private Rectangle _toolbarRect;
     private Rectangle _btnTranslatePin;
     private Rectangle _btnPinOnly;
+    private Rectangle _btnHang;
     private Rectangle _btnCopy;
     private Rectangle _btnCancel;
     private int _hoveredBtn = -1;
@@ -57,11 +65,31 @@ internal sealed class SnipOverlayForm : Form
 
     private static Bitmap CaptureVirtualScreen(Rectangle bounds)
     {
-        var bmp = new Bitmap(Math.Max(1, bounds.Width), Math.Max(1, bounds.Height), PixelFormat.Format32bppPArgb);
+        int w = Math.Max(1, bounds.Width), h = Math.Max(1, bounds.Height);
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
         using var g = Graphics.FromImage(bmp);
+        var hdcSrc = GetDC(IntPtr.Zero);
+        if (hdcSrc != IntPtr.Zero)
+        {
+            var hdcDst = IntPtr.Zero;
+            try
+            {
+                hdcDst = g.GetHdc();
+                if (BitBlt(hdcDst, 0, 0, w, h, hdcSrc, bounds.Left, bounds.Top, SrcCopyCaptureBlt))
+                    return bmp;
+            }
+            catch { }
+            finally
+            {
+                if (hdcDst != IntPtr.Zero) g.ReleaseHdc(hdcDst);
+                ReleaseDC(IntPtr.Zero, hdcSrc);
+            }
+        }
         g.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, bounds.Size, CopyPixelOperation.SourceCopy);
         return bmp;
     }
+
+    private int S(double px) => (int)Math.Round(px * Math.Max(96, DeviceDpi) / 96.0);
 
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
@@ -95,6 +123,10 @@ internal sealed class SnipOverlayForm : Form
         {
             CompleteAndClose(SnipActionKind.PinOnly);
         }
+        else if (e.KeyCode == Keys.H && _hasSelection && _selection.Width >= 8 && _selection.Height >= 8)
+        {
+            CompleteAndClose(SnipActionKind.HangOnClothesline);
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -124,6 +156,7 @@ internal sealed class SnipOverlayForm : Form
         {
             if (_btnTranslatePin.Contains(e.Location)) { CompleteAndClose(SnipActionKind.TranslateAndPin); return; }
             if (_btnPinOnly.Contains(e.Location)) { CompleteAndClose(SnipActionKind.PinOnly); return; }
+            if (_btnHang.Contains(e.Location)) { CompleteAndClose(SnipActionKind.HangOnClothesline); return; }
             if (_btnCopy.Contains(e.Location)) { CompleteAndClose(SnipActionKind.CopyImage); return; }
             if (_btnCancel.Contains(e.Location)) { CompleteAndClose(SnipActionKind.Cancel); return; }
             return;
@@ -257,6 +290,7 @@ internal sealed class SnipOverlayForm : Form
     {
         if (_btnTranslatePin.Contains(pt)) return 0;
         if (_btnPinOnly.Contains(pt)) return 1;
+        if (_btnHang.Contains(pt)) return 4;
         if (_btnCopy.Contains(pt)) return 2;
         if (_btnCancel.Contains(pt)) return 3;
         return -1;
@@ -265,18 +299,19 @@ internal sealed class SnipOverlayForm : Form
     private void UpdateToolbarBounds()
     {
         if (!_hasSelection) { _toolbarRect = Rectangle.Empty; return; }
-        int barW = 312, barH = 38, gap = 8;
+        int barW = S(404), barH = S(38), gap = S(8);
         int x = Math.Clamp(_selection.Right - barW, 8, Math.Max(8, Width - barW - 8));
         int y = _selection.Bottom + gap + barH <= Height - 8
             ? _selection.Bottom + gap
             : (_selection.Top - gap - barH >= 8 ? _selection.Top - gap - barH : Math.Max(8, _selection.Bottom - barH - gap));
 
         _toolbarRect = new Rectangle(x, y, barW, barH);
-        int pad = 5, bh = barH - pad * 2;
-        _btnTranslatePin = new Rectangle(x + pad, y + pad, 102, bh);
-        _btnPinOnly = new Rectangle(_btnTranslatePin.Right + 5, y + pad, 86, bh);
-        _btnCopy = new Rectangle(_btnPinOnly.Right + 5, y + pad, 64, bh);
-        _btnCancel = new Rectangle(_btnCopy.Right + 5, y + pad, barW - (_btnCopy.Right - x) - pad - 5, bh);
+        int pad = S(5), bh = barH - pad * 2, btnGap = S(5);
+        _btnTranslatePin = new Rectangle(x + pad, y + pad, S(104), bh);
+        _btnPinOnly = new Rectangle(_btnTranslatePin.Right + btnGap, y + pad, S(86), bh);
+        _btnHang = new Rectangle(_btnPinOnly.Right + btnGap, y + pad, S(82), bh);
+        _btnCopy = new Rectangle(_btnHang.Right + btnGap, y + pad, S(60), bh);
+        _btnCancel = new Rectangle(_btnCopy.Right + btnGap, y + pad, Math.Max(S(24), barW - (_btnCopy.Right - x) - pad - btnGap), bh);
     }
 
     private void CompleteAndClose(SnipActionKind action)
@@ -288,7 +323,7 @@ internal sealed class SnipOverlayForm : Form
             var safe = Rectangle.Intersect(_selection, new Rectangle(0, 0, _screenSnapshot.Width, _screenSnapshot.Height));
             if (safe.Width >= 4 && safe.Height >= 4)
             {
-                cropped = _screenSnapshot.Clone(safe, PixelFormat.Format32bppPArgb);
+                cropped = _screenSnapshot.Clone(safe, PixelFormat.Format32bppArgb);
                 screenPt = new Point(_virtualBounds.Left + safe.Left, _virtualBounds.Top + safe.Top);
             }
         }
@@ -309,7 +344,12 @@ internal sealed class SnipOverlayForm : Form
     {
         var g = e.Graphics;
         if (_screenSnapshot is not null)
-            g.DrawImageUnscaled(_screenSnapshot, 0, 0);
+        {
+            // Explicit pixel-unit 1:1 blit avoids GDI+ DrawImageUnscaled DPI stretching blur on mixed-DPI displays!
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            g.DrawImage(_screenSnapshot, new Rectangle(0, 0, _screenSnapshot.Width, _screenSnapshot.Height), 0, 0, _screenSnapshot.Width, _screenSnapshot.Height, GraphicsUnit.Pixel);
+        }
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -321,12 +361,15 @@ internal sealed class SnipOverlayForm : Form
 
             // Top-center floating hint pill on primary monitor
             var pri = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, Width, Height);
-            var hintX = (pri.Left - _virtualBounds.Left) + (pri.Width - 436) / 2;
-            var hintY = (pri.Top - _virtualBounds.Top) + 22;
-            var hintRect = new Rectangle(hintX, hintY, 436, 34);
-            UiPaintCache.DrawRounded(g, hintRect, Color.FromArgb(228, 18, 24, 38), Color.FromArgb(110, _palette.AccentAntigravity), 17, 1.2f);
-            UiTypography.DrawAntiAliasedText(g, "框选区域：双击 / Enter 翻译并贴图 · 可自由拖动摆放 · Esc / 右键取消",
-                UiPaintCache.PixelFont(12.2, true, DeviceDpi), hintRect, Color.White);
+            var hintW = S(456);
+            var hintH = S(34);
+            var hintX = (pri.Left - _virtualBounds.Left) + (pri.Width - hintW) / 2;
+            var hintY = (pri.Top - _virtualBounds.Top) + S(22);
+            var hintRect = new Rectangle(hintX, hintY, hintW, hintH);
+            UiPaintCache.DrawRounded(g, hintRect, Color.FromArgb(234, 18, 24, 38), Color.FromArgb(120, _palette.AccentAntigravity), hintH / 2, 1.2f);
+            UiTypography.DrawCrispText(g, "框选区域：双击 / Enter 翻译并贴图 · 可自由拖动摆放 · Esc / 右键取消",
+                UiPaintCache.PixelFont(12.2, true, DeviceDpi), hintRect, Color.White, Color.FromArgb(18, 24, 38),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             return;
         }
 
@@ -352,18 +395,22 @@ internal sealed class SnipOverlayForm : Form
             g.DrawEllipse(UiPaintCache.Pen(accent, 1.6f), h.X - 4, h.Y - 4, 8, 8);
         }
 
-        // Live dimension badge
-        var dimText = $"{r.Width} × {r.Height}";
-        var dimRect = new Rectangle(r.Left, Math.Max(6, r.Top - 28), 86, 22);
-        UiPaintCache.DrawRounded(g, dimRect, Color.FromArgb(224, 18, 24, 38), Color.Transparent, 6);
-        UiTypography.DrawAntiAliasedText(g, dimText, UiPaintCache.PixelFont(11.2, true, DeviceDpi), dimRect, Color.White);
+        // Live physical-pixel dimension badge
+        var dimText = $"{r.Width} × {r.Height} px";
+        var dimW = S(104);
+        var dimH = S(22);
+        var dimRect = new Rectangle(r.Left, Math.Max(6, r.Top - dimH - 6), dimW, dimH);
+        UiPaintCache.DrawRounded(g, dimRect, Color.FromArgb(236, 18, 24, 38), Color.Transparent, 6);
+        UiTypography.DrawCrispText(g, dimText, UiPaintCache.PixelFont(11.0, true, DeviceDpi), dimRect, Color.White, Color.FromArgb(18, 24, 38),
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         // Floating Action Toolbar (hidden while actively dragging)
         if (_dragMode == DragMode.None && !_toolbarRect.IsEmpty)
         {
-            UiPaintCache.DrawRounded(g, _toolbarRect, Color.FromArgb(242, 22, 28, 42), Color.FromArgb(95, 255, 255, 255), 10, 1f);
+            UiPaintCache.DrawRounded(g, _toolbarRect, Color.FromArgb(246, 22, 28, 42), Color.FromArgb(95, 255, 255, 255), 10, 1f);
             DrawBarButton(g, _btnTranslatePin, "译 翻译贴图", primary: true, hovered: _hoveredBtn == 0);
             DrawBarButton(g, _btnPinOnly, "📌 贴图桌面", primary: false, hovered: _hoveredBtn == 1);
+            DrawBarButton(g, _btnHang, "挂晾衣架", primary: false, hovered: _hoveredBtn == 4);
             DrawBarButton(g, _btnCopy, "复制", primary: false, hovered: _hoveredBtn == 2);
             DrawBarButton(g, _btnCancel, "×", primary: false, hovered: _hoveredBtn == 3, danger: true);
         }
@@ -374,9 +421,10 @@ internal sealed class SnipOverlayForm : Form
         var accent = _palette.AccentAntigravity;
         var fill = primary
             ? (hovered ? SwitcherPalette.BlendColor(accent, Color.White, 0.14) : accent)
-            : (danger && hovered ? Color.FromArgb(220, 220, 38, 38) : (hovered ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(24, 255, 255, 255)));
+            : (danger && hovered ? Color.FromArgb(220, 38, 38) : (hovered ? Color.FromArgb(56, 65, 85) : Color.FromArgb(34, 42, 60)));
         UiPaintCache.DrawRounded(g, rect, fill, Color.Transparent, 7);
-        UiTypography.DrawAntiAliasedText(g, text, UiPaintCache.PixelFont(11.5, primary || hovered, DeviceDpi), rect, Color.White);
+        UiTypography.DrawCrispText(g, text, UiPaintCache.PixelFont(11.5, primary || hovered, DeviceDpi), rect, Color.White, fill,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
     }
 
     protected override void Dispose(bool disposing)

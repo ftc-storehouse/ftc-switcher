@@ -320,7 +320,14 @@ internal static class AntigravityDesktopController
         if (string.IsNullOrWhiteSpace(resolved)) { error = "未找到 Antigravity.exe 安装路径"; return false; }
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = resolved, Arguments = args.Count > 0 ? string.Join(" ", args) : "", WorkingDirectory = Path.GetDirectoryName(resolved) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), UseShellExecute = true });
+            var psi = new ProcessStartInfo
+            {
+                FileName = resolved,
+                Arguments = args.Count > 0 ? string.Join(" ", args) : "",
+                WorkingDirectory = Path.GetDirectoryName(resolved) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                UseShellExecute = !StartupElevationService.IsCurrentProcessElevated()
+            };
+            StartupElevationService.TryLaunchAsDesktopUser(psi, out _);
             return true;
         }
         catch (Exception ex) { error = ex.Message; return false; }

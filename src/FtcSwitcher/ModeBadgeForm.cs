@@ -632,9 +632,12 @@ internal sealed class ModeBadgeForm : Form
         // 5. Inner cute face or minimal ring percentage
         if (mascot == OrbMascotKind.MinimalRing)
         {
-            var numFont = UiPaintCache.PixelFont(13.5, true, dpi);
+            var prevHint = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            var numFont = UiPaintCache.ExactPixelFont(Math.Clamp(orbRect.Width * 0.23 * 96.0 / Math.Max(96.0, dpi), 9.5, 16.0), true, dpi);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString(shortChipText, numFont, UiPaintCache.Brush(palette.TextPrimary), new RectangleF(orbRect.X, orbRect.Y - 1f, orbRect.Width, orbRect.Height), sf);
+            g.TextRenderingHint = prevHint;
             return;
         }
 
@@ -708,11 +711,15 @@ internal sealed class ModeBadgeForm : Form
 
         // 6. Crisp floating percentage chin pill right at the bottom of the orb
         var chipW = Math.Max(orbRect.Width * 0.64f, 34f * scale);
-        var chipH = 15.5f * scale;
+        var chipH = Math.Clamp(orbRect.Width * 0.27f, 12.5f * scale, 22f * scale);
         var chipRect = new Rectangle((int)Math.Round(cx - chipW / 2f), (int)Math.Round(orbRect.Bottom - chipH * 0.62f), (int)Math.Round(chipW), (int)Math.Round(chipH));
         UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(220, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.2f * scale));
+        var prevChipHint = g.TextRenderingHint;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        var chipFontDip = Math.Clamp(orbRect.Width * 0.195 * 96.0 / Math.Max(96.0, dpi), 8.5, 13.5);
         using var chipSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(shortChipText, UiPaintCache.PixelFont(9.5, true, dpi), UiPaintCache.Brush(Color.White), chipRect, chipSf);
+        g.DrawString(shortChipText, UiPaintCache.ExactPixelFont(chipFontDip, true, dpi), UiPaintCache.Brush(Color.White), chipRect, chipSf);
+        g.TextRenderingHint = prevChipHint;
     }
 
     private static void DrawCatEar(Graphics g, float baseX, float baseY, int dir, float size, Color outer, Color inner, Color stroke)

@@ -11,7 +11,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 {
     private enum HoverZone
     {
-        None, OrbToggle, StyleStudio, MobileRemote, AccountManager, Refresh,
+        None, CloudSync, StyleStudio, MobileRemote, AccountManager, Refresh,
         TabCodex, TabAntigravity, TabMultiInstance,
         Card1, Card1Action, Card2, Card2Action,
         UsageRangePill, UsageStrip, CheckRow1, CheckRow2, FooterLeft, FooterRight
@@ -26,9 +26,8 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     private TokenUsageSummaryReport? _codexUsage, _agUsage;
     private IReadOnlyList<MultiInstanceRuntimeView> _instances = [];
     private string? _selectedGatewayId, _bannerFeedback, _lastTooltip;
-    private bool _isBusy, _suppressAutoClose, _mobileRemoteRunning;
+    private bool _isBusy, _suppressAutoClose, _mobileRemoteRunning, _cloudSignedIn;
     private bool _codexAutoRestartChecked = true, _codexAutoFailoverChecked = true, _agAutoRestartChecked = true, _agAutoFailoverChecked = true;
-    private BadgeVisualMode _badgeStyle = BadgeVisualMode.PillBar;
 
     // Fluid motion state (zero idle CPU when hidden/settled via UiMotionClock)
     private HoverZone _pressedZone = HoverZone.None;
@@ -40,7 +39,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     private double _targetOpacity = 0.98;
 
     // Preserved private fields (also inspected by automated layout & hit-test suite)
-    private Rectangle _orbToggleRect, _styleStudioRect, _mobileRemoteRect, _accountManagerRect, _refreshRect;
+    private Rectangle _cloudSyncRect, _styleStudioRect, _mobileRemoteRect, _accountManagerRect, _refreshRect;
     private Rectangle _tabBarRect, _tabCodexRect, _tabAgRect, _tabMultiRect;
     private Rectangle _statusBoxRect, _card1Rect, _card1ActionRect, _card2Rect, _card2ActionRect;
     private Rectangle _usageStripRect, _usageDetailLinkRect, _check1Rect, _check2Rect, _footerLeftRect, _footerRightRect;
@@ -124,7 +123,6 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     public FlyoutSectionTab ActiveTab => _activeTab;
 
-    public event EventHandler? ToggleBadgeStyleRequested;
     public event EventHandler? StyleStudioRequested;
     public event EventHandler? MobileRemoteRequested;
     public event EventHandler<AccountManagerPlatform>? AccountManagerRequested;
@@ -155,6 +153,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     public event EventHandler<Rectangle>? MultiOpenCodexMenuRequested;
     public event EventHandler? OpenMultiInstanceManagerRequested;
     public event EventHandler? AddCustomMultiInstanceRequested;
+    public event EventHandler? CloudSyncRequested;
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool SuppressAutoClose { get => _suppressAutoClose; set => _suppressAutoClose = value; }
@@ -198,18 +197,19 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         IReadOnlyList<MultiInstanceRuntimeView>? instances = null,
         TokenUsageSummaryReport? codexUsage = null,
         TokenUsageSummaryReport? agUsage = null,
-        bool mobileRemoteRunning = false)
+        bool mobileRemoteRunning = false,
+        bool cloudSignedIn = false)
     {
         _codexStatus = codexStatus;
         if (antigravityStatus is not null) _agStatus = antigravityStatus;
         if (instances is not null) _instances = instances;
         _mobileRemoteRunning = mobileRemoteRunning;
+        _cloudSignedIn = cloudSignedIn;
         _usageRange = settings.TokenUsageRange;
         _codexUsage = codexUsage ?? (_codexUsage?.Range == _usageRange ? _codexUsage : null);
         _agUsage = agUsage ?? (_agUsage?.Range == _usageRange ? _agUsage : null);
         Palette = palette;
         _isBusy = isBusy;
-        _badgeStyle = settings.BadgeStyle;
         CornerStyle = settings.CornerStyle;
         FallbackCornerRadius = UiStyleMetrics.CardRadius(CornerStyle);
         _codexAutoRestartChecked = settings.AutoRestartDesktop;
@@ -292,7 +292,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         _refreshRect = new Rectangle(w - pad - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
         _mobileRemoteRect = new Rectangle(_refreshRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
         _styleStudioRect = new Rectangle(_mobileRemoteRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
-        _orbToggleRect = new Rectangle(_styleStudioRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
+        _cloudSyncRect = new Rectangle(_styleStudioRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
         y += hdrBtnSz + ScalePx(8);
 
         // Sleek compact segmented tab bar
@@ -371,7 +371,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private Rectangle ZoneBounds(HoverZone z) => z switch
     {
-        HoverZone.OrbToggle => _orbToggleRect,
+        HoverZone.CloudSync => _cloudSyncRect,
         HoverZone.StyleStudio => _styleStudioRect,
         HoverZone.MobileRemote => _mobileRemoteRect,
         HoverZone.AccountManager => _accountManagerRect,
@@ -399,7 +399,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         if (_tabAgRect.Contains(pt)) return HoverZone.TabAntigravity;
         if (_tabMultiRect.Contains(pt)) return HoverZone.TabMultiInstance;
         if (_isBusy) return HoverZone.None;
-        if (_orbToggleRect.Contains(pt)) return HoverZone.OrbToggle;
+        if (_cloudSyncRect.Contains(pt)) return HoverZone.CloudSync;
         if (_styleStudioRect.Contains(pt)) return HoverZone.StyleStudio;
         if (_mobileRemoteRect.Contains(pt)) return HoverZone.MobileRemote;
         if (_refreshRect.Contains(pt)) return HoverZone.Refresh;
@@ -426,13 +426,13 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private string? TooltipForZone(HoverZone z) => z switch
     {
-        HoverZone.OrbToggle => _badgeStyle == BadgeVisualMode.CuteOrb ? "切换为精致胶囊横条" : "切换为可爱悬浮球",
+        HoverZone.CloudSync => _cloudSignedIn ? "云同步与「关于我的记忆」（已登录 Google 云端）" : "云同步与「关于我的记忆」（点击登录 Google 云同步）",
         HoverZone.StyleStudio => "外观样式工坊（主题配色 / 萌宠悬浮球 / 圆角透明度）",
         HoverZone.MobileRemote => _mobileRemoteRunning ? "手机远程控制（服务运行中）" : "打开手机远程控制",
         HoverZone.Refresh => "刷新全部账号与实时额度",
         HoverZone.Card2Action => _activeTab == FlyoutSectionTab.Codex ? "轮换下一个自定义网关" : "选择多开账号",
         HoverZone.CheckRow1 => "切换账号后自动重启运行中的桌面客户端",
-        HoverZone.CheckRow2 => _activeTab == FlyoutSectionTab.Codex ? "5小时额度为 0 时自动切备用号或网关" : "额度 0% 自动切备用号，无号可切时唤起 Gemini 接力",
+        HoverZone.CheckRow2 => _activeTab == FlyoutSectionTab.Codex ? "5h 额度或周额度归零时自动切备用号或网关" : "5h 额度或 Gemini 周额度归零时自动切备用号（忽略 Claude 周额度，避免误切换）",
         _ => null
     };
 
@@ -519,7 +519,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
             }
             return;
         }
-        if (z == HoverZone.OrbToggle) { ToggleBadgeStyleRequested?.Invoke(this, EventArgs.Empty); return; }
+        if (z == HoverZone.CloudSync) { CloudSyncRequested?.Invoke(this, EventArgs.Empty); return; }
         if (z == HoverZone.StyleStudio) { StyleStudioRequested?.Invoke(this, EventArgs.Empty); return; }
         if (z == HoverZone.MobileRemote) { MobileRemoteRequested?.Invoke(this, EventArgs.Empty); return; }
         if (z == HoverZone.AccountManager) { AccountManagerRequested?.Invoke(this, _activeTab == FlyoutSectionTab.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity); return; }
@@ -607,11 +607,10 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
             g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(46, accent)), pad - ScalePx(2), dy - ScalePx(2), dotSz + ScalePx(4), dotSz + ScalePx(4));
             g.FillEllipse(UiPaintCache.Brush(accent), pad, dy, dotSz, dotSz);
 
-            UiTypography.DrawCrispText(g, title, F(13.5, true), new Rectangle(pad + dotSz + ScalePx(7), ScalePx(11), Math.Max(30, _orbToggleRect.Left - pad - dotSz - ScalePx(11)), ScalePx(26)),
+            UiTypography.DrawCrispText(g, title, F(13.5, true), new Rectangle(pad + dotSz + ScalePx(7), ScalePx(11), Math.Max(30, _cloudSyncRect.Left - pad - dotSz - ScalePx(11)), ScalePx(26)),
                 Palette.TextPrimary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-            DrawHeaderIconBtn(g, _orbToggleRect, _hoverZone == HoverZone.OrbToggle, _badgeStyle == BadgeVisualMode.CuteOrb, accent,
-                (gr, r, c) => { if (_badgeStyle == BadgeVisualMode.CuteOrb) UiIcons.Pill(gr, r, c); else UiIcons.Orb(gr, r, c); }, pressed: _pressedZone == HoverZone.OrbToggle);
+            DrawHeaderIconBtn(g, _cloudSyncRect, _hoverZone == HoverZone.CloudSync, _cloudSignedIn, Palette.AccentAntigravity, DrawCloudIcon, showLiveDot: _cloudSignedIn, pressed: _pressedZone == HoverZone.CloudSync);
             DrawHeaderIconBtn(g, _styleStudioRect, _hoverZone == HoverZone.StyleStudio, false, accent, UiIcons.PaletteBrush, pressed: _pressedZone == HoverZone.StyleStudio);
             DrawHeaderIconBtn(g, _mobileRemoteRect, _hoverZone == HoverZone.MobileRemote, _mobileRemoteRunning, Palette.HealthyDot, UiIcons.MobilePhone, showLiveDot: _mobileRemoteRunning, pressed: _pressedZone == HoverZone.MobileRemote);
             DrawHeaderIconBtn(g, _refreshRect, _hoverZone == HoverZone.Refresh, _isBusy, accent,
@@ -623,6 +622,20 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         if (_activeTab == FlyoutSectionTab.Codex) PaintCodexSection(g, clip);
         else if (_activeTab == FlyoutSectionTab.Antigravity) PaintAntigravitySection(g, clip);
         else PaintMultiInstanceSection(g, clip);
+    }
+
+    private void DrawCloudIcon(Graphics g, Rectangle rect, Color color)
+    {
+        float cx = rect.X + rect.Width / 2f;
+        float cy = rect.Y + rect.Height / 2f + ScalePx(1);
+        float s = Math.Max(1f, rect.Width / 26f);
+        using var pen = new Pen(color, 1.55f * s) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var gp = new GraphicsPath();
+        gp.AddArc(cx - 6.8f * s, cy - 1.2f * s, 5.6f * s, 5.4f * s, 90, 180);
+        gp.AddArc(cx - 4.4f * s, cy - 5.2f * s, 7.2f * s, 7.0f * s, 195, 145);
+        gp.AddArc(cx + 1.4f * s, cy - 2.6f * s, 5.4f * s, 6.8f * s, 270, 180);
+        gp.CloseFigure();
+        g.DrawPath(pen, gp);
     }
 
     private void DrawHeaderIconBtn(Graphics g, Rectangle rect, bool hovered, bool active, Color accent, Action<Graphics, Rectangle, Color> drawIcon, bool showLiveDot = false, bool pressed = false)

@@ -9,11 +9,11 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FtcSwitcher</AssemblyName>
     <RootNamespace>FtcSwitcher</RootNamespace>
-    <Version>2.6.0</Version>
+    <Version>3.0.0</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>
-    <Description>Unified Windows desktop multi-account &amp; gateway switcher for OpenAI Codex and Google Antigravity.</Description>
+    <Description>All-in-one Windows AI coding companion for OpenAI Codex &amp; Google Antigravity: multi-account switching, weekly-aware quota failover, Google Drive cloud sync (Skills/MCP/Memories/Accounts), Orca-style mobile remote IDE, 729-part anime avatar studio, and immersive OCR screen translation.</Description>
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract Condition="'$(RuntimeIdentifier)' != ''">true</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
@@ -35,6 +35,7 @@
     <EmbeddedResource Include="Assets\FtcSwitcher.ico" LogicalName="FtcSwitcher.Assets.FtcSwitcher.ico" />
     <EmbeddedResource Include="Assets\MobileRemoteApp.html" LogicalName="FtcSwitcher.Assets.MobileRemoteApp.html" />
     <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
+    <EmbeddedResource Include="EmbeddedOAuthClients.json" LogicalName="FtcSwitcher.EmbeddedOAuthClients.json" Condition="Exists('EmbeddedOAuthClients.json')" />
     <InternalsVisibleTo Include="FtcSwitcher.Tests" />
   </ItemGroup>
 </Project>

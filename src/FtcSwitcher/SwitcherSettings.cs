@@ -69,11 +69,19 @@ internal sealed class SwitcherSettings
     public BadgeVisualMode BadgeStyle { get; set; } = BadgeVisualMode.PillBar;
     public OrbMascotKind OrbMascot { get; set; } = OrbMascotKind.MochiCat;
     public UiCornerStyle CornerStyle { get; set; } = UiCornerStyle.CuteRound;
-    public int UiWindowOpacityPercent { get; set; } = 98;
+    public int UiWindowOpacityPercent { get; set; } = 100;
     public bool OrbAlwaysVisible { get; set; } = true;
     public int? OrbScreenX { get; set; }
     public int? OrbScreenY { get; set; }
     public AvatarRecipe? CustomAvatar { get; set; }
+
+    // Startup Elevation & Cloud Sync Quick Preferences
+    public bool AlwaysRunAsAdministrator { get; set; } = false;
+    public bool StartupBoostEnabled { get; set; } = true;
+    public bool CloudSyncAutoOnStartup { get; set; } = true;
+    public int CloudSyncStartupDelaySeconds { get; set; } = 5;
+    public DateTime? CloudSyncLastUtc { get; set; }
+    public string? CloudSyncLastSummary { get; set; }
 
     public static string GetAppDataRoot(string? overrideRoot = null)
     {
@@ -141,7 +149,7 @@ internal sealed class SwitcherSettings
             if (loaded.MobileRemotePort <= 0) loaded.MobileRemotePort = MobileRemoteServer.DefaultPort;
             if (string.IsNullOrWhiteSpace(loaded.PreferredGatewayProviderId)) loaded.PreferredGatewayProviderId = "company-gw";
             if (string.IsNullOrWhiteSpace(loaded.UiThemePreset)) loaded.UiThemePreset = "cloud_cream";
-            loaded.UiWindowOpacityPercent = Math.Clamp(loaded.UiWindowOpacityPercent <= 0 ? 98 : loaded.UiWindowOpacityPercent, 75, 100);
+            loaded.UiWindowOpacityPercent = Math.Clamp(loaded.UiWindowOpacityPercent <= 0 ? 100 : loaded.UiWindowOpacityPercent, 75, 100);
             loaded.CustomAvatar?.Clamp();
             if (loaded.Version < 3) { loaded.PreferHotSwitchAntigravity = false; loaded.Version = 3; }
             return loaded;
@@ -170,25 +178,47 @@ internal sealed class SwitcherSettings
 
     public static bool IsRunAtStartupEnabled()
     {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
-            return !string.IsNullOrWhiteSpace(key?.GetValue("FtcSwitcher") as string);
-        }
-        catch { return false; }
+        return StartupElevationService.IsElevatedTaskRegistered() || StartupElevationService.IsLegacyRegistryStartupEnabled();
     }
 
-    public static bool SetRunAtStartup(bool enabled, string executablePath)
+    public static bool SetRunAtStartup(bool enabled, string executablePath) =>
+        SetRunAtStartup(enabled, executablePath, out _);
+
+    public static bool SetRunAtStartup(bool enabled, string executablePath, out string message, bool preferElevatedTask = true)
+    {
+        if (enabled)
+        {
+            if (preferElevatedTask)
+                return StartupElevationService.EnableElevatedStartup(executablePath, out message, allowUacPrompt: true);
+            return SetLegacyRegistryStartup(true, executablePath, out message);
+        }
+
+        return StartupElevationService.DisableElevatedStartup(out message, allowUacPrompt: true);
+    }
+
+    public static bool SetLegacyRegistryStartup(bool enabled, string executablePath, out string message)
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-            if (key is null) return false;
+            if (key is null) { message = "无法访问启动项注册表。"; return false; }
             key.DeleteValue("CodexModeSwitcher", false);
-            if (enabled) key.SetValue("FtcSwitcher", $"\"{executablePath}\" --background");
-            else key.DeleteValue("FtcSwitcher", false);
+            if (enabled)
+            {
+                key.SetValue("FtcSwitcher", $"\"{executablePath}\" --background --startup-boost");
+                message = "已启用普通注册表开机自启。";
+            }
+            else
+            {
+                key.DeleteValue("FtcSwitcher", false);
+                message = "已清理注册表开机自启。";
+            }
             return true;
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            message = $"写入注册表开机自启失败：{ex.Message}";
+            return false;
+        }
     }
 }

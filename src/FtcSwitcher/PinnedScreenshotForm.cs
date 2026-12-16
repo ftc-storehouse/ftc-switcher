@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 
 namespace FtcSwitcher;
@@ -14,9 +15,14 @@ internal sealed class PinnedScreenshotForm : Form
     private readonly Func<SwitcherPalette> _paletteProvider;
     private readonly Func<UiCornerStyle> _cornerProvider;
     private readonly Action _onCloseAllRequested;
+    private readonly Action<Bitmap, ScreenshotTranslationResult?>? _onHangToClothesline;
+    private readonly Func<Point, bool, bool>? _onDragClotheslineProbe;
     private readonly CancellationTokenSource _cts = new();
 
     private Bitmap? _bitmap;
+    private Bitmap? _sharp1xBitmap;
+    private Bitmap? _hiRes2xBitmap;
+    private bool _sharpenEnabled = true;
     private readonly int _baseWidth;
     private readonly int _baseHeight;
     private float _zoom = 1f;
@@ -39,13 +45,16 @@ internal sealed class PinnedScreenshotForm : Form
     private Rectangle _btnToggleTrans;
     private Rectangle _btnDrawer;
     private Rectangle _btnSwapLang;
+    private Rectangle _btnHang;
     private Rectangle _btnCopy;
     private Rectangle _btnClose;
     private int _hoveredTool = -1;
+    private bool _dragOverClothesline;
 
     private Panel? _drawerPanel;
     private TextBox? _drawerTextBox;
     private ContextMenuStrip? _ctxMenu;
+    private ToolStripMenuItem? _sharpenMenuItem;
 
     public PinnedScreenshotForm(
         Bitmap croppedBitmap,
@@ -53,14 +62,25 @@ internal sealed class PinnedScreenshotForm : Form
         bool autoTranslate,
         Func<SwitcherPalette> paletteProvider,
         Func<UiCornerStyle> cornerProvider,
-        Action onCloseAllRequested)
+        Action onCloseAllRequested,
+        Action<Bitmap, ScreenshotTranslationResult?>? onHangToClothesline = null,
+        Func<Point, bool, bool>? onDragClotheslineProbe = null,
+        ScreenshotTranslationResult? initialTranslation = null)
     {
         _bitmap = croppedBitmap;
+        _sharp1xBitmap = ScreenshotImageEnhancer.CreateSharpened(croppedBitmap, amount: 0.78f, noiseThreshold: 3);
         _baseWidth = Math.Max(40, croppedBitmap.Width);
         _baseHeight = Math.Max(28, croppedBitmap.Height);
         _paletteProvider = paletteProvider;
         _cornerProvider = cornerProvider;
         _onCloseAllRequested = onCloseAllRequested;
+        _onHangToClothesline = onHangToClothesline;
+        _onDragClotheslineProbe = onDragClotheslineProbe;
+        if (initialTranslation is not null)
+        {
+            _translation = initialTranslation;
+            _showTranslationOverlay = initialTranslation.Success;
+        }
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -73,12 +93,23 @@ internal sealed class PinnedScreenshotForm : Form
         ApplyScaledBounds(initialScreenLocation.X - BorderPad, initialScreenLocation.Y - BorderPad);
         BuildContextMenu();
 
-        if (autoTranslate)
+        if (autoTranslate && _translation is null)
             _ = RunTranslateAsync(null);
     }
 
     internal ScreenshotTranslationResult? CurrentTranslation => _translation;
     internal bool ShowingTranslationOverlay => _showTranslationOverlay;
+    internal bool IsSharpenEnabled => _sharpenEnabled;
+    internal Rectangle ActionBarBounds => _barRect;
+    internal Rectangle ImageDisplayBounds => new(BorderPad + (ContentWidthPx - ImageViewWidth) / 2, BorderPad, ImageViewWidth, ImageViewHeight);
+
+    private int S(double px) => (int)Math.Round(px * Math.Max(96, DeviceDpi) / 96.0);
+
+    private Bitmap? EnsureHiRes2xBitmap()
+    {
+        if (_bitmap is null) return null;
+        return _hiRes2xBitmap ??= ScreenshotImageEnhancer.CreateSuperResSharpened(_bitmap, requestedScale: 2.0f, sharpenAmount: 0.90f, maxEdgePx: 3840);
+    }
 
     protected override void OnPaintBackground(PaintEventArgs e) { }
 
@@ -93,16 +124,19 @@ internal sealed class PinnedScreenshotForm : Form
         }
     }
 
-    private int DrawerHeightPx => _showBilingualDrawer ? 132 : 0;
+    private int ToolbarStripHeightPx => S(36);
+    private int MinToolbarContentWidthPx => _onHangToClothesline is not null ? S(314) : S(264);
+    private int DrawerHeightPx => _showBilingualDrawer ? S(132) : 0;
     private int ImageViewWidth => Math.Max(60, (int)Math.Round(_baseWidth * _zoom));
     private int ImageViewHeight => Math.Max(34, (int)Math.Round(_baseHeight * _zoom));
+    private int ContentWidthPx => Math.Max(ImageViewWidth, MinToolbarContentWidthPx);
 
     private void ApplyScaledBounds(int? newX = null, int? newY = null)
     {
         int x = newX ?? Left;
         int y = newY ?? Top;
-        int w = ImageViewWidth + BorderPad * 2;
-        int h = ImageViewHeight + BorderPad * 2 + DrawerHeightPx;
+        int w = ContentWidthPx + BorderPad * 2;
+        int h = ImageViewHeight + ToolbarStripHeightPx + DrawerHeightPx + BorderPad * 2;
         SetBounds(x, y, w, h);
         LayoutHoverBar();
         LayoutDrawer();
@@ -111,28 +145,41 @@ internal sealed class PinnedScreenshotForm : Form
 
     private void LayoutHoverBar()
     {
-        int imgW = ImageViewWidth;
-        bool compact = imgW < 235;
-        int bw = compact ? Math.Min(imgW - 8, 170) : 244;
-        if (bw < 96) bw = Math.Max(56, imgW - 4);
-        int bh = 28;
-        int bx = Math.Max(BorderPad + 3, BorderPad + imgW - bw - 5);
-        int by = BorderPad + 5;
-        _barRect = new Rectangle(bx, by, bw, bh);
+        // Action toolbar is docked cleanly BELOW the image so it NEVER covers a single pixel of text!
+        int stripY = BorderPad + ImageViewHeight;
+        int stripH = ToolbarStripHeightPx;
+        int contentW = ContentWidthPx;
+        _barRect = new Rectangle(BorderPad, stripY, contentW, stripH);
 
-        int pad = 3, innerH = bh - pad * 2;
-        int closeW = 24;
-        int copyW = compact ? 34 : 46;
-        int swapW = compact ? 30 : 44;
-        int drawW = compact ? 30 : 44;
-        int transW = Math.Max(30, bw - pad * 2 - closeW - copyW - swapW - drawW - 12);
+        int padX = S(6), padY = S(4), gap = S(4);
+        int innerH = stripH - padY * 2;
+        int closeW = S(26);
+        int copyW = S(46);
+        int hangW = _onHangToClothesline is not null ? S(48) : 0;
+        int swapW = S(48);
+        int drawW = S(46);
+        int transW = S(50);
 
-        int cx = bx + pad;
-        _btnToggleTrans = new Rectangle(cx, by + pad, transW, innerH); cx = _btnToggleTrans.Right + 3;
-        _btnDrawer = new Rectangle(cx, by + pad, drawW, innerH); cx = _btnDrawer.Right + 3;
-        _btnSwapLang = new Rectangle(cx, by + pad, swapW, innerH); cx = _btnSwapLang.Right + 3;
-        _btnCopy = new Rectangle(cx, by + pad, copyW, innerH); cx = _btnCopy.Right + 3;
-        _btnClose = new Rectangle(cx, by + pad, Math.Max(20, bx + bw - pad - cx), innerH);
+        int totalBtnW = transW + drawW + swapW + (hangW > 0 ? hangW + gap : 0) + copyW + closeW + gap * 4;
+        int startX = _barRect.Right - padX - totalBtnW;
+        if (startX < _barRect.Left + padX) startX = _barRect.Left + padX;
+
+        int cx = startX;
+        int by = stripY + padY;
+        _btnToggleTrans = new Rectangle(cx, by, transW, innerH); cx = _btnToggleTrans.Right + gap;
+        _btnDrawer = new Rectangle(cx, by, drawW, innerH); cx = _btnDrawer.Right + gap;
+        _btnSwapLang = new Rectangle(cx, by, swapW, innerH); cx = _btnSwapLang.Right + gap;
+        if (hangW > 0)
+        {
+            _btnHang = new Rectangle(cx, by, hangW, innerH);
+            cx = _btnHang.Right + gap;
+        }
+        else
+        {
+            _btnHang = Rectangle.Empty;
+        }
+        _btnCopy = new Rectangle(cx, by, copyW, innerH); cx = _btnCopy.Right + gap;
+        _btnClose = new Rectangle(cx, by, Math.Max(S(22), Math.Min(closeW, _barRect.Right - padX - cx)), innerH);
     }
 
     private void LayoutDrawer()
@@ -163,7 +210,7 @@ internal sealed class PinnedScreenshotForm : Form
         _drawerPanel.BackColor = pal.CardBackground;
         _drawerTextBox!.BackColor = pal.CardBackground;
         _drawerTextBox.ForeColor = pal.TextPrimary;
-        _drawerPanel.Bounds = new Rectangle(BorderPad, BorderPad + ImageViewHeight, ImageViewWidth, DrawerHeightPx);
+        _drawerPanel.Bounds = new Rectangle(BorderPad, BorderPad + ImageViewHeight + ToolbarStripHeightPx, ContentWidthPx, DrawerHeightPx);
         _drawerPanel.Visible = true;
         UpdateDrawerText();
     }
@@ -197,14 +244,27 @@ internal sealed class PinnedScreenshotForm : Form
         _ctxMenu.Items.Add(MakeMenu("切换 原图 / 译图（双击 / T）", ToggleOrStartTranslation));
         _ctxMenu.Items.Add(MakeMenu("展开 / 收起 双语对照文本", ToggleDrawer));
         _ctxMenu.Items.Add(MakeMenu("切换方向 重新翻译（中 ⇄ 英）", SwapAndRetranslate));
+        if (_onHangToClothesline is not null)
+            _ctxMenu.Items.Add(MakeMenu("挂到顶部晾衣架（随时查看）", HangToClotheslineAndClose));
         _ctxMenu.Items.Add(new ToolStripSeparator());
         _ctxMenu.Items.Add(MakeMenu("复制译文", () => CopyText(_translation?.FullTranslatedText, "已复制译文")));
         _ctxMenu.Items.Add(MakeMenu("复制原文", () => CopyText(_translation?.FullOriginalText, "已复制原文")));
-        _ctxMenu.Items.Add(MakeMenu("复制截图图片", CopyRenderedImage));
+        _ctxMenu.Items.Add(MakeMenu("复制超清贴图 (2× 锐化)", CopyRenderedImage));
         _ctxMenu.Items.Add(new ToolStripSeparator());
+        _sharpenMenuItem = new ToolStripMenuItem("图像锐化与超清增强") { Checked = _sharpenEnabled };
+        _sharpenMenuItem.Click += (_, _) => ToggleSharpen();
+        _ctxMenu.Items.Add(_sharpenMenuItem);
         _ctxMenu.Items.Add(MakeMenu("重置 100% 大小与透明度", () => { _zoom = 1f; _opacityLevel = 1.0; Opacity = 1.0; ApplyScaledBounds(); }));
         _ctxMenu.Items.Add(MakeMenu("关闭当前贴图（Esc / 中键）", Close));
         _ctxMenu.Items.Add(MakeMenu("关闭全部桌面贴图", _onCloseAllRequested));
+    }
+
+    private void ToggleSharpen()
+    {
+        _sharpenEnabled = !_sharpenEnabled;
+        if (_sharpenMenuItem is not null) _sharpenMenuItem.Checked = _sharpenEnabled;
+        ShowToast(_sharpenEnabled ? "✓ 已开启锐化与超清增强" : "已切回原始画面");
+        Invalidate();
     }
 
     private static ToolStripMenuItem MakeMenu(string text, Action onClick)
@@ -299,10 +359,38 @@ internal sealed class PinnedScreenshotForm : Form
         _ = RunTranslateAsync(nextTarget);
     }
 
+    private void HangToClotheslineAndClose()
+    {
+        if (_bitmap is null || _onHangToClothesline is null) return;
+        try
+        {
+            var clone = _bitmap.Clone(new Rectangle(0, 0, _bitmap.Width, _bitmap.Height), PixelFormat.Format32bppArgb);
+            _onHangToClothesline(clone, _translation);
+            Close();
+        }
+        catch { }
+    }
+
     private void CopyText(string? text, string okMsg)
     {
         if (string.IsNullOrWhiteSpace(text)) { ShowToast("暂无可复制文本"); return; }
         try { Clipboard.SetText(text); ShowToast($"✓ {okMsg}"); } catch { }
+    }
+
+    internal Bitmap? BuildHighResRenderedBitmap()
+    {
+        if (_bitmap is null) return null;
+        float exportScale = ScreenshotImageEnhancer.ComputeAdaptiveSuperResScale(ImageViewWidth, ImageViewHeight, 2.0f, maxEdgePx: 3840);
+        int outW = Math.Max(1, (int)MathF.Round(ImageViewWidth * exportScale));
+        int outH = Math.Max(1, (int)MathF.Round(ImageViewHeight * exportScale));
+        using var canvas = new Bitmap(outW, outH, PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(canvas))
+        {
+            PaintImageAndOverlay(g, new Rectangle(0, 0, outW, outH), useHiResBacking: _sharpenEnabled);
+        }
+        return _sharpenEnabled
+            ? ScreenshotImageEnhancer.CreateSharpened(canvas, amount: 0.28f, noiseThreshold: 2, maxDelta: 36)
+            : (Bitmap)canvas.Clone();
     }
 
     private void CopyRenderedImage()
@@ -310,13 +398,10 @@ internal sealed class PinnedScreenshotForm : Form
         if (_bitmap is null) return;
         try
         {
-            using var snap = new Bitmap(ImageViewWidth, ImageViewHeight);
-            using (var g = Graphics.FromImage(snap))
-            {
-                PaintImageAndOverlay(g, new Rectangle(0, 0, snap.Width, snap.Height));
-            }
+            using var snap = BuildHighResRenderedBitmap();
+            if (snap is null) return;
             Clipboard.SetImage(snap);
-            ShowToast("✓ 已复制贴图");
+            ShowToast($"✓ 已复制超清贴图 ({snap.Width}×{snap.Height})");
         }
         catch { }
     }
@@ -369,11 +454,12 @@ internal sealed class PinnedScreenshotForm : Form
         }
         if (e.Button != MouseButtons.Left) return;
 
-        if (_hovered && _barRect.Contains(e.Location))
+        if (_barRect.Contains(e.Location))
         {
             if (_btnToggleTrans.Contains(e.Location)) { ToggleOrStartTranslation(); return; }
             if (_btnDrawer.Contains(e.Location)) { ToggleDrawer(); return; }
             if (_btnSwapLang.Contains(e.Location)) { SwapAndRetranslate(); return; }
+            if (!_btnHang.IsEmpty && _btnHang.Contains(e.Location)) { HangToClotheslineAndClose(); return; }
             if (_btnCopy.Contains(e.Location))
             {
                 if (_translation is { Success: true } && !string.IsNullOrWhiteSpace(_translation.FullTranslatedText))
@@ -383,11 +469,12 @@ internal sealed class PinnedScreenshotForm : Form
                 return;
             }
             if (_btnClose.Contains(e.Location)) { Close(); return; }
-            return;
         }
 
-        // Drag anywhere on the pinned screenshot to place freely across any desktop/monitor
+        // Drag anywhere on the pinned screenshot (or empty space on footer) to place freely across any monitor,
+        // or drag to the top screen edge to hang onto the Clothesline!
         _dragging = true;
+        _dragOverClothesline = false;
         _dragStartScreen = PointToScreen(e.Location);
         _dragStartFormLoc = Location;
         Capture = true;
@@ -401,13 +488,18 @@ internal sealed class PinnedScreenshotForm : Form
         {
             var cur = PointToScreen(e.Location);
             Location = new Point(_dragStartFormLoc.X + (cur.X - _dragStartScreen.X), _dragStartFormLoc.Y + (cur.Y - _dragStartScreen.Y));
+            if (_onDragClotheslineProbe is not null)
+            {
+                var over = _onDragClotheslineProbe(cur, false);
+                if (over != _dragOverClothesline) { _dragOverClothesline = over; Invalidate(); }
+            }
             return;
         }
 
         if (!_hovered) { _hovered = true; Invalidate(); }
         int nextTool = HitTestHoverBar(e.Location);
         if (nextTool != _hoveredTool) { _hoveredTool = nextTool; Invalidate(_barRect); }
-        Cursor = _barRect.Contains(e.Location) ? Cursors.Hand : Cursors.SizeAll;
+        Cursor = nextTool >= 0 ? Cursors.Hand : Cursors.SizeAll;
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -417,7 +509,16 @@ internal sealed class PinnedScreenshotForm : Form
         {
             _dragging = false;
             Capture = false;
-            Cursor = _barRect.Contains(e.Location) ? Cursors.Hand : Cursors.SizeAll;
+            var cur = PointToScreen(e.Location);
+            var shouldHang = _onDragClotheslineProbe is not null && _onDragClotheslineProbe(cur, true);
+            _dragOverClothesline = false;
+            if (shouldHang && _onHangToClothesline is not null)
+            {
+                HangToClotheslineAndClose();
+                return;
+            }
+            Cursor = HitTestHoverBar(e.Location) >= 0 ? Cursors.Hand : Cursors.SizeAll;
+            Invalidate();
         }
     }
 
@@ -441,7 +542,7 @@ internal sealed class PinnedScreenshotForm : Form
 
         var oldW = ImageViewWidth;
         var oldH = ImageViewHeight;
-        _zoom = Math.Clamp(_zoom + (e.Delta > 0 ? 0.1f : -0.1f), 0.35f, 3.0f);
+        _zoom = Math.Clamp(_zoom + (e.Delta > 0 ? 0.1f : -0.1f), 0.35f, 4.0f);
         var newW = ImageViewWidth;
         var newH = ImageViewHeight;
         // Keep zoom centered gently around the window center
@@ -454,6 +555,7 @@ internal sealed class PinnedScreenshotForm : Form
         if (_btnToggleTrans.Contains(p)) return 0;
         if (_btnDrawer.Contains(p)) return 1;
         if (_btnSwapLang.Contains(p)) return 2;
+        if (!_btnHang.IsEmpty && _btnHang.Contains(p)) return 5;
         if (_btnCopy.Contains(p)) return 3;
         if (_btnClose.Contains(p)) return 4;
         return -1;
@@ -468,106 +570,187 @@ internal sealed class PinnedScreenshotForm : Form
         g.SmoothingMode = SmoothingMode.HighQuality;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-        // Crisp 2px themed frame so pinned images never vanish on matching backgrounds
-        var frameColor = _hovered || _dragging ? pal.AccentAntigravity : pal.Border;
+        // Crisp 2px themed frame (glows green when hovering over the top Clothesline drop zone)
+        var frameColor = _dragOverClothesline ? pal.HealthyDot : (_hovered || _dragging ? pal.AccentAntigravity : pal.Border);
         g.Clear(frameColor);
 
-        var imgRect = new Rectangle(BorderPad, BorderPad, ImageViewWidth, ImageViewHeight);
-        PaintImageAndOverlay(g, imgRect);
+        // Fill image canvas backdrop (visible only when a very narrow crop is centered above the bottom action bar)
+        var topCanvas = new Rectangle(BorderPad, BorderPad, ContentWidthPx, ImageViewHeight);
+        g.FillRectangle(UiPaintCache.Brush(pal.Surface), topCanvas);
 
-        // Translating status pill
-        if (_isTranslating)
+        var imgRect = ImageDisplayBounds;
+        PaintImageAndOverlay(g, imgRect, useHiResBacking: _sharpenEnabled && _zoom > 1.01f);
+
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        // Dedicated crisp bottom action bar BELOW the image (never obstructs image text!)
+        var barBg = pal.IsDark ? Color.FromArgb(24, 29, 42) : Color.FromArgb(246, 248, 252);
+        var divCol = pal.Border;
+        g.FillRectangle(UiPaintCache.Brush(barBg), _barRect);
+        g.DrawLine(UiPaintCache.Pen(divCol, 1f), _barRect.Left, _barRect.Top, _barRect.Right, _barRect.Top);
+
+        // Left status hint inside bottom bar (when there is room left of buttons)
+        int leftAvailW = _btnToggleTrans.Left - _barRect.Left - S(10);
+        if (leftAvailW >= S(56))
         {
-            var pill = new Rectangle(BorderPad + 8, BorderPad + 8, 128, 26);
-            UiPaintCache.DrawRounded(g, pill, Color.FromArgb(228, 18, 24, 38), Color.FromArgb(140, pal.AccentAntigravity), 13, 1.2f);
-            UiTypography.DrawAntiAliasedText(g, "✦ 识别翻译中…", UiPaintCache.PixelFont(11, true, DeviceDpi), pill, Color.White);
+            var statusText = _dragOverClothesline ? "松手挂到晾衣架"
+                : _isTranslating ? "✦ 识别翻译中…"
+                : (!string.IsNullOrEmpty(_toastMessage) && Environment.TickCount64 < _toastExpireTick ? _toastMessage : $"{ImageViewWidth}×{ImageViewHeight}");
+            var statusColor = _dragOverClothesline ? pal.HealthyDot : (_isTranslating ? pal.AccentAntigravity : pal.TextSecondary);
+            UiTypography.DrawCrispText(g, statusText, UiPaintCache.PixelFont(10.5, _isTranslating || _dragOverClothesline, DeviceDpi),
+                new Rectangle(_barRect.Left + S(8), _barRect.Top, leftAvailW, _barRect.Height), statusColor, barBg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
 
-        // Hover floating mini action toolbar
-        if (_hovered && !_dragging)
-        {
-            bool compact = ImageViewWidth < 235;
-            UiPaintCache.DrawRounded(g, _barRect, Color.FromArgb(228, 18, 24, 38), Color.FromArgb(85, 255, 255, 255), 8, 1f);
-            var tLabel = _translation is { Success: true } ? (_showTranslationOverlay ? "原图" : "译图") : "译";
-            PaintToolBtn(g, _btnToggleTrans, tLabel, active: _showTranslationOverlay, hovered: _hoveredTool == 0, pal.AccentAntigravity);
-            PaintToolBtn(g, _btnDrawer, compact ? "文" : "对照", active: _showBilingualDrawer, hovered: _hoveredTool == 1, pal.AccentAntigravity);
-            PaintToolBtn(g, _btnSwapLang, compact ? "⇄" : "中⇄英", active: false, hovered: _hoveredTool == 2, pal.AccentAntigravity);
-            PaintToolBtn(g, _btnCopy, compact ? "⎘" : "复制", active: false, hovered: _hoveredTool == 3, pal.AccentAntigravity);
-            PaintToolBtn(g, _btnClose, "×", active: false, hovered: _hoveredTool == 4, Color.FromArgb(220, 38, 38), isDanger: true);
-        }
+        var tLabel = _translation is { Success: true } ? (_showTranslationOverlay ? "原图" : "译图") : "译";
+        PaintToolBtn(g, _btnToggleTrans, tLabel, active: _showTranslationOverlay, hovered: _hoveredTool == 0, pal.AccentAntigravity, pal);
+        PaintToolBtn(g, _btnDrawer, "对照", active: _showBilingualDrawer, hovered: _hoveredTool == 1, pal.AccentAntigravity, pal);
+        PaintToolBtn(g, _btnSwapLang, "中⇄英", active: false, hovered: _hoveredTool == 2, pal.AccentAntigravity, pal);
+        if (!_btnHang.IsEmpty)
+            PaintToolBtn(g, _btnHang, "挂绳", active: _dragOverClothesline, hovered: _hoveredTool == 5, pal.AccentAccount, pal);
+        PaintToolBtn(g, _btnCopy, "复制", active: false, hovered: _hoveredTool == 3, pal.AccentAntigravity, pal);
+        PaintToolBtn(g, _btnClose, "×", active: false, hovered: _hoveredTool == 4, Color.FromArgb(220, 38, 38), pal, isDanger: true);
 
-        // Brief feedback toast pill at bottom-center of image
-        if (!string.IsNullOrEmpty(_toastMessage) && Environment.TickCount64 < _toastExpireTick)
+        // Compact floating pill ONLY when translating/toast AND the bottom bar had no left space
+        if (leftAvailW < S(56) && (_isTranslating || (!string.IsNullOrEmpty(_toastMessage) && Environment.TickCount64 < _toastExpireTick)))
         {
-            var tw = Math.Min(ImageViewWidth - 16, Math.Max(92, _toastMessage.Length * 11 + 24));
-            var tr = new Rectangle(BorderPad + (ImageViewWidth - tw) / 2, BorderPad + ImageViewHeight - 30, tw, 24);
-            UiPaintCache.DrawRounded(g, tr, Color.FromArgb(224, 18, 24, 38), Color.Transparent, 12);
-            UiTypography.DrawAntiAliasedText(g, _toastMessage, UiPaintCache.PixelFont(10.8, true, DeviceDpi), tr, Color.White);
+            var msg = _isTranslating ? "✦ 识别翻译中…" : _toastMessage!;
+            var toastFont = UiPaintCache.PixelFont(10.5, true, DeviceDpi);
+            var measuredW = TextRenderer.MeasureText(g, msg, toastFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            var tw = Math.Min(ContentWidthPx - 12, Math.Max(S(88), measuredW + S(20)));
+            var th = S(22);
+            var tr = new Rectangle(BorderPad + (ContentWidthPx - tw) / 2, _barRect.Top + (_barRect.Height - th) / 2, tw, th);
+            UiPaintCache.DrawRounded(g, tr, Color.FromArgb(242, 18, 24, 38), Color.FromArgb(120, pal.AccentAntigravity), th / 2, 1f);
+            UiTypography.DrawCrispText(g, msg, toastFont, tr, Color.White, Color.FromArgb(18, 24, 38),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
     }
 
-    private void PaintImageAndOverlay(Graphics g, Rectangle imgRect)
+    private void PaintImageAndOverlay(Graphics g, Rectangle imgRect, bool useHiResBacking)
     {
         if (_bitmap is null) return;
-        g.InterpolationMode = MathF.Abs(_zoom - 1f) < 0.01f ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
-        g.DrawImage(_bitmap, imgRect);
+
+        bool isExact1x = imgRect.Width == _bitmap.Width && imgRect.Height == _bitmap.Height;
+        Bitmap srcBmp = !_sharpenEnabled
+            ? _bitmap
+            : (useHiResBacking ? (EnsureHiRes2xBitmap() ?? _sharp1xBitmap ?? _bitmap) : (_sharp1xBitmap ?? _bitmap));
+
+        if (isExact1x && srcBmp.Width == imgRect.Width && srcBmp.Height == imgRect.Height)
+        {
+            // Bit-exact 1:1 physical blit with PixelOffsetMode.None prevents half-pixel GDI+ blur!
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            g.DrawImage(srcBmp, imgRect, 0, 0, srcBmp.Width, srcBmp.Height, GraphicsUnit.Pixel);
+        }
+        else
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            using var wrap = new ImageAttributes();
+            wrap.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(srcBmp, imgRect, 0, 0, srcBmp.Width, srcBmp.Height, GraphicsUnit.Pixel, wrap);
+        }
 
         if (!_showTranslationOverlay || _translation is not { Success: true, Lines.Count: > 0 }) return;
 
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
         float sx = imgRect.Width / (float)_bitmap.Width;
         float sy = imgRect.Height / (float)_bitmap.Height;
+        float fontScaleFloor = MathF.Max(1.0f, sy);
+        var lines = _translation.Lines;
 
-        using var sf = new StringFormat(StringFormatFlags.NoWrap)
+        for (int i = 0; i < lines.Count; i++)
         {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-            Trimming = StringTrimming.EllipsisCharacter
-        };
-
-        foreach (var line in _translation.Lines)
-        {
+            var line = lines[i];
             if (string.IsNullOrWhiteSpace(line.TranslatedText)) continue;
-            var rx = imgRect.Left + line.Bounds.X * sx;
-            var ry = imgRect.Top + line.Bounds.Y * sy;
-            var rw = MathF.Max(24f, line.Bounds.Width * sx);
-            var rh = MathF.Max(15f, line.Bounds.Height * sy);
 
-            // Auto-fit font cleanly inside detected line height & expand box slightly if translation is wider
-            var fontPx = Math.Clamp(rh * 0.78f, 11f, 36f);
-            using var font = new Font(UiTypography.PrimaryFamilyName, fontPx, FontStyle.Regular, GraphicsUnit.Pixel);
-            var measured = g.MeasureString(line.TranslatedText, font, new SizeF(imgRect.Width, rh * 1.4f), sf);
+            float rx = imgRect.Left + line.Bounds.X * sx;
+            float ry = imgRect.Top + line.Bounds.Y * sy;
+            float rw = MathF.Max(26f * sx, line.Bounds.Width * sx);
+            float rh = MathF.Max(16f * sy, line.Bounds.Height * sy);
 
-            var boxW = MathF.Min(imgRect.Right - rx - 2f, MathF.Max(rw + 6f, measured.Width + 8f));
-            if (boxW < measured.Width + 6f && measured.Width > 1f)
+            // Find the nearest sibling block on the same horizontal band to allow clean expansion without overlapping it
+            float maxRight = imgRect.Right - 3f;
+            for (int j = 0; j < lines.Count; j++)
             {
-                // Shrink font gently to fit long translation cleanly inside available width
-                var shrink = Math.Clamp(boxW / (measured.Width + 6f), 0.58f, 1f);
-                var fitPx = Math.Clamp(fontPx * shrink, 9.5f, 34f);
-                using var fitFont = new Font(UiTypography.PrimaryFamilyName, fitPx, FontStyle.Regular, GraphicsUnit.Pixel);
-                DrawTranslatedLineBox(g, rx, ry, boxW, rh, line, fitFont, sf);
+                if (j == i) continue;
+                var other = lines[j];
+                float oy = imgRect.Top + other.Bounds.Y * sy;
+                float oh = MathF.Max(14f * sy, other.Bounds.Height * sy);
+                float ox = imgRect.Left + other.Bounds.X * sx;
+                float overlapY = MathF.Min(ry + rh, oy + oh) - MathF.Max(ry, oy);
+                if (ox > rx + 8f && overlapY > MathF.Min(rh, oh) * 0.35f)
+                    maxRight = MathF.Min(maxRight, ox - 4f);
             }
-            else
+            float maxAvailW = MathF.Max(rw + 6f, maxRight - rx);
+
+            // Target readable pixel height; small Chinese glyphs (<14.5px) use Bold to stay razor sharp without faint strokes
+            float targetPx = Math.Clamp(rh * 0.88f, 13.0f * fontScaleFloor, 56f * fontScaleFloor);
+            bool useBold = targetPx <= 14.5f * fontScaleFloor;
+            var font = UiPaintCache.PixelFont(targetPx, useBold, 96);
+            var measured = TextRenderer.MeasureText(g, line.TranslatedText, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+
+            int padX = Math.Max(6, (int)MathF.Round(5f * sx));
+            float neededW = measured.Width + padX * 2;
+            float boxW = MathF.Min(maxAvailW, MathF.Max(rw + 6f, neededW));
+
+            Font finalFont = font;
+            Size finalMeasured = measured;
+            if (boxW < neededW - 2f && measured.Width > 1f)
             {
-                DrawTranslatedLineBox(g, rx, ry, boxW, rh, line, font, sf);
+                float shrink = Math.Clamp((boxW - padX * 2) / measured.Width, 0.68f, 1.0f);
+                float fitPx = Math.Clamp(targetPx * shrink, 11.5f * fontScaleFloor, 52f * fontScaleFloor);
+                finalFont = UiPaintCache.PixelFont(fitPx, fitPx <= 14.5f * fontScaleFloor, 96);
+                finalMeasured = TextRenderer.MeasureText(g, line.TranslatedText, finalFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                boxW = MathF.Min(maxAvailW, MathF.Max(rw + 6f, finalMeasured.Width + padX * 2));
             }
+
+            DrawTranslatedLineBox(g, imgRect, rx, ry, boxW, rh, line, finalFont, finalMeasured, padX);
         }
     }
 
-    private static void DrawTranslatedLineBox(Graphics g, float x, float y, float w, float h, TranslatedLineBlock line, Font font, StringFormat sf)
+    private static void DrawTranslatedLineBox(Graphics g, Rectangle imgRect, float x, float y, float w, float h, TranslatedLineBlock line, Font font, Size measured, int padX)
     {
-        var box = new Rectangle((int)MathF.Floor(x - 2f), (int)MathF.Floor(y - 1.5f), Math.Max(16, (int)MathF.Ceiling(w + 4f)), Math.Max(14, (int)MathF.Ceiling(h + 3f)));
-        UiPaintCache.DrawRounded(g, box, line.SampledBg, Color.FromArgb(40, line.SampledFg), Math.Min(5, box.Height / 3), 0.7f);
-        g.DrawString(line.TranslatedText, font, UiPaintCache.Brush(line.SampledFg), new RectangleF(box.X + 3f, box.Y, box.Width - 4f, box.Height), sf);
+        // Fully opaque background (A=255) masks original glyphs cleanly AND enables native Windows ClearType subpixel rendering!
+        var opaqueBg = Color.FromArgb(255, line.SampledBg.R, line.SampledBg.G, line.SampledBg.B);
+        var opaqueFg = Color.FromArgb(255, line.SampledFg.R, line.SampledFg.G, line.SampledFg.B);
+        var borderCol = SwitcherPalette.BlendColor(opaqueBg, opaqueFg, 0.14);
+
+        int boxH = Math.Max((int)MathF.Ceiling(h + 4f), measured.Height + 6);
+        int boxW = Math.Max(20, (int)MathF.Ceiling(w));
+        int boxX = Math.Clamp((int)MathF.Floor(x - 2f), imgRect.Left + 1, Math.Max(imgRect.Left + 1, imgRect.Right - boxW - 1));
+        int boxY = Math.Clamp((int)MathF.Floor(y + (h - boxH) * 0.5f), imgRect.Top + 1, Math.Max(imgRect.Top + 1, imgRect.Bottom - boxH - 1));
+        var box = new Rectangle(boxX, boxY, Math.Min(boxW, imgRect.Right - boxX - 1), Math.Min(boxH, imgRect.Bottom - boxY - 1));
+
+        UiPaintCache.DrawRounded(g, box, opaqueBg, borderCol, Math.Min(5, box.Height / 3), 0.85f);
+
+        var textRect = new Rectangle(box.X + padX - 1, box.Y, Math.Max(4, box.Width - padX * 2 + 2), box.Height);
+        UiTypography.DrawCrispText(
+            g,
+            line.TranslatedText,
+            font,
+            textRect,
+            opaqueFg,
+            opaqueBg,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
-    private void PaintToolBtn(Graphics g, Rectangle rect, string text, bool active, bool hovered, Color accent, bool isDanger = false)
+    private void PaintToolBtn(Graphics g, Rectangle rect, string text, bool active, bool hovered, Color accent, SwitcherPalette pal, bool isDanger = false)
     {
         var bg = active
             ? accent
-            : (isDanger && hovered ? Color.FromArgb(225, 220, 38, 38) : (hovered ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(18, 255, 255, 255)));
-        UiPaintCache.DrawRounded(g, rect, bg, Color.Transparent, 6);
-        UiTypography.DrawAntiAliasedText(g, text, UiPaintCache.PixelFont(10.6, active || hovered, DeviceDpi), rect, Color.White);
+            : (isDanger && hovered ? Color.FromArgb(225, 220, 38, 38)
+                : (hovered ? (pal.IsDark ? Color.FromArgb(52, 62, 84) : Color.FromArgb(226, 232, 244))
+                    : (pal.IsDark ? Color.FromArgb(35, 42, 60) : Color.FromArgb(236, 240, 248))));
+        var fg = active || (isDanger && hovered) ? Color.White : pal.TextPrimary;
+        var border = active || (isDanger && hovered) ? Color.Transparent : pal.Border;
+        UiPaintCache.DrawRounded(g, rect, bg, border, 6, 0.8f);
+        UiTypography.DrawCrispText(g, text, UiPaintCache.PixelFont(10.8, active || hovered, DeviceDpi), rect, fg, bg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
     }
 
     protected override void Dispose(bool disposing)
@@ -578,6 +761,10 @@ internal sealed class PinnedScreenshotForm : Form
             _cts.Dispose();
             _bitmap?.Dispose();
             _bitmap = null;
+            _sharp1xBitmap?.Dispose();
+            _sharp1xBitmap = null;
+            _hiRes2xBitmap?.Dispose();
+            _hiRes2xBitmap = null;
             _ctxMenu?.Dispose();
             _ctxMenu = null;
         }

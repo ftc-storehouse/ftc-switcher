@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using OpenFileDialog = System.Windows.Forms.OpenFileDialog;
@@ -20,11 +19,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private readonly SynchronizationContext _uiContext;
     private readonly WinEventWindowTracker _winEventTracker;
 
-    private readonly ToolStripMenuItem _codexHeaderItem, _quickToggleCodexItem, _codexAccountsSubMenu, _gatewaysRootItem;
-    private readonly ToolStripMenuItem _agHeaderItem, _agAccountsSubMenu, _geminiRelayMenuItem, _multiInstanceMenuItem, _mobileRemoteMenuItem, _toggleBadgeStyleMenuItem;
-    private readonly ToolStripMenuItem _autoRestartMenuItem, _autoFailoverMenuItem, _showCodexBadgeMenuItem, _showAgBadgeMenuItem, _orbAlwaysVisibleMenuItem, _startupMenuItem;
+    private readonly ToolStripMenuItem _codexAccountsSubMenu, _agAccountsSubMenu;
+    private readonly ToolStripMenuItem _multiInstanceMenuItem, _toggleBadgeStyleMenuItem;
+    private readonly ToolStripMenuItem _orbAlwaysVisibleMenuItem, _startupMenuItem, _adminStatusMenuItem;
+    private bool _syncingStartupCheck;
 
     private readonly System.Windows.Forms.Timer _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer, _idleMemoryTrimTimer;
+    private System.Windows.Forms.Timer? _startupCloudSyncTimer;
+    private TaskbarCreatedWatcher? _taskbarWatcher;
     private readonly ConcurrentDictionary<string, byte> _dirtyRolloutPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _cts = new();
     private FileSystemWatcher? _sessionsWatcher;
@@ -39,6 +41,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private StyleStudioForm? _styleStudioForm;
     private TokenUsageForm? _tokenUsageForm;
     private AccountManagerForm? _accountManagerForm;
+    private CloudSyncForm? _cloudSyncForm;
     private readonly object _usageCacheLock = new();
     private readonly Dictionary<(TokenUsageSourceFilter Source, TokenUsageRangePreset Range), TokenUsageSummaryReport> _usageCache = new();
     private readonly Dictionary<TokenUsageRangePreset, DateTime> _usageRangeRefreshedUtc = new();
@@ -79,60 +82,36 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         _flyoutForm.SelectTab(_settings.LastActiveAppTab == SwitcherAppTarget.Antigravity ? FlyoutSectionTab.Antigravity : FlyoutSectionTab.Codex);
 
-        // Lazy submenus (placeholder guarantees submenu arrow + zero idle allocations until opened)
-        _codexHeaderItem = new ToolStripMenuItem("Codex：正在读取…") { Enabled = false };
-        _quickToggleCodexItem = MenuItemAsync("⚡ Codex：一键切换模式", HandleQuickToggleCodexAsync);
-        _codexAccountsSubMenu = LazySubMenu("Codex 账号切换 / 管理", PopulateCodexAccountMenuItems);
-        _gatewaysRootItem = LazySubMenu("Codex 自定义 API 网关", PopulateGatewayMenuItems);
-
-        _agHeaderItem = new ToolStripMenuItem("反重力：正在读取…") { Enabled = false };
-        _agAccountsSubMenu = LazySubMenu("反重力账号切换 / 管理", PopulateAntigravityAccountMenuItems);
-        _geminiRelayMenuItem = MenuItem("⚡ 反重力 → Gemini 额度接力台…", () => OpenGeminiRelayDialog(false));
+        // Streamlined lazy submenus (placeholder guarantees submenu arrow + zero idle allocations until opened)
+        _agAccountsSubMenu = LazySubMenu("反重力账号切换", PopulateAntigravityAccountMenuItems);
+        _codexAccountsSubMenu = LazySubMenu("Codex 账号切换", PopulateCodexAccountMenuItems);
         _multiInstanceMenuItem = MenuItem("🚀 应用多开管理器…", OpenMultiInstanceManager);
-        _mobileRemoteMenuItem = MenuItem("📱 手机远程控制 (Orca 模式)…", OpenMobileRemoteDialog);
-        _toggleBadgeStyleMenuItem = MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 悬浮窗切回胶囊横条" : "🔮 悬浮窗切为可爱悬浮球", ToggleBadgeStyle);
+        _toggleBadgeStyleMenuItem = MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球", ToggleBadgeStyle);
 
-        _autoRestartMenuItem = CheckItem("Codex 切换后自动重启桌面端", _settings.AutoRestartDesktop, v => { _settings.AutoRestartDesktop = v; _settings.TrySave(_appDataOverride); SyncFlyout(); });
-        _autoFailoverMenuItem = CheckItem("额度为 0 时自动切换可用账号", _settings.AutoFailoverOnQuotaZero && _settings.AutoFailoverAntigravityOnQuotaZero, v => { _settings.AutoFailoverOnQuotaZero = _settings.AutoFailoverAntigravityOnQuotaZero = v; _settings.TrySave(_appDataOverride); SyncFlyout(); });
-        _showCodexBadgeMenuItem = CheckItem("在 Codex 窗口显示悬浮胶囊", _settings.ShowWindowBadge, v => { _settings.ShowWindowBadge = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
-        _showAgBadgeMenuItem = CheckItem("在反重力窗口显示悬浮胶囊", _settings.ShowAntigravityBadge, v => { _settings.ShowAntigravityBadge = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
-        _orbAlwaysVisibleMenuItem = CheckItem("悬浮球桌面全局常驻（不限窗口）", _settings.OrbAlwaysVisible, v => { _settings.OrbAlwaysVisible = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
-        _startupMenuItem = CheckItem("开机自动启动", SwitcherSettings.IsRunAtStartupEnabled(), v => SwitcherSettings.SetRunAtStartup(v, Application.ExecutablePath));
+        _orbAlwaysVisibleMenuItem = CheckItem("悬浮球桌面全局常驻", _settings.OrbAlwaysVisible, v => { _settings.OrbAlwaysVisible = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
+        _startupMenuItem = CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup);
+        var isAdminNow = StartupElevationService.IsCurrentProcessElevated();
+        _adminStatusMenuItem = isAdminNow
+            ? new ToolStripMenuItem("🛡 当前已运行于管理员最高权限") { Enabled = false }
+            : MenuItem("🛡 以管理员身份重启", HandleRelaunchAsAdministrator);
 
+        _menu.Opening += (_, _) => SyncStartupCheckFromRegistry();
         _menu.Items.AddRange(new ToolStripItem[]
         {
-            MenuItem("打开 FTC Switcher 主面板…", ShowFlyoutAtBestAnchor),
-            MenuItem("🎨 外观与悬浮球样式工坊…", OpenStyleStudioDialog),
-            _toggleBadgeStyleMenuItem,
-            _mobileRemoteMenuItem,
-            MenuItem("🗂 账号管理中心 (总览卡片)…", () => OpenAccountManagerDialog(_flyoutForm.ActiveTab == FlyoutSectionTab.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity)),
-            MenuItem("📊 Token 使用量统计…", () => OpenTokenUsageDialog(_flyoutForm.ActiveTab == FlyoutSectionTab.Codex ? TokenUsageSourceFilter.Codex : TokenUsageSourceFilter.Antigravity, _settings.TokenUsageRange)),
+            MenuItem("打开主面板…", ShowFlyoutAtBestAnchor),
+            MenuItem("🗂 账号管理中心…", () => OpenAccountManagerDialog(_flyoutForm.ActiveTab == FlyoutSectionTab.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity)),
+            MenuItem("☁️ 云同步与我的记忆…", OpenCloudSyncDialog),
             _multiInstanceMenuItem,
+            MenuItem("🧺 桌面晾衣架", () => _screenshotPinManager?.ToggleClothesline()),
             new ToolStripSeparator(),
-            _agHeaderItem,
             _agAccountsSubMenu,
-            MenuItemAsync("➕ 添加 / 导入反重力账号 (OAuth / Token / JSON)…", () => OpenAntigravityAddAccountDialogAsync(AddAccountTab.OAuth)),
-            MenuItemAsync("🚀 从 Cockpit Tools 导入反重力账号", HandleImportAntigravityFromCockpitToolsAsync),
-            _geminiRelayMenuItem,
-            MenuItemAsync("🔄 重启反重力客户端", HandleManualRestartAntigravityAsync),
-            new ToolStripSeparator(),
-            _codexHeaderItem,
-            _quickToggleCodexItem,
             _codexAccountsSubMenu,
-            _gatewaysRootItem,
-            MenuItemAsync("导入 Codex 账号 (auth.json)…", HandleImportCodexAuthJsonAsync),
-            MenuItemAsync("🚀 从 Cockpit Tools 导入 Codex 账号", HandleImportCodexFromCockpitToolsAsync),
-            MenuItemAsync("浏览器登录 Codex 新账号…", HandleCodexBrowserLoginAsync),
-            MenuItemAsync("修复 Codex 旧对话跨账号报错", HandleRepairCodexSessionsAsync),
-            MenuItemAsync("启动 / 重启 Codex 桌面端", HandleManualRestartCodexAsync),
             new ToolStripSeparator(),
-            _autoRestartMenuItem,
-            _autoFailoverMenuItem,
-            _showCodexBadgeMenuItem,
-            _showAgBadgeMenuItem,
+            MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog),
+            _toggleBadgeStyleMenuItem,
             _orbAlwaysVisibleMenuItem,
-            MenuItem("重置悬浮窗 / 悬浮球位置", () => { _settings.ResetBadgePlacement(); _settings.ResetAntigravityBadgePlacement(); _settings.ResetOrbPlacement(); _settings.TrySave(_appDataOverride); TrackHostWindow(); }),
             _startupMenuItem,
+            _adminStatusMenuItem,
             new ToolStripSeparator(),
             MenuItem("退出 FTC Switcher", ExitCleanly)
         });
@@ -217,7 +196,24 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _screenshotPinManager = new ScreenshotPinManager(
             () => _palette,
             () => _settings.CornerStyle,
-            () => ScheduleIdleMemoryTrim(2200, force: true));
+            () => ScheduleIdleMemoryTrim(2200, force: true),
+            registerSystemHotkeys: true,
+            appDataOverride: _appDataOverride,
+            showClotheslineHandleOnStart: string.IsNullOrWhiteSpace(_appDataOverride));
+
+        // Re-register tray icon automatically if Explorer starts after our zero-delay ONLOGON elevated launch
+        _taskbarWatcher = new TaskbarCreatedWatcher(() =>
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _uiContext.Post(_ =>
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                try { _trayIcon.Visible = false; _trayIcon.Visible = true; } catch { }
+                TrackHostWindow();
+            }, null);
+        });
+
+        ScheduleStartupCloudSyncIfConfigured();
     }
 
     private GeminiWebMcpServer GetOrCreateGeminiMcpServer() => _geminiMcpServer ??= new GeminiWebMcpServer();
@@ -235,7 +231,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private bool HasOpenSecondaryDialog() =>
         _geminiRelayForm is { IsDisposed: false } || _mobileRemoteForm is { IsDisposed: false }
         || _styleStudioForm is { IsDisposed: false } || _tokenUsageForm is { IsDisposed: false }
-        || _accountManagerForm is { IsDisposed: false }
+        || _accountManagerForm is { IsDisposed: false } || _cloudSyncForm is { IsDisposed: false }
         || _screenshotPinManager?.IsSnipOverlayActive == true;
 
     private void ScheduleIdleMemoryTrim(int delayMs, bool force = false)
@@ -302,9 +298,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             if (tab == FlyoutSectionTab.MultiInstance) _ = RefreshInstancesAsync();
             SyncUiFromStatus();
         };
-        _flyoutForm.ToggleBadgeStyleRequested += (_, _) => ToggleBadgeStyle();
         _flyoutForm.StyleStudioRequested += (_, _) => OpenStyleStudioDialog();
         _flyoutForm.MobileRemoteRequested += (_, _) => OpenMobileRemoteDialog();
+        _flyoutForm.CloudSyncRequested += (_, _) => OpenCloudSyncDialog();
         _flyoutForm.AccountManagerRequested += (_, plat) => OpenAccountManagerDialog(plat);
         _flyoutForm.RefreshRequested += async (_, _) =>
         {
@@ -319,7 +315,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _flyoutForm.AccountSwitchMenuRequested += (_, rect) => ShowPopup(rect, PopulateCodexAccountMenuItems);
         _flyoutForm.BrowserLoginRequested += async (_, _) => await HandleCodexBrowserLoginAsync();
         _flyoutForm.RestartDesktopRequested += async (_, _) => await HandleManualRestartCodexAsync();
-        _flyoutForm.AutoRestartChanged += (_, v) => { _settings.AutoRestartDesktop = v; _autoRestartMenuItem.Checked = v; _settings.TrySave(_appDataOverride); };
+        _flyoutForm.AutoRestartChanged += (_, v) => { _settings.AutoRestartDesktop = v; _settings.TrySave(_appDataOverride); };
         _flyoutForm.AutoFailoverChanged += (_, v) =>
         {
             _settings.AutoFailoverOnQuotaZero = v;
@@ -384,6 +380,115 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         return item;
     }
 
+    private void SyncStartupCheckFromRegistry()
+    {
+        var enabled = SwitcherSettings.IsRunAtStartupEnabled();
+        _syncingStartupCheck = true;
+        try { _startupMenuItem.Checked = enabled; }
+        finally { _syncingStartupCheck = false; }
+    }
+
+    private void HandleToggleRunAtStartup(bool enabled)
+    {
+        if (_syncingStartupCheck) return;
+        var exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath)) exePath = Application.ExecutablePath;
+        var ok = SwitcherSettings.SetRunAtStartup(enabled, exePath, out var msg, preferElevatedTask: true);
+        SyncStartupCheckFromRegistry();
+        NotifyBalloon("开机极速自启", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning, 3000);
+    }
+
+    private void HandleRelaunchAsAdministrator()
+    {
+        if (StartupElevationService.TryRelaunchElevated("--startup-boost", out var err))
+        {
+            ExitCleanly();
+        }
+        else if (!string.IsNullOrWhiteSpace(err))
+        {
+            NotifyBalloon("管理员权限重启", err, ToolTipIcon.Warning, 2800);
+        }
+    }
+
+    private void ScheduleStartupCloudSyncIfConfigured()
+    {
+        try
+        {
+            var cfg = CloudSyncConfig.Load(_appDataOverride);
+            if (!cfg.AutoSyncOnStartup) return;
+            var hasGoogle = GoogleCloudAuthService.LoadAccount(_appDataOverride) is not null;
+            var hasNotion = cfg.Notion.Enabled && cfg.Notion.IsConfigured;
+            if (!hasGoogle && !hasNotion) return;
+
+            var delayMs = Math.Clamp(cfg.StartupDelaySeconds, 2, 60) * 1000;
+            _startupCloudSyncTimer = new System.Windows.Forms.Timer { Interval = delayMs };
+            _startupCloudSyncTimer.Tick += async (_, _) =>
+            {
+                _startupCloudSyncTimer?.Stop();
+                _startupCloudSyncTimer?.Dispose();
+                _startupCloudSyncTimer = null;
+                await RunBackgroundStartupCloudSyncWithRetryAsync();
+            };
+            _startupCloudSyncTimer.Start();
+        }
+        catch { }
+    }
+
+    private async Task RunBackgroundStartupCloudSyncWithRetryAsync()
+    {
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _cts.IsCancellationRequested) return;
+            var res = await CloudSyncEngine.SyncAsync(
+                CloudSyncDirection.Auto,
+                trigger: "startup",
+                onProgress: null,
+                ct: _cts.Token,
+                appDataOverride: _appDataOverride);
+
+            if (res.Success)
+            {
+                _uiContext.Post(_ =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return;
+                    if (res.DownloadedCount > 0)
+                        _ = RefreshAllStatusesAsync(probeNetwork: false);
+                    else
+                        SyncFlyout();
+                    if (res.UploadedCount + res.DownloadedCount + res.MergedCount + res.NotionPulledCount > 0)
+                        NotifyBalloon("云端同步已完成", res.Message, ToolTipIcon.Info, 2600);
+                    ScheduleIdleMemoryTrim(2500, force: true);
+                }, null);
+                return;
+            }
+
+            if (res.NeedsPassphraseUnlock)
+            {
+                _uiContext.Post(_ =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return;
+                    NotifyBalloon("云同步需要主密码解锁", res.Message, ToolTipIcon.Warning, 4200);
+                }, null);
+                return;
+            }
+
+            // Stop immediately on permanent config/auth errors or if a manual sync is already running
+            if (res.Message.Contains("403", StringComparison.OrdinalIgnoreCase)
+                || res.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+                || res.Message.Contains("尚未登录", StringComparison.Ordinal)
+                || res.Message.Contains("正在运行中", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (attempt < 3)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(5 * attempt), _cts.Token); }
+                catch { return; }
+            }
+        }
+    }
+
     private void ShowCompactBadgeMenu(Point screenPt)
     {
         _badgeContextMenu.Items.Clear();
@@ -399,6 +504,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _badgeContextMenu.Items.Add(quickSwitch);
         _badgeContextMenu.Items.Add(MenuItemAsync("🔄 刷新额度", () => RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true)));
         _badgeContextMenu.Items.Add(new ToolStripSeparator());
+        _badgeContextMenu.Items.Add(MenuItem("☁️ 云同步与我的记忆…", OpenCloudSyncDialog));
+        _badgeContextMenu.Items.Add(MenuItem("🧺 桌面晾衣架", () => _screenshotPinManager?.ToggleClothesline()));
         _badgeContextMenu.Items.Add(MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog));
         _badgeContextMenu.Items.Add(MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球", ToggleBadgeStyle));
         _badgeContextMenu.Items.Add(CheckItem("悬浮球桌面全局常驻", _settings.OrbAlwaysVisible, v =>
@@ -408,6 +515,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _orbAlwaysVisibleMenuItem.Checked = v;
             TrackHostWindow();
         }));
+        _badgeContextMenu.Items.Add(CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup));
         _badgeContextMenu.Items.Add(new ToolStripSeparator());
         _badgeContextMenu.Items.Add(MenuItem("退出 FTC Switcher", ExitCleanly));
 
@@ -603,9 +711,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 foreach (var rec in records)
                 {
                     if (_cts.IsCancellationRequested || rec.IsAccessTokenFresh) continue;
-                    if (AntigravityOAuthService.HasConfiguredClient(rec.OAuthClientKey, _appDataOverride))
+                    if (AntigravityOAuthService.CanRefreshInCurrentEnvironment(rec.OAuthClientKey, _appDataOverride))
                     {
-                        var (tok, _) = await AntigravityOAuthService.RefreshAccessTokenAsync(rec.RefreshToken, rec.OAuthClientKey, _cts.Token, _appDataOverride).ConfigureAwait(false);
+                        var (tok, _) = await AntigravityOAuthService.RefreshAccessTokenSmartAsync(
+                            rec.RefreshToken, rec.OAuthClientKey, rec.IdToken, rec.Email, rec.IsGcpTos, _cts.Token, _appDataOverride).ConfigureAwait(false);
                         if (tok is not null)
                         {
                             rec.AccessToken = tok.AccessToken;
@@ -948,9 +1057,40 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         ModernMenuStyling.Apply(_menu, _palette, _settings.CornerStyle);
         ModernMenuStyling.Apply(_popupMenu, _palette, _settings.CornerStyle);
         ModernMenuStyling.Apply(_badgeContextMenu, _palette, _settings.CornerStyle);
-        _toggleBadgeStyleMenuItem.Text = _settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 悬浮窗切回胶囊横条" : "🔮 悬浮窗切为可爱悬浮球";
+        _toggleBadgeStyleMenuItem.Text = _settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球";
         _orbAlwaysVisibleMenuItem.Checked = _settings.OrbAlwaysVisible;
         SyncUiFromStatus();
+    }
+
+    private void OpenCloudSyncDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_cloudSyncForm is not { IsDisposed: false })
+                {
+                    var f = new CloudSyncForm(_settings, _palette, _appDataOverride, () =>
+                    {
+                        _uiContext.Post(_ =>
+                        {
+                            SyncStartupCheckFromRegistry();
+                            _ = RefreshAllStatusesAsync(probeNetwork: false);
+                        }, null);
+                    });
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_cloudSyncForm, f)) _cloudSyncForm = null; SyncFlyout(); ScheduleIdleMemoryTrim(2200, force: true); };
+                    _cloudSyncForm = f;
+                }
+                var target = _cloudSyncForm;
+                target.RefreshAllTabs();
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开云同步中心失败：{ex.Message}"); NotifyBalloon("云同步中心打开失败", ex.Message, ToolTipIcon.Error, 4000); }
+            return 0;
+        });
     }
 
     private void OpenMobileRemoteDialog()
@@ -1337,6 +1477,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             }
 
         target.Add(new ToolStripSeparator());
+        target.Add(LazySubMenu("⚡ 自定义 API 网关", PopulateGatewayMenuItems));
         target.Add(MenuItem("🗂 打开账号管理中心 (卡片视图)…", () => OpenAccountManagerDialog(AccountManagerPlatform.Codex)));
 
         if (saved.Count > 0)
@@ -1409,14 +1550,6 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             }
         });
         await RefreshAllStatusesAsync(false, feedbackOverride: $"已检测 {checkedCount} 个 Codex 账号，其中 {availCount} 个仍有 5h 额度。");
-    }
-
-    private Task HandleQuickToggleCodexAsync()
-    {
-        var cur = _codexStatus?.Config ?? CodexConfigService.ReadSnapshot(_codexHomeOverride, _appDataOverride);
-        return cur.ActiveMode == CodexModeKind.CustomGateway
-            ? ExecuteCodexSwitchAsync(CodexModeKind.ChatGptAccount, null)
-            : ExecuteCodexSwitchAsync(CodexModeKind.CustomGateway, SwitchCoordinator.SelectDefaultGatewayId(cur, _settings));
     }
 
     private async Task ExecuteCodexSwitchAsync(CodexModeKind targetMode, string? providerId, string? savedAccountKey = null)
@@ -1599,21 +1732,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             : _codexStatus?.TrayTooltipText ?? "FTC Switcher · Codex & 反重力多账号切换";
         _trayIcon.Text = tip.Length <= 63 ? tip : tip[..63];
 
-        if (_codexStatus is not null)
-        {
-            _codexHeaderItem.Text = $"Codex：{_codexStatus.BadgeShortText}";
-            _quickToggleCodexItem.Text = _codexStatus.Config.ActiveMode == CodexModeKind.CustomGateway
-                ? "⚡ Codex：切换到 ChatGPT 账号"
-                : $"⚡ Codex：切换到自定义网关 ({SwitchCoordinator.SelectDefaultGatewayId(_codexStatus.Config, _settings) ?? "API"})";
-        }
-        if (_agStatus is not null) _agHeaderItem.Text = $"反重力：{_agStatus.BadgeShortText}";
-
         var running = _instances.Count(i => i.IsRunning);
         _multiInstanceMenuItem.Text = running > 0 ? $"🚀 应用多开管理器 ({running} 运行中)…" : "🚀 应用多开管理器…";
-        _geminiRelayMenuItem.Text = _geminiMcpServer?.IsRunning == true ? $"⚡ 反重力 → Gemini 额度接力台 (MCP:{_geminiMcpServer.Port} 运行中)…" : "⚡ 反重力 → Gemini 额度接力台…";
-        _mobileRemoteMenuItem.Text = _mobileRemoteServer?.IsRunning == true
-            ? (_mobileRemoteServer.IsTunnelRunning ? $"📱 手机远程控制 (公网隧道运行中)…" : $"📱 手机远程控制 (:{_mobileRemoteServer.Port} 运行中)…")
-            : "📱 手机远程控制 (Orca 模式)…";
 
         SyncFlyout(feedback);
         if (_accountManagerForm is { IsDisposed: false }) _accountManagerForm.RefreshState(_agStatus, _codexStatus, feedback);
@@ -1624,7 +1744,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private void SyncFlyout(string? feedback = null)
     {
         var (cxU, agU) = GetCachedFlyoutUsage(_settings.TokenUsageRange);
-        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances, cxU, agU, _mobileRemoteServer?.IsRunning == true);
+        var cloudSignedIn = GoogleCloudAuthService.LoadAccount(_appDataOverride) is not null;
+        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances, cxU, agU, _mobileRemoteServer?.IsRunning == true, cloudSignedIn);
     }
 
     private async Task RunWakePipeServerAsync(CancellationToken token)
@@ -1633,11 +1754,12 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         {
             try
             {
-                using var server = new NamedPipeServerStream(WakePipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                await server.WaitForConnectionAsync(token).ConfigureAwait(false);
-                var cmd = server.ReadByte();
+                var cmd = await StartupElevationService.ListenSingleWakeByteAsync(WakePipeName, token).ConfigureAwait(false);
+                if (cmd <= 0 || token.IsCancellationRequested) continue;
                 if (cmd == 2)
                     _uiContext.Post(_ => OpenAccountManagerDialog(_settings.LastActiveAppTab == SwitcherAppTarget.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity), null);
+                else if (cmd == 3)
+                    _uiContext.Post(_ => OpenCloudSyncDialog(), null);
                 else
                     _uiContext.Post(_ => ShowFlyoutAtBestAnchor(), null);
             }
@@ -1657,6 +1779,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             if (_sessionsWatcher is not null) { try { _sessionsWatcher.EnableRaisingEvents = false; } catch { } _sessionsWatcher.Dispose(); _sessionsWatcher = null; }
             _winEventTracker.Dispose();
             foreach (var t in new[] { _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer, _idleMemoryTrimTimer }) { t.Stop(); t.Dispose(); }
+            if (_startupCloudSyncTimer is not null) { _startupCloudSyncTimer.Stop(); _startupCloudSyncTimer.Dispose(); _startupCloudSyncTimer = null; }
+            _taskbarWatcher?.Dispose();
+            _taskbarWatcher = null;
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             TrayIconFactory.DisposeCachedIcons();
@@ -1665,7 +1790,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _menu.Dispose();
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
-            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm })
+            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm })
                 try { f?.Close(); f?.Dispose(); } catch { }
             _screenshotPinManager?.Dispose();
             _screenshotPinManager = null;

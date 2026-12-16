@@ -140,31 +140,36 @@ internal static class ScreenshotOcrTranslateService
 
     private static (Color Bg, Color Fg) SampleLineColors(Bitmap bmp, RectangleF rect)
     {
-        // Sample border pixels around the text line to blend seamlessly with dark or light UIs
-        int x1 = Math.Clamp((int)MathF.Floor(rect.Left) - 2, 0, bmp.Width - 1);
-        int x2 = Math.Clamp((int)MathF.Ceiling(rect.Right) + 2, 0, bmp.Width - 1);
-        int y1 = Math.Clamp((int)MathF.Floor(rect.Top) - 2, 0, bmp.Height - 1);
-        int y2 = Math.Clamp((int)MathF.Ceiling(rect.Bottom) + 2, 0, bmp.Height - 1);
+        // Robust median border sampling around the text line (immune to stray strokes) with fully opaque
+        // background (A=255) so underlying source glyphs are 100% masked and Windows ClearType works natively.
+        int x1 = Math.Clamp((int)MathF.Floor(rect.Left) - 3, 0, bmp.Width - 1);
+        int x2 = Math.Clamp((int)MathF.Ceiling(rect.Right) + 3, 0, bmp.Width - 1);
+        int y1 = Math.Clamp((int)MathF.Floor(rect.Top) - 3, 0, bmp.Height - 1);
+        int y2 = Math.Clamp((int)MathF.Ceiling(rect.Bottom) + 3, 0, bmp.Height - 1);
 
-        long rSum = 0, gSum = 0, bSum = 0;
-        int count = 0;
-        int stepX = Math.Max(1, (x2 - x1) / 8);
+        var rs = new List<byte>(24);
+        var gs = new List<byte>(24);
+        var bs = new List<byte>(24);
+        int stepX = Math.Max(1, (x2 - x1) / 10);
         for (int x = x1; x <= x2; x += stepX)
         {
             var cTop = bmp.GetPixel(x, y1);
             var cBot = bmp.GetPixel(x, y2);
-            rSum += cTop.R + cBot.R; gSum += cTop.G + cBot.G; bSum += cTop.B + cBot.B;
-            count += 2;
+            rs.Add(cTop.R); gs.Add(cTop.G); bs.Add(cTop.B);
+            rs.Add(cBot.R); gs.Add(cBot.G); bs.Add(cBot.B);
         }
-        var cL = bmp.GetPixel(x1, (y1 + y2) / 2);
-        var cR = bmp.GetPixel(x2, (y1 + y2) / 2);
-        rSum += cL.R + cR.R; gSum += cL.G + cR.G; bSum += cL.B + cR.B;
-        count += 2;
+        int midY = (y1 + y2) / 2;
+        var cL = bmp.GetPixel(x1, midY);
+        var cR = bmp.GetPixel(x2, midY);
+        rs.Add(cL.R); gs.Add(cL.G); bs.Add(cL.B);
+        rs.Add(cR.R); gs.Add(cR.G); bs.Add(cR.B);
 
-        if (count == 0) return (Color.FromArgb(242, 248, 250, 252), Color.FromArgb(18, 24, 38));
-        var bg = Color.FromArgb(244, (int)(rSum / count), (int)(gSum / count), (int)(bSum / count));
+        if (rs.Count == 0) return (Color.FromArgb(255, 248, 250, 252), Color.FromArgb(255, 11, 18, 32));
+        rs.Sort(); gs.Sort(); bs.Sort();
+        int mid = rs.Count / 2;
+        var bg = Color.FromArgb(255, rs[mid], gs[mid], bs[mid]);
         var lum = bg.R * 0.299 + bg.G * 0.587 + bg.B * 0.114;
-        var fg = lum < 138 ? Color.FromArgb(244, 248, 255) : Color.FromArgb(18, 24, 38);
+        var fg = lum < 142 ? Color.FromArgb(255, 248, 250, 252) : Color.FromArgb(255, 11, 18, 32);
         return (bg, fg);
     }
 
@@ -475,20 +480,13 @@ internal static class ScreenshotOcrTranslateService
             var roHr = RoInitialize(RoInitMultithreaded);
             if (roHr < 0 && roHr != RpcEChangedMode) CheckHr(roHr, "RoInitialize");
 
-            // Upscale small crops 2x for dramatically sharper Windows OCR accuracy on small UI fonts
-            var scale = (source.Width < 300 || source.Height < 140) && source.Width * 2 <= 2400 && source.Height * 2 <= 2400 ? 2 : 1;
-            Bitmap? scaledBmp = null;
-            Bitmap target = source;
-            if (scale > 1)
-            {
-                scaledBmp = new Bitmap(source.Width * scale, source.Height * scale, PixelFormat.Format32bppPArgb);
-                using var g = Graphics.FromImage(scaledBmp);
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.SmoothingMode = SmoothingMode.HighQuality;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.DrawImage(source, 0, 0, scaledBmp.Width, scaledBmp.Height);
-                target = scaledBmp;
-            }
+            // Upscale + luminance-sharpen OCR input across small AND medium captures for crisp recognition
+            var maxSide = Math.Max(source.Width, source.Height);
+            float ocrScale = maxSide <= 1000 ? 2.0f : (maxSide <= 1650 ? 1.5f : 1.0f);
+            using var preparedBmp = ScreenshotImageEnhancer.CreateSuperResSharpened(source, ocrScale, sharpenAmount: 0.72f, maxEdgePx: 2600);
+            Bitmap target = preparedBmp;
+            float invScaleX = source.Width / (float)target.Width;
+            float invScaleY = source.Height / (float)target.Height;
 
             IntPtr bufFactory = IntPtr.Zero, ibuf = IntPtr.Zero, byteAccess = IntPtr.Zero;
             IntPtr sbStatics = IntPtr.Zero, sbmp = IntPtr.Zero;
@@ -623,9 +621,8 @@ internal static class ScreenshotOcrTranslateService
                             }
                         }
 
-                        var inv = 1f / scale;
                         var rect = minX < maxX && minY < maxY
-                            ? new RectangleF(minX * inv, minY * inv, (maxX - minX) * inv, (maxY - minY) * inv)
+                            ? new RectangleF(minX * invScaleX, minY * invScaleY, (maxX - minX) * invScaleX, (maxY - minY) * invScaleY)
                             : new RectangleF(4f, 4f + i * 22f, Math.Max(40f, source.Width - 8f), 20f);
                         lines.Add(new OcrLineBlock(text, rect));
                     }
@@ -650,7 +647,6 @@ internal static class ScreenshotOcrTranslateService
                 SafeRelease(ref byteAccess);
                 SafeRelease(ref ibuf);
                 SafeRelease(ref bufFactory);
-                scaledBmp?.Dispose();
             }
         }
 
@@ -667,5 +663,147 @@ internal static class ScreenshotOcrTranslateService
                 offset += n;
             }
         }
+    }
+}
+
+/// <summary>
+/// Fast zero-NuGet image clarity enhancer for screenshots:
+/// - Edge-preserving luminance-only Unsharp Mask (USM) sharpening (zero color fringing, halo-clamped, flat-area noise gated)
+/// - High-quality bicubic 2x super-resolution upscaling with TileFlipXY edge clamp for crisp zooming, OCR, and HD clipboard export
+/// </summary>
+internal static class ScreenshotImageEnhancer
+{
+    public static float ComputeAdaptiveSuperResScale(int width, int height, float requestedScale = 2.0f, int maxEdgePx = 3840)
+    {
+        var maxSide = Math.Max(1, Math.Max(width, height));
+        var scale = requestedScale;
+        if (maxSide > 2200) scale = Math.Min(scale, 1.0f);
+        else if (maxSide > 1400) scale = Math.Min(scale, 1.5f);
+        var capScale = maxEdgePx / (float)maxSide;
+        return Math.Max(1.0f, Math.Min(scale, capScale));
+    }
+
+    public static Bitmap CreateSuperResSharpened(Bitmap source, float requestedScale = 2.0f, float sharpenAmount = 0.85f, int maxEdgePx = 3840, int noiseThreshold = 2)
+    {
+        var scale = ComputeAdaptiveSuperResScale(source.Width, source.Height, requestedScale, maxEdgePx);
+        if (scale <= 1.02f)
+            return CreateSharpened(source, sharpenAmount, noiseThreshold);
+
+        int outW = Math.Max(source.Width, (int)MathF.Round(source.Width * scale));
+        int outH = Math.Max(source.Height, (int)MathF.Round(source.Height * scale));
+        using var upscaled = new Bitmap(outW, outH, PixelFormat.Format32bppArgb);
+        upscaled.SetResolution(source.HorizontalResolution * scale, source.VerticalResolution * scale);
+
+        using (var g = Graphics.FromImage(upscaled))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using var wrap = new ImageAttributes();
+            wrap.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(source, new Rectangle(0, 0, outW, outH), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, wrap);
+        }
+
+        return CreateSharpened(upscaled, sharpenAmount, noiseThreshold);
+    }
+
+    public static Bitmap CreateSharpened(Bitmap source, float amount = 0.75f, int noiseThreshold = 3, int maxDelta = 52)
+    {
+        int w = source.Width, h = source.Height;
+        var dst = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        dst.SetResolution(source.HorizontalResolution, source.VerticalResolution);
+
+        var rect = new Rectangle(0, 0, w, h);
+        var srcData = source.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = srcData.Stride;
+            int totalBytes = stride * h;
+            var srcBuf = new byte[totalBytes];
+            var dstBuf = new byte[totalBytes];
+            Marshal.Copy(srcData.Scan0, srcBuf, 0, totalBytes);
+
+            if (w < 3 || h < 3 || amount <= 0.01f)
+            {
+                Marshal.Copy(srcBuf, 0, dstData.Scan0, totalBytes);
+                return dst;
+            }
+
+            // Precompute perceptual luminance plane (BT.601 integer approximation: 0..255)
+            var lum = new byte[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                int rowOff = y * stride;
+                int lumRow = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    int p = rowOff + (x << 2);
+                    lum[lumRow + x] = (byte)((29 * srcBuf[p] + 150 * srcBuf[p + 1] + 77 * srcBuf[p + 2] + 128) >> 8);
+                }
+            }
+
+            // Copy border rows directly and sharpen interior pixels on luminance channel only
+            Buffer.BlockCopy(srcBuf, 0, dstBuf, 0, stride);
+            Buffer.BlockCopy(srcBuf, (h - 1) * stride, dstBuf, (h - 1) * stride, stride);
+
+            int amount256 = (int)MathF.Round(amount * 256f);
+            for (int y = 1; y < h - 1; y++)
+            {
+                int rowOff = y * stride;
+                int lPrev = (y - 1) * w;
+                int lCurr = y * w;
+                int lNext = (y + 1) * w;
+
+                // Left & right border pixels untouched
+                dstBuf[rowOff] = srcBuf[rowOff]; dstBuf[rowOff + 1] = srcBuf[rowOff + 1]; dstBuf[rowOff + 2] = srcBuf[rowOff + 2]; dstBuf[rowOff + 3] = 255;
+                int lastP = rowOff + ((w - 1) << 2);
+                dstBuf[lastP] = srcBuf[lastP]; dstBuf[lastP + 1] = srcBuf[lastP + 1]; dstBuf[lastP + 2] = srcBuf[lastP + 2]; dstBuf[lastP + 3] = 255;
+
+                for (int x = 1; x < w - 1; x++)
+                {
+                    // 3x3 Gaussian blur on luminance: [1 2 1; 2 4 2; 1 2 1] / 16
+                    int blur =
+                        lum[lPrev + x - 1] + (lum[lPrev + x] << 1) + lum[lPrev + x + 1] +
+                        (lum[lCurr + x - 1] << 1) + (lum[lCurr + x] << 2) + (lum[lCurr + x + 1] << 1) +
+                        lum[lNext + x - 1] + (lum[lNext + x] << 1) + lum[lNext + x + 1];
+                    int blurL = (blur + 8) >> 4;
+                    int diff = lum[lCurr + x] - blurL;
+
+                    int p = rowOff + (x << 2);
+                    if (diff <= noiseThreshold && diff >= -noiseThreshold)
+                    {
+                        dstBuf[p] = srcBuf[p];
+                        dstBuf[p + 1] = srcBuf[p + 1];
+                        dstBuf[p + 2] = srcBuf[p + 2];
+                        dstBuf[p + 3] = 255;
+                        continue;
+                    }
+
+                    int delta = (diff * amount256) >> 8;
+                    if (delta > maxDelta) delta = maxDelta;
+                    else if (delta < -maxDelta) delta = -maxDelta;
+
+                    int b = srcBuf[p] + delta;
+                    int gVal = srcBuf[p + 1] + delta;
+                    int r = srcBuf[p + 2] + delta;
+                    dstBuf[p] = (byte)(b < 0 ? 0 : (b > 255 ? 255 : b));
+                    dstBuf[p + 1] = (byte)(gVal < 0 ? 0 : (gVal > 255 ? 255 : gVal));
+                    dstBuf[p + 2] = (byte)(r < 0 ? 0 : (r > 255 ? 255 : r));
+                    dstBuf[p + 3] = 255;
+                }
+            }
+
+            Marshal.Copy(dstBuf, 0, dstData.Scan0, totalBytes);
+        }
+        finally
+        {
+            source.UnlockBits(srcData);
+            dst.UnlockBits(dstData);
+        }
+
+        return dst;
     }
 }

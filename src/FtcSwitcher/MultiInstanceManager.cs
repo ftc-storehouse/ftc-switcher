@@ -197,9 +197,10 @@ internal static class MultiInstanceManager
             var rec = AntigravityVault.LoadAccount(profile.BoundAccountKey, appDataOverride);
             if (rec is not null && !rec.IsAccessTokenFresh)
             {
-                if (AntigravityOAuthService.HasConfiguredClient(rec.OAuthClientKey, appDataOverride))
+                if (AntigravityOAuthService.CanRefreshInCurrentEnvironment(rec.OAuthClientKey, appDataOverride))
                 {
-                    var (tok, err) = await AntigravityOAuthService.RefreshAccessTokenAsync(rec.RefreshToken, rec.OAuthClientKey, cancellationToken, appDataOverride).ConfigureAwait(false);
+                    var (tok, err) = await AntigravityOAuthService.RefreshAccessTokenSmartAsync(
+                        rec.RefreshToken, rec.OAuthClientKey, rec.IdToken, rec.Email, rec.IsGcpTos, cancellationToken, appDataOverride).ConfigureAwait(false);
                     if (tok is not null)
                     {
                         rec.AccessToken = tok.AccessToken; rec.ExpiryTimestampSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + tok.ExpiresInSeconds; rec.OAuthClientKey = tok.ClientKey;
@@ -207,7 +208,9 @@ internal static class MultiInstanceManager
                         if (!string.IsNullOrWhiteSpace(tok.IdToken)) rec.IdToken = tok.IdToken;
                         AntigravityVault.SaveAccount(rec, appDataOverride);
                     }
-                    else if (!AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride) && !string.IsNullOrWhiteSpace(err))
+                    else if (!AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride)
+                        && !(AntigravityOAuthService.IsClientMismatchError(err) && rec.RefreshToken.Trim().StartsWith("1//", StringComparison.Ordinal))
+                        && !string.IsNullOrWhiteSpace(err))
                         return new(false, $"刷新反重力账号令牌失败：{err}", profile);
                 }
                 else if (string.IsNullOrWhiteSpace(appDataOverride))
@@ -224,7 +227,7 @@ internal static class MultiInstanceManager
         if (psi is null) return new(false, resolveErr, profile);
         try
         {
-            var proc = Process.Start(psi);
+            StartupElevationService.TryLaunchAsDesktopUser(psi, out var proc);
             if (proc is null) return new(false, $"无法启动进程：{psi.FileName}", profile);
             profile.LastPid = proc.Id; profile.LastLaunchedAtUtc = DateTime.UtcNow; SaveProfiles(profiles, appDataOverride);
             ProcessSnapshotCache.Invalidate();

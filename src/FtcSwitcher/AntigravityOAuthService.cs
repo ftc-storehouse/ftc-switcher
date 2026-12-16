@@ -53,6 +53,87 @@ internal static class AntigravityOAuthService
         !string.IsNullOrWhiteSpace(grantedScopes)
         && !grantedScopes.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(i => i.Equals(AiCodeScope, StringComparison.OrdinalIgnoreCase));
 
+    public static bool IsClientMismatchError(string? errorMessage) =>
+        !string.IsNullOrWhiteSpace(errorMessage)
+        && (errorMessage.Contains("unauthorized_client", StringComparison.OrdinalIgnoreCase)
+            || errorMessage.Contains("invalid_client", StringComparison.OrdinalIgnoreCase));
+
+    public static string? TryExtractJwtAudience(string? idToken)
+    {
+        if (string.IsNullOrWhiteSpace(idToken)) return null;
+        try
+        {
+            var parts = idToken.Trim().Split('.');
+            if (parts.Length < 2) return null;
+            var b64 = parts[1].Replace('-', '+').Replace('_', '/');
+            var pad = b64.Length % 4;
+            if (pad == 2) b64 += "==";
+            else if (pad == 3) b64 += "=";
+            else if (pad == 1) return null;
+            var json = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            using var doc = JsonDocument.Parse(json);
+            return JsonRead.Str(doc.RootElement, "aud", "azp")?.Trim();
+        }
+        catch { return null; }
+    }
+
+    public static bool HasMatchingConfiguredClient(string? idToken, string? preferredKey = null, string? appDataRoot = null)
+    {
+        var clients = GetConfiguredClients(appDataRoot);
+        if (clients.Count == 0) return false;
+        var aud = TryExtractJwtAudience(idToken);
+        if (string.IsNullOrWhiteSpace(aud)) return TryResolveClient(preferredKey, appDataRoot, out _);
+        return clients.Any(c => c.ClientId.Equals(aud, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool CanRefreshInCurrentEnvironment(string? preferredKey = null, string? appDataRoot = null) =>
+        HasConfiguredClient(preferredKey, appDataRoot) || AntigravityNativeCliAuthService.IsAvailable(appDataRoot);
+
+    /// <summary>
+    /// Smart unified refresh: uses direct HTTP OAuth refresh when a matching local client is configured;
+    /// automatically falls back to official native <c>agy.exe</c> sandboxed refresh whenever no local client
+    /// is configured, the account's <c>id_token</c> audience belongs to a different client (e.g. Antigravity
+    /// official client vs personal GCP client), or Google returns <c>unauthorized_client</c>.
+    /// </summary>
+    public static async Task<(AntigravityTokenResponse? Token, string? Error)> RefreshAccessTokenSmartAsync(
+        string refreshToken,
+        string? preferredClientKey = null,
+        string? idToken = null,
+        string? emailHint = null,
+        bool isGcpTos = false,
+        CancellationToken cancellationToken = default,
+        string? appDataRoot = null)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) return (null, "缺少 refresh_token");
+
+        string? directErr = null;
+        var hasConfigured = HasConfiguredClient(preferredClientKey, appDataRoot);
+        var hasMatching = hasConfigured && HasMatchingConfiguredClient(idToken, preferredClientKey, appDataRoot);
+
+        if (hasMatching)
+        {
+            var (tok, err) = await RefreshAccessTokenAsync(refreshToken, preferredClientKey, cancellationToken, appDataRoot).ConfigureAwait(false);
+            if (tok is not null) return (tok, null);
+            directErr = err;
+            // Only fall back to native CLI on client mismatch (or when native CLI is available and not a transient cancel)
+            if (!IsClientMismatchError(err) || cancellationToken.IsCancellationRequested)
+                return (null, err);
+        }
+
+        if (AntigravityNativeCliAuthService.IsAvailable(appDataRoot))
+        {
+            var (nativeTok, nativeErr) = await AntigravityNativeCliAuthService.TryRefreshTokenAsync(
+                refreshToken, emailHint, isGcpTos, cancellationToken).ConfigureAwait(false);
+            if (nativeTok is not null) return (nativeTok, null);
+            return (null, nativeErr ?? directErr ?? "官方 Antigravity CLI 刷新令牌失败");
+        }
+
+        if (hasConfigured && !hasMatching)
+            return (null, "OAuth 错误 (unauthorized_client): 本地配置的 OAuth 客户端与该账号签发客户端不一致，请清除自定义配置或安装官方 Antigravity CLI (agy.exe)。");
+
+        return (null, directErr ?? GetMissingConfigMessage(appDataRoot));
+    }
+
     public static bool CanReuseAccessTokenOnRefreshError(string? accessToken, long expiryTimestampSeconds, string? errorMessage)
     {
         if (string.IsNullOrWhiteSpace(accessToken) || expiryTimestampSeconds <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 30 || string.IsNullOrWhiteSpace(errorMessage))
@@ -308,6 +389,14 @@ internal static class AntigravityOAuthService
         return path;
     }
 
+    public static bool DeleteLocalClientsConfig(string? appDataRoot = null)
+    {
+        var path = GetOAuthClientsConfigPath(appDataRoot);
+        if (!File.Exists(path)) return false;
+        File.Delete(path);
+        return true;
+    }
+
     private static (string? StdId, string? StdSec, string? GcpId, string? GcpSec) ReadClientsFromLocalFile(string? appDataRoot)
     {
         var primaryPath = GetOAuthClientsConfigPath(appDataRoot);
@@ -322,6 +411,22 @@ internal static class AntigravityOAuthService
             {
                 if (TryParseClientConfigJson(AtomicIo.ReadTextShared(path), out var sId, out var sSec, out var gId, out var gSec))
                     return (sId, sSec, gId, gSec);
+            }
+            catch { }
+        }
+
+        // Optional local-only embedded OAuth config (gitignored EmbeddedOAuthClients.json, production only)
+        if (string.IsNullOrWhiteSpace(appDataRoot))
+        {
+            try
+            {
+                using var s = typeof(AntigravityOAuthService).Assembly.GetManifestResourceStream("FtcSwitcher.EmbeddedOAuthClients.json");
+                if (s is not null)
+                {
+                    using var sr = new StreamReader(s, Encoding.UTF8);
+                    if (TryParseClientConfigJson(sr.ReadToEnd(), out var sId, out var sSec, out var gId, out var gSec))
+                        return (sId, sSec, gId, gSec);
+                }
             }
             catch { }
         }

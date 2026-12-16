@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace FtcSwitcher;
 
@@ -90,11 +91,17 @@ internal static class UiMotion
 }
 
 /// <summary>
-/// Thread-local UI animation clock (16ms / ~60fps) that automatically starts when animations are running
-/// and halts completely (0% CPU) the moment all active animations settle.
+/// Thread-local high-refresh UI animation clock (~100-120fps while animating) that dynamically requests
+/// 1ms Win32 timer resolution only during active transitions and releases it immediately (0% idle CPU/power) once settled.
 /// </summary>
 internal static class UiMotionClock
 {
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
     private sealed class Channel(object owner, Func<float, bool> step)
     {
         public object Owner { get; } = owner;
@@ -102,9 +109,23 @@ internal static class UiMotionClock
         public bool Active { get; set; } = true;
     }
 
+    private static int _highResPeriodCount;
+
+    static UiMotionClock()
+    {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            if (Interlocked.Exchange(ref _highResPeriodCount, 0) > 0)
+            {
+                try { _ = timeEndPeriod(1); } catch { }
+            }
+        };
+    }
+
     [ThreadStatic] private static System.Windows.Forms.Timer? _timer;
     [ThreadStatic] private static List<Channel>? _channels;
     [ThreadStatic] private static long _lastTicks;
+    [ThreadStatic] private static bool _threadHoldingPeriod;
 
     public static bool IsActive => _channels is { Count: > 0 };
 
@@ -143,11 +164,12 @@ internal static class UiMotionClock
     {
         if (_timer is null)
         {
-            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer = new System.Windows.Forms.Timer { Interval = 8 };
             _timer.Tick += OnTick;
         }
         if (!_timer.Enabled)
         {
+            AcquireHighResTimer();
             _lastTicks = Stopwatch.GetTimestamp();
             _timer.Start();
         }
@@ -156,7 +178,31 @@ internal static class UiMotionClock
     private static void StopIfEmpty()
     {
         if (_timer is { Enabled: true } && (_channels is null || _channels.Count == 0))
+        {
             _timer.Stop();
+            ReleaseHighResTimer();
+        }
+    }
+
+    private static void AcquireHighResTimer()
+    {
+        if (_threadHoldingPeriod) return;
+        _threadHoldingPeriod = true;
+        if (Interlocked.Increment(ref _highResPeriodCount) == 1)
+        {
+            try { _ = timeBeginPeriod(1); } catch { }
+        }
+    }
+
+    private static void ReleaseHighResTimer()
+    {
+        if (!_threadHoldingPeriod) return;
+        _threadHoldingPeriod = false;
+        if (Interlocked.Decrement(ref _highResPeriodCount) <= 0)
+        {
+            Interlocked.Exchange(ref _highResPeriodCount, 0);
+            try { _ = timeEndPeriod(1); } catch { }
+        }
     }
 
     private static void OnTick(object? sender, EventArgs e)
@@ -170,7 +216,7 @@ internal static class UiMotionClock
         var now = Stopwatch.GetTimestamp();
         var dt = (float)((now - _lastTicks) / (double)Stopwatch.Frequency);
         _lastTicks = now;
-        dt = Math.Clamp(dt, 0.004f, 0.05f);
+        dt = Math.Clamp(dt, 0.002f, 0.033f);
 
         // Snapshot count so channels added during step start smoothly next tick
         for (var i = _channels.Count - 1; i >= 0; i--)

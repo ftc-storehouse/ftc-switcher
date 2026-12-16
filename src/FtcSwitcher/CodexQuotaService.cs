@@ -145,7 +145,7 @@ internal static class CodexQuotaService
     public static async Task<AccountQuotaSnapshot?> ProbeLiveQuotaAsync(string codexHome, CancellationToken ct = default)
     {
         if (!File.Exists(CodexAuthVault.GetAuthJsonPath(codexHome)) || CodexConfigService.FindCodexCliExecutable() is not { } exe) return null;
-        var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = AtomicIo.Utf8NoBom, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = AtomicIo.Utf8NoBom, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) { psi.FileName = "cmd.exe"; psi.Arguments = $"/d /s /c \"\"{exe}\" app-server\""; }
         else { psi.FileName = exe; psi.ArgumentList.Add("app-server"); }
         psi.Environment["CODEX_HOME"] = codexHome;

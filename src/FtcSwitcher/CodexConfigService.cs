@@ -491,7 +491,7 @@ internal static class CodexConfigService
         if (exe is null) return true;
         try
         {
-            var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
             if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
             { psi.FileName = "cmd.exe"; psi.Arguments = $"/d /s /c \"\"{exe}\" app-server --print-startup-config\""; }
             else { psi.FileName = exe; psi.ArgumentList.Add("app-server"); psi.ArgumentList.Add("--print-startup-config"); }

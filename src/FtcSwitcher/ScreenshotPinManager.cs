@@ -32,9 +32,11 @@ internal sealed class ScreenshotPinManager : IDisposable
     private readonly Func<SwitcherPalette> _paletteProvider;
     private readonly Func<UiCornerStyle> _cornerProvider;
     private readonly Action _onMemoryCleanupNeeded;
+    private readonly string? _appDataOverride;
     private readonly HotkeyMessageWindow _hotkeyWindow;
     private readonly List<PinnedScreenshotForm> _pins = [];
 
+    private ClotheslineForm? _clothesline;
     private SnipOverlayForm? _activeOverlay;
     private StatusToastForm? _activeToast;
     private bool _enabled = true;
@@ -46,11 +48,14 @@ internal sealed class ScreenshotPinManager : IDisposable
         Func<SwitcherPalette> paletteProvider,
         Func<UiCornerStyle> cornerProvider,
         Action onMemoryCleanupNeeded,
-        bool registerSystemHotkeys = true)
+        bool registerSystemHotkeys = true,
+        string? appDataOverride = null,
+        bool showClotheslineHandleOnStart = false)
     {
         _paletteProvider = paletteProvider;
         _cornerProvider = cornerProvider;
         _onMemoryCleanupNeeded = onMemoryCleanupNeeded;
+        _appDataOverride = appDataOverride;
         _hotkeyWindow = new HotkeyMessageWindow(OnHotkeyPressed);
 
         if (registerSystemHotkeys)
@@ -58,13 +63,56 @@ internal sealed class ScreenshotPinManager : IDisposable
             _toggleHotkeyRegistered = RegisterHotKey(_hotkeyWindow.Handle, HotkeyToggleId, ModNoRepeat, VkOem3);
             SyncSnipHotkeyRegistration();
         }
+
+        if (showClotheslineHandleOnStart)
+        {
+            var rack = EnsureClothesline(enableEdgeTimer: true);
+            rack.Show();
+        }
     }
 
     public bool IsEnabled => _enabled;
     public bool IsSnipOverlayActive => _activeOverlay is { IsDisposed: false };
     public int ActivePinCount => _pins.Count;
+    public int ClotheslineItemCount => _clothesline is { IsDisposed: false } ? _clothesline.ItemCount : 0;
     internal bool IsToggleHotkeyRegistered => _toggleHotkeyRegistered;
     internal bool IsSnipHotkeyRegistered => _snipHotkeyRegistered;
+
+    internal ClotheslineForm EnsureClothesline(bool enableEdgeTimer = true)
+    {
+        if (_clothesline is { IsDisposed: false }) return _clothesline;
+        _clothesline = new ClotheslineForm(
+            _paletteProvider,
+            _cornerProvider,
+            onPopOutPin: (bmp, pt, autoTr, cachedTr) => PinBitmap(bmp, pt, autoTr, cachedTr),
+            onMemoryCleanup: _onMemoryCleanupNeeded,
+            appDataOverride: _appDataOverride,
+            enableEdgeTimer: enableEdgeTimer);
+        return _clothesline;
+    }
+
+    public void ToggleClothesline()
+    {
+        if (_disposed) return;
+        var rack = EnsureClothesline(enableEdgeTimer: true);
+        rack.ToggleExpandedManual();
+    }
+
+    public ClotheslinePhotoItem? HangBitmap(Bitmap bmp, ScreenshotTranslationResult? translation = null)
+    {
+        if (_disposed || bmp is null) return null;
+        try
+        {
+            var rack = EnsureClothesline(enableEdgeTimer: string.IsNullOrWhiteSpace(_appDataOverride));
+            var item = rack.HangBitmap(bmp, translation, revealBriefly: true);
+            return item;
+        }
+        finally
+        {
+            bmp.Dispose();
+            _onMemoryCleanupNeeded();
+        }
+    }
 
     private void SyncSnipHotkeyRegistration()
     {
@@ -103,14 +151,18 @@ internal sealed class ScreenshotPinManager : IDisposable
                 try { _activeOverlay.Close(); } catch { }
             foreach (var pin in _pins.ToArray())
                 if (!pin.IsDisposed && pin.Visible) pin.Hide();
-            ShowToast("○ 截图翻译已关闭（按 · 键重新开启）", isActive: false);
+            if (_clothesline is { IsDisposed: false, Visible: true })
+                _clothesline.Hide();
+            ShowToast("○ 截图翻译与晾衣架已关闭（按 · 键重新开启）", isActive: false);
             _onMemoryCleanupNeeded();
         }
         else
         {
             foreach (var pin in _pins.ToArray())
                 if (!pin.IsDisposed && !pin.Visible) pin.Show();
-            ShowToast("✦ 截图翻译已开启（Shift+Win+X 截图）", isActive: true);
+            if (_clothesline is { IsDisposed: false, Visible: false })
+                _clothesline.Show();
+            ShowToast("✦ 截图翻译与晾衣架已开启（Shift+Win+X 截图）", isActive: true);
         }
     }
 
@@ -135,9 +187,18 @@ internal sealed class ScreenshotPinManager : IDisposable
         }
     }
 
-    internal PinnedScreenshotForm PinBitmap(Bitmap bmp, Point screenTopLeft, bool autoTranslate)
+    internal PinnedScreenshotForm PinBitmap(Bitmap bmp, Point screenTopLeft, bool autoTranslate, ScreenshotTranslationResult? initialTranslation = null)
     {
-        var pin = new PinnedScreenshotForm(bmp, screenTopLeft, autoTranslate, _paletteProvider, _cornerProvider, CloseAllPins);
+        var pin = new PinnedScreenshotForm(
+            bmp,
+            screenTopLeft,
+            autoTranslate,
+            _paletteProvider,
+            _cornerProvider,
+            CloseAllPins,
+            onHangToClothesline: (cloneBmp, tr) => HangBitmap(cloneBmp, tr),
+            onDragClotheslineProbe: (pt, isDrop) => EnsureClothesline(enableEdgeTimer: string.IsNullOrWhiteSpace(_appDataOverride)).HandlePinDragProbe(pt, isDrop),
+            initialTranslation: initialTranslation);
         pin.FormClosed += (_, _) =>
         {
             _pins.Remove(pin);
@@ -167,10 +228,21 @@ internal sealed class ScreenshotPinManager : IDisposable
 
         if (args.Action == SnipActionKind.CopyImage)
         {
-            try { Clipboard.SetImage(args.CroppedBitmap); ShowToast("✓ 截图已复制到剪贴板", isActive: true); }
+            try
+            {
+                using var hdCopy = ScreenshotImageEnhancer.CreateSuperResSharpened(args.CroppedBitmap, requestedScale: 2.0f, sharpenAmount: 0.85f);
+                Clipboard.SetImage(hdCopy);
+                ShowToast($"✓ 超清锐化截图已复制 ({hdCopy.Width}×{hdCopy.Height})", isActive: true);
+            }
             catch { }
             finally { args.CroppedBitmap.Dispose(); }
             _onMemoryCleanupNeeded();
+            return;
+        }
+
+        if (args.Action == SnipActionKind.HangOnClothesline)
+        {
+            HangBitmap(args.CroppedBitmap, null);
             return;
         }
 
@@ -207,6 +279,8 @@ internal sealed class ScreenshotPinManager : IDisposable
         _hotkeyWindow.DestroyHandle();
         if (_activeOverlay is { IsDisposed: false }) try { _activeOverlay.Close(); _activeOverlay.Dispose(); } catch { }
         if (_activeToast is { IsDisposed: false }) try { _activeToast.Close(); _activeToast.Dispose(); } catch { }
+        if (_clothesline is { IsDisposed: false }) try { _clothesline.Close(); _clothesline.Dispose(); } catch { }
+        _clothesline = null;
         foreach (var pin in _pins.ToArray())
             if (!pin.IsDisposed) try { pin.Close(); pin.Dispose(); } catch { }
         _pins.Clear();

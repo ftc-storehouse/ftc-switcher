@@ -72,7 +72,7 @@ internal static class SwitchCoordinator
         {
             var ok = await QueryStatusAsync(settings, codexHome, appDataOverride, false, false, settings.LastAccountOrModeSwitchUtc, cancellationToken).ConfigureAwait(false);
             if (activeQ is not null) ok = ok with { ActiveQuota = activeQ };
-            return new(false, false, null, null, activeQ?.EffectiveFiveHourRemainingPercent is > 0 ? $"当前账号额度可用（{activeQ.FormatDetailedSummary()}）。" : "当前账号的 5h 额度未知。", ok);
+            return new(false, false, null, null, (activeQ?.EffectiveFiveHourRemainingPercent is > 0 || activeQ?.EffectiveWeeklyRemainingPercent is > 0) ? $"当前账号额度可用（{activeQ.FormatDetailedSummary()}）。" : "当前账号的 5h/周额度未知。", ok);
         }
 
         var saved = acc.SavedAccounts ?? CodexAuthVault.ListSavedAccounts(acc.SelectedAccountKey, appDataOverride);
@@ -82,8 +82,21 @@ internal static class SwitchCoordinator
         {
             if (c.IsExpired || (!string.IsNullOrWhiteSpace(acc.SelectedAccountKey) && c.AccountKey.Equals(acc.SelectedAccountKey, StringComparison.OrdinalIgnoreCase))) continue;
             var cq = await prober(c.AccountKey, cancellationToken).ConfigureAwait(false);
-            if (cq is null || cq.IsQuotaExhausted || cq.EffectiveFiveHourRemainingPercent is not > 0) continue;
-            if (bestQ is null || cq.EffectiveFiveHourRemainingPercent > bestQ.EffectiveFiveHourRemainingPercent) { best = c; bestQ = cq; }
+            if (cq is null || cq.IsQuotaExhausted || cq.EffectiveWeeklyRemainingPercent is <= 0) continue;
+            var hasPositiveQuota = cq.EffectiveFiveHourRemainingPercent is > 0
+                || (cq.EffectiveFiveHourRemainingPercent is null && cq.EffectiveWeeklyRemainingPercent is > 0);
+            if (!hasPositiveQuota) continue;
+
+            var cPrimary = Math.Min(cq.EffectiveFiveHourRemainingPercent ?? 100.0, cq.EffectiveWeeklyRemainingPercent ?? 100.0);
+            var bPrimary = bestQ is null ? -1.0 : Math.Min(bestQ.EffectiveFiveHourRemainingPercent ?? 100.0, bestQ.EffectiveWeeklyRemainingPercent ?? 100.0);
+            var cFh = cq.EffectiveFiveHourRemainingPercent ?? cPrimary;
+            var bFh = bestQ?.EffectiveFiveHourRemainingPercent ?? bPrimary;
+            var cWk = cq.EffectiveWeeklyRemainingPercent ?? cPrimary;
+            var bWk = bestQ?.EffectiveWeeklyRemainingPercent ?? bPrimary;
+            if (bestQ is null
+                || cFh > bFh + 0.01
+                || (Math.Abs(cFh - bFh) < 0.01 && cWk > bWk + 0.01))
+            { best = c; bestQ = cq; }
         }
 
         if (best is not null && bestQ is not null && CodexAuthVault.TrySelectSavedAccount(best.AccountKey, codexHome, settings, appDataOverride, out _))

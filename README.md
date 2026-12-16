@@ -1,91 +1,114 @@
-# FTC Switcher
+<div align="center">
 
-<p align="center">
-  <b>专为 Windows 打造的 OpenAI Codex &amp; Google Antigravity（反重力）多账号一键切换、额度故障转移与隔离多开桌面伴侣</b><br/>
-  简体中文 · <a href="README.en.md">English</a>
-</p>
+# ⚡ FTC Switcher v3.0
 
-<p align="center">
-  <img src="docs/preview.png" alt="FTC Switcher 主面板预览" width="760" />
-</p>
+**面向 Windows 的全能 AI 编程工作台伴侣**  
+OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能防误切 · 谷歌云跨机全资产同步 · Orca 风格手机远程控制台 · 729 部件动漫捏脸工坊 · 原位 OCR 截图翻译贴图
 
-<p align="center">
-  <img src="docs/preview-add-account.png" alt="添加反重力账号弹窗预览" width="520" />
-</p>
+[![Version](https://img.shields.io/badge/Version-3.0.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
+[![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
+[![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)
+[![License](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
----
+简体中文 · [English](README.en.md)
 
-**FTC Switcher**（由 `codex-mode-switcher` 全面升级）是一个基于 `.NET 10` 原生 WinForms 编写的**零第三方 NuGet 依赖**桌面伴侣工具，同时支持：
+<br/>
 
-- **OpenAI Codex 桌面端**：在 **多个 ChatGPT 官方订阅账号** 与 **多个自定义 API 网关** 之间无损一键切换（自动隔离网关额度、解除跨账号会话锁、无损清洗加密推理块、5h 额度归零自动故障转移）。
-- **Google Antigravity（反重力 2.0 &amp; Antigravity IDE）**：与 Codex 完全一致的 **144Hz 窗口标题栏悬浮胶囊**、多账号凭证保险箱、**无感热切号**（不关主窗口，原地重启后台 `language_server` 挂载新凭据）、实时 5h / 周额度探测与 **0% 自动切换到最高剩余额度账号**。
-- **三模式「添加账号」弹窗**：支持 **Google OAuth 2.0 浏览器授权**、**Token / JSON 批量粘贴导入**（支持 `[{"email":"xxx","refresh_token":"1//..."}]`、嵌套导出 JSON 或纯 `1//...` 批量提取去重）以及 **本机一键扫描 / `.vscdb` / `.json` 文件导入**。
-- **应用多开（真多账号隔离 + 原版插件/Skills/MCP 完整同步）**：一键为不同反重力账号、不同 Codex 账号/网关或任意 Windows 应用创建独立隔离窗口（Antigravity 2.0 通过独立 `USERPROFILE`/`APPDATA`/`--user-data-dir` 与文件令牌隔离彻底实现多窗口多账号并发且不影响原窗口），并通过 **NTFS 目录联接**零拷贝共享原版 `plugins`、`skills`、`.agents`、`projects` 与 MCP/规则配置，删除实例前先安全卸载联接点绝不误删原版文件。
-- **全新「账号管理」中心 &amp; 200+ FPS 高性能重构**：统一圆形配额状态环总览卡片、Cockpit 风格三模式「添加账号」弹窗（支持待授权卡片、实时 `login_hint`、内置图形化 OAuth 客户端配置）、三层长效令牌保活机制，并完成核心架构精简 55% 与脏矩形局部重绘提速。
-- **反重力 → Gemini 额度接力（反重力耗尽无缝续跑）**：当反重力账号额度归零且无备用账号可切时，自动提取反重力最近会话记录（`transcript.jsonl`）与项目 Git 变更并脱敏写入 `HANDOFF.md`，支持通过 **Gemini CLI**（独立免费/个人 OAuth 额度继续改代码跑命令）、**Gemini 网页版 + 内置零依赖本地 HTTP MCP 桥 (`127.0.0.1:8787/mcp`)**（可配合 `cloudflared` 隧道让 Gemini 网页端直接读写本地目录）或 **Gemini API** 接力继续执行，并支持一键**交回反重力**。
-- **手机远程控制（Web PWA + 原生 Android App `FTC Remote`）**：内置零依赖 HTTP/1.1 Keep-Alive + Chunked SSE 远程控制后端（局域网 + Cloudflare Quick/Named Tunnel 双通道，扫码 6 位 PIN 配对），支持手机远程切号、查看 5h/周额度、管理多开与接力，以及托管执行 **极速直连 API / Codex CLI / Gemini CLI / Claude Code / DeepSeek Harness**（支持 Git Worktree 隔离、实时流式日志、Diff 查看与飞书/Bark/ntfy/钉钉卡片推送）；同步提供原生 Kotlin + Jetpack Compose 安卓客户端源码（`android/`）。
-- **零界面沉浸式「截图翻译 + 桌面自由贴图」（v2.6）**：
-  - 默认静默开启，不新增任何多余按钮或设置项，后台稳态内存依然保持 **&lt; 10 MB**。
-  - **`Shift + Win + X` 全局多屏截图**：冻结全虚拟桌面框选区域，双击 / `Enter` 一键「**翻译并贴图**」或「**仅贴图到桌面**」，支持同时定多张置顶贴图并跨屏自由拖拽摆放、滚轮缩放（`35%–300%`）与 `Ctrl`+滚轮调透明度（`25%–100%`）。
-  - **零依赖原生 WinRT OCR + 原位沉浸式译文覆盖**：直连 Windows 原生 OCR COM 接口（毫秒级行/词定位、小字自动 2× 超分、中文空格清洗）+ 多通道免 Key 翻译（Google / 有道直连 / Clients5 / MyMemory 自动回退），自动采样截图深/浅底色进行原位覆盖，悬停浮条/右键菜单支持一键切换原图↔译图、展开双语对照文本、中⇄英重译与复制。
-  - **`·` 键一键全局开关**：按键盘左上角 `·`（`VK_OEM_3`）即时开启或关闭该功能（自动隐藏/恢复已有贴图，不影响 `Shift+~` 与 `Ctrl+`` `）。
-- **游戏级「捏脸与外观样式工坊」、全局桌面悬浮球 &amp; 全软件动效统一（v2.5.1）**：
-  - **双栏实时捏脸工坊（170+ 矢量素材 + 16 项精细微调 + `FTC1:` 样子码）**：自由拼搭脸型、前/后发、睁眼/独眼状态、眼型、眉型、嘴型/咬物、疤痕/印记、头饰、眼镜/眼罩、耳饰、服饰、背饰/武器与外环风格（内置索隆三刀流、奶油麻薯猫、樱花软糖兔、白发眼罩术师、草帽冒险家、竹筒鬼杀少女、赛博霓虹极客、焦糖蜂蜜熊 8 套预设及 4 款经典萌宠），支持导出带 CRC 校验的 `FTC1:...` 样子码（可选附带当前主题配色），他人复制粘贴即可一键还原。
-  - **悬浮球桌面全局常驻 &amp; 精简右键菜单**：可爱悬浮球不限窗口，可在桌面及任意软件上常驻显示并独立记忆多屏坐标，右键仅保留高频核心选项；账号切换下拉菜单在 `5h` 后同步显示周额度（`5h 86% · 周 G61%/C100%`）。
-  - **全软件画质与动效统一**：全部二级弹窗（添加账号、多开、账号管理、接力台、手机远控、Token 统计）与弹出菜单统一为高 DPI 无闪烁圆角渲染（支持全窗口拖动与即时主题热切换），内置共享 60 FPS 零待机 CPU 弹簧/阻尼微动效引擎（自然眨眼、弹性滑块、按压波纹、环进度扫动）。
-  - **超低内存瘦身（稳态 &lt; 10 MB）**：通过 `.NET 10` `ConserveMemory=9`、去除 `RegexOptions.Compiled` 动态编译、延迟初始化子系统、按需扫描并即时释放 Token 缓存、复用悬浮球离屏画布与零卡顿空闲工作集回收，后台稳态任务管理器内存从 ~40 MB 降至 **~1–4 MB**，同时保持 **300+ FPS** 渲染流畅度。
+<img src="docs/preview.png" alt="FTC Switcher 主面板预览" width="760" />
 
-> [!NOTE]
-> 本项目为非官方开源工具，仅在本地管理 `~/.codex`、`~/.gemini`、Windows 凭据库、`%APPDATA%\Antigravity` 及 `%LOCALAPPDATA%\FtcSwitcher`（首次运行自动无损迁移旧版 `%LOCALAPPDATA%\CodexModeSwitcher` 数据），不包含任何遥测或数据上传逻辑。
+<br/>
+
+<img src="docs/preview-add-account.png" alt="添加反重力账号弹窗预览" width="520" />
+
+</div>
 
 ---
 
-## 核心特性
+## 🌟 为什么选择 FTC Switcher v3.0？
 
-### 1. 反重力（Antigravity 2.0 &amp; IDE）多账号一键切换
-- **全链路多端凭据原子同步**：
-  - 写入 Windows 凭据管理器 `gemini:antigravity`（Antigravity 2.0 原生桌面端与 `agy` CLI 首要凭据源）；
-  - 同步写入 `~/.gemini/jetski-standalone-oauth-token`、`~/.gemini/antigravity/antigravity-oauth-token` 与 `~/.gemini/oauth_creds.json`；
-  - 自动对齐 Electron `app_storage.json` 协议确认标志，**消除切号后反复弹出 Terms of Service 确认页**；
-  - 针对 Antigravity IDE / Classic，通过系统内置 `winsqlite3.dll` 与零依赖 Protobuf 编解码器原子更新 `state.vscdb`（`antigravityUnifiedStateSync.oauthToken`、`userStatus`、`cloudcode.userState`、`enterprisePreferences`），并自动备份 `.ftc.bak`。
-- **无感热切号（默认开启）**：优先仅重启后台 `language_server` 子进程并在杀进程后二次断言凭据，**保持反重力主窗口与未保存会话不关闭**；若热切不可用则自动降级为干净重启。
-- **实时额度监测 &amp; 0% 自动切号**：调用 `loadCodeAssist`、`retrieveUserQuotaSummary` 与 `fetchAvailableModels` 实时识别套餐档位（`ULTRA` / `PRO` / `PLUS` / `FREE`）及 5h / 周剩余百分比（兼容 proto3 省略零值字段）；额度耗尽或受限时自动切换到剩余额度最高的备用账号。
-- **三模式「添加账号」弹窗**：
-  - **OAuth 授权**：内置随机本地端口回调服务（无需管理员权限），支持个人账号 / 企业 GCP (Vertex AI) 切换及手动粘贴回调 URL / `code` 兜底；
-  - **Token / JSON**：支持粘贴 `[{"email":"xxx","refresh_token":"1//..."}]`、单对象、Antigravity Tools 导出 JSON 或直接粘贴多条 `1//...` Refresh Token，自动正则提取、去重并逐条拉取用户信息与实时额度；支持折叠 `▶ 示例` 与拖放文件；
-  - **导入**：一键从 **Cockpit Tools**（`~/.cockpit_tools` 自动 AES-256-GCM 解密导入全部反重力与 Codex 账号）、扫描本机 Windows 凭据库 / `~/.gemini` / `state.vscdb` / `~/.antigravity_tools/accounts/`，或手动选择 `.vscdb` / `.json` 文件导入。
+如果你同时在 Windows 上使用 **OpenAI Codex**、**Google Antigravity（反重力）**、**Claude Code**、**Gemini CLI**、**DeepSeek Harness**、**Cursor** 等多个 AI 编程工具，一定会遇到这些痛点：
 
-### 2. OpenAI Codex 桌面端模式与多账号切换（100% 完整保留）
-- **零网关额度泄露**：切回官方账号时自动退出后台 `cc-switch`，并将 `[model_providers.*]` 与代理专用根配置物理剥离暂存到独立保险箱。
-- **无损续聊旧对话**：自动解除 `state_*.sqlite` 账号归属锁，并并行剥离跨账号加密推理块（`reasoning.encrypted_content` / `compacted.replacement_history`），同步对齐 `thread_history_*.sqlite` 分页偏移。
-- **5h 额度实时监听与自动故障转移**：双通道监测 5h / 周额度，归零时按「剩余最高 ChatGPT 账号 → 可用自定义 API 网关」自动切换。
+- 额度用完手忙脚乱切号、关掉 IDE 丢上下文，甚至被 **Claude 周额度归零** 误判切号；
+- 换电脑或重装系统后，几十个 **Skills**、各家 **MCP 配置**、**「关于我的个人记忆」** 以及 **已登录的工作账号** 全得从零配一遍；
+- 出门在外想在手机上盯着本机跑着的 Coding Agent、逐行审代码 Diff、发一条批量修改意见，或者远程切号/云同步；
+- 开机自启慢半拍、在管理员终端窗口上方悬浮球失效、后台 `agy.exe` 频繁弹出黑色终端闪窗；
+- 工具越装越多内存暴涨，桌面悬浮球丑陋模糊、千篇一律。
 
-### 3. 应用多开（真多账号隔离 + 原版扩展同步）
-- 在主面板切到 **「应用多开」** 标签或从系统托盘打开 **「应用多开管理器」**：
-  - **多开反重力**：每个实例独享 `--user-data-dir`、`USERPROFILE`、`APPDATA`、`GEMINI_HOME`、独立文件令牌与 `state.vscdb`，一键多开自动跳过主账号与已运行多开账号、绝不干扰原窗口登录态；同时通过 NTFS 目录联接实时共享原版全部插件、`skills`、`.agents`、`projects` 并同步 `config.json`/`mcp_config.json`/`GEMINI.md`/`hooks.json`；
-  - **多开 Codex**：每个实例独享 `--user-data-dir` 与 `CODEX_HOME`，可同时运行「ChatGPT 账号窗口 + 自定义 API 网关窗口」或多账号并行窗口，并自动共享原版 `skills`/`plugins`/`rules`/`mcp-servers`/`AGENTS.md` 与 `config.toml` 中的 MCP 服务；
-  - **自定义应用多开**：支持选择任意 Windows `.exe` 应用按独立数据目录多开，并支持置顶窗口、单实例停止、打开隔离目录与防误删一键清理。
-
-### 4. 反重力 → Gemini 额度接力（耗尽续跑）
-借鉴开源社区接力方案（`dual-desktop-relay`、`gemini-web-local-mcp`、`ai-relay-studio`、`Agent-Handoff-for-Antigravity`），彻底打通反重力额度与 Gemini 独立额度：
-- **自动会话提取与敏感信息脱敏**：读取 `~/.gemini/antigravity/brain/*/transcript.jsonl` 提取最近目标与进度，结合工作区 `git status / diff --stat` 生成结构化 `HANDOFF.md`（自动将 API Key / PAT / Refresh Token / 私钥替换为 `[REDACTED_SECRET]`）。
-- **三通道接力继续执行任务**：
-  1. **Gemini CLI 接力**：一键在项目目录启动 `gemini --approval-mode auto_edit -i`（或后台无头模式 `-p`），直接使用 Gemini CLI 的独立免费/个人 OAuth 额度继续改代码与跑测试；
-  2. **Gemini 网页版接力 + 本地 HTTP MCP 桥**：零外部依赖原生 C# 实现 Streamable-HTTP MCP 服务（`127.0.0.1:8787/mcp`，严格沙箱限制在已挂载工作目录内，支持读写/替换/搜索/执行命令），可一键拉起 `cloudflared` 公网 HTTPS 隧道接入 Gemini 网页版「自定义应用 / MCP」；
-  3. **Gemini API 直连 + 交回反重力（Takeback）**：支持用 `GEMINI_API_KEY` 直接接力推演并写入回执，等反重力 5h 额度恢复后一键复制收工回执贴回反重力无缝续接。
-
-### 5. 双窗口 144Hz 悬浮胶囊与 Windows 11 原生清晰排版
-- 使用 Win32 `SetWinEventHook` + `WS_EX_NOACTIVATE` 事件驱动：
-  - 前台为 **Codex** 窗口时，标题栏自动贴合显示 `● ChatGPT · 5h 68% ▾`（或 `● API · company-gw ▾`）；
-  - 前台为 **Antigravity** 窗口时，标题栏自动贴合显示 `● 反重力 · 5h 86% ▾`；
-  - 两个应用的胶囊拖拽位置独立记忆，点击胶囊直接打开对应应用标签页。
+**FTC Switcher v3.0** 用纯原生 `.NET 10` WinForms + Win32 ABI（**零第三方 NuGet 依赖**、单文件便携 EXE、**后台稳态内存 < 10 MB**）把以上全部痛点一次性彻底解决。
 
 ---
 
-## 命令行用法（CLI）
+## ✨ v3.0 里程碑核心亮点
+
+| 模块 | v3.0 核心能力 |
+| :--- | :--- |
+| **☁️ 谷歌云全资产同步 & 个人记忆中心** | 独立 Google 云账号（`drive.file` 最小权限）+ **6 路并发 + MD5 秒级去重复用 + 断点续传**；自动同步 **Skills / 外科手术级 MCP / 原生记忆 / 「关于我的记忆」 / 已登录的 Codex & 反重力账号**；可选 **AES-256-GCM 主密码端到端加密**与 **Notion 双向镜像**；新电脑登录主账号即一键还原全部配置与账号。 |
+| **🔄 5h + 周额度双维度自动切号（防误切）** | 同时监测 **5 小时窗口** 与 **7 天周额度窗口**，归零自动切换到剩余最高备用账号；针对 Antigravity **精准排除 Claude 周额度**（仅检测 5h 与 Gemini 周额度，彻底杜绝因 Claude 周额度耗尽而误切健康 Gemini 账号），并在同等 5h 下优先按周额度择优。 |
+| **🐋 Orca 风格手机远程控制台 (PWA + Android)** | 深度借鉴 **Orca Mobile Companion** 架构重构：全局 **侧滑 Agent 舰队抽屉** 秒切多工作区会话、**对话流（完整 Markdown + 一键复制代码块）/ 原始终端流 / 交互式逐行 Git Diff 审查**三视图，支持点选任意 Diff 代码行添加批注并 **一键批量发给 Agent 修改**、手机端直接 `git commit`、实时热切换 `AutoEdit / Plan / YOLO` 策略与一键触发谷歌云同步。 |
+| **🎨 729 部件动漫与多元美学捏脸工坊** | 部件总数暴增至 **729 个（新增 570+ 部件）**，覆盖热门动漫（鬼灭、火影、咒术、葬送的芙莉莲、间谍过家家、初音、进击的巨人、哪吒等）、国风仙侠、甜萌治愈、暗黑奇幻、赛博潮流与日常百搭；内置 **24 套精选预设**、关键词实时搜索、7 大风格筛选标签与虚拟化高速画布；彻底修复高分屏字体彩边与裁剪问题。 |
+| **🚀 管理员零延迟开机秒启 & 彻底根治闪窗** | 通过 Windows 任务计划程序注册 `ONLOGON` **0 秒延迟 · HighestAvailable 管理员权限 · Priority=1** 任务（电池模式同样生效），启动前 5 秒临时提权 `High` 进程优先级随后自动回落；底层注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` + `WindowStyle.Hidden` + Win32 `Job Object` 彻底消除 `agy.exe` 后台更新导致的黑框闪窗。 |
+| **🪟 真隔离应用多开 & Gemini 接力台** | 反重力 / Codex / 任意 Windows 应用独立隔离多开（NTFS 联接零拷贝共享宿主插件/Skills/MCP）；反重力全号耗尽时自动脱敏提取上下文生成 `HANDOFF.md`，无缝接力给 Gemini CLI / 本地 MCP 桥 / Gemini API 并支持一键交回。 |
+| **✂️ 零界面原位 OCR 截图翻译 & 桌面晾衣架** | `Shift + Win + X` 跨屏框选，原生 WinRT OCR 毫秒识别 + 免 Key 多通道翻译原位覆盖贴图，支持滚轮缩放与透明度调节；`·` 键一键全局开关，并内置可爱「桌面晾衣架」集中收纳与还原贴图。 |
+
+---
+
+## 🧩 核心功能详解
+
+### 1. ☁️ 谷歌云同步中心与「关于我的记忆」
+- **独立云同步主账号**：与 Antigravity / Codex 工作号完全解耦，切换工作账号绝不断开云同步。使用 Google Drive 最小非敏感权限 `drive.file`，只读写专属目录 `FTC-Switcher-Sync`。
+- **全资产无损同步（开箱即用）**：
+  - **已登录账号自动同步**：自动同步保险箱中的全部 **Codex (ChatGPT)** 与 **Antigravity (反重力)** 账号凭证、备注与标签；同步前剥离易变实时配额缓存，避免日常轮询配额造成重复上传；启用主密码后凭证自动经 **PBKDF2-SHA256 (200,000 轮) + AES-256-GCM** 端到端加密，新电脑登录主账号即可自动恢复所有工作号。
+  - **跨 Agent 外科手术级 MCP 合并**：只提取和合并各家工具的 MCP 配置段落（Codex `config.toml` 的 `[mcp_servers.*]`、Antigravity `mcp_config.json`、Claude Code `mcp.json` / `.claude.json`、DeepSeek Harness `cordis.patch.yml`、Cursor、Trae、OpenCode、WorkBuddy 及任意自定义 Agent），绝不破坏本机网关或无关设置。
+  - **Skills 极速同步与大文件免疫**：自动过滤 `node_modules`、`.venv`、`.git`、测试夹具、浏览器二进制与超过压缩上限的超大技能包；**6 路并发传输 + 目录批量预索引 + MD5 秒级复用 + 每 20 项断点保存 + 单文件故障隔离**，断网续传不重传。
+  - **统一「关于我的个人记忆」**：条目级三路合并（带墓碑防删除复活），保存后自动非破坏式锚点注入 `GEMINI.md`、`AGENTS.md`、`CLAUDE.md`、`USER.md` 等全部 Agent 规则文件，并支持可选 **Notion 数据库双向镜像**（手机在 Notion 随时改，电脑开机自动拉回注入）。
+  - **覆盖前自动快照**：每次被云端覆盖前自动备份本地文件，支持在历史记录页一键无损回滚。
+
+### 2. ⚡ OpenAI Codex & Google Antigravity 多账号无感切换
+- **Antigravity（反重力 2.0 & IDE）**：
+  - 原子同步 Windows 凭据管理器（`gemini:antigravity`）、`~/.gemini` 多处回退令牌、`app_storage.json` 协议状态与 `state.vscdb`（原生 `winsqlite3.dll` + 零依赖 Protobuf 编解码器）；
+  - **无感热切号**：优先原地重启后台 `language_server`，不关主窗口、不丢会话；
+  - **精准周额度切号（忽略 Claude 周）**：实时读取 4 桶配额（`Gemini 5h / Gemini 周 / Claude 5h / Claude 周`）与套餐档位（`ULTRA / PRO / PLUS / FREE`），仅在 5h 或 **Gemini 周额度** 归零（或账号受限）时自动切到剩余最高备用号，彻底避免 Claude 周额度归零引发误切换。
+- **OpenAI Codex 桌面端**：
+  - 多个 ChatGPT 官方订阅号与多个自定义 API 网关之间物理隔离切换（切回官方号自动退出 `cc-switch` 并剥离网关配置防泄露），自动修复跨账号 SQLite 会话锁与加密推理块；
+  - 5h 与周额度双检测归零自动故障转移（优先高剩余账号 → 同等 5h 按高周额度择优 → 无可用号自动切回健康网关）。
+- **三模式添加账号**：支持 OAuth 浏览器授权、Token / JSON 批量粘贴去重，以及一键从 **Cockpit Tools**（自动 AES-256-GCM 解密）或本机凭据库扫描导入。
+
+### 3. 🐋 Orca 风格手机远程控制台（Web PWA + 原生 Android）
+内置零依赖 **HTTP/1.1 Keep-Alive + Chunked SSE** 远程服务，支持 **局域网 + Cloudflare Quick / Named Tunnel** 双通道与 **二维码 / 6 位 PIN** 一次性安全配对：
+- **Orca 舰队侧滑抽屉**：在任意页面或会话详情内单手拉出全部并行 Agent 会话，实时显示运行脉冲灯、Git Worktree 分支与后台新完成红点，一键秒切会话；
+- **三视图沉浸式工作台**：
+  1. **💬 对话流**：零依赖 Markdown 渲染（标题、列表、加粗、行内代码、语法卡片代码块 + 一键复制），折叠式思考过程与工具调用卡片，首字耗时实时秒表；
+  2. **⌨️ 终端流**：等宽原始事件流，支持自动滚底锁定与一键复制全部日志；
+  3. **📝 Diff 审查（核心亮点）**：自动解析 `git diff` 为**按文件可折叠卡片**（显示 `+N / -M` 变更统计与真实行号），**轻点任意代码行即可添加逐行审查批注**，汇总在底部批注托盘后一键**「批量发给 Agent 修改」**；内置一键 `git add -A && git commit`；
+- **多引擎极速托管**：支持 **⚡ 极速直连 API**（0ms 冷启动直连本地/中转网关 + 轻量工作区工具）以及 **Codex CLI / Gemini CLI / Claude Code / DeepSeek Harness**（Turbo 极速精简 + Git Worktree 隔离），支持会话中热切换 `AutoEdit / Plan / YOLO` 策略与模型；
+- **切号额度 + 云同步直达**：手机端分栏展示 `5h / Gemini 周 / Claude 周` 进度条，支持远程切号、管理多开实例、触发一键谷歌云同步及飞书 / Bark / ntfy / 钉钉 / 企业微信推送通知；另附原生 Kotlin + Jetpack Compose 安卓客户端源码（`android/`）。
+
+### 4. 🎨 729 部件动漫捏脸工坊 & 高清全局悬浮球
+- **15 大图层 · 729 款全矢量高清部件**：涵盖脸型 (20)、眼型 (70)、睁闭眼/独眼态 (16)、眉型 (36)、嘴型与咬物 (60)、腮红 (30)、印记疤痕 (60)、前发 (70)、后发 (56)、头饰 (80)、眼镜眼罩 (40)、耳饰 (40)、服饰 (56)、背饰武器萌宠 (70)、外环特效 (25)；
+- **24 套精选主题预设** + 实时关键词搜索 + 7 大审美标签筛选（热门动漫 / 国风仙侠 / 甜萌治愈 / 暗黑奇幻 / 赛博潮流 / 日常百搭）；
+- **单画布虚拟化极速网格** + `FTC1:...` 带 CRC-16 校验样式码一键导入/分享；
+- **全软件清晰字体与 100% 不透明默认渲染**：透明层统一采用 `AntiAliasGridFit` 矢量抗锯齿，彻底消除 ClearType 彩边和 1:1 预览裁切，支持 96/120/144+ DPI 跨多屏无缝缩放。
+
+### 5. 🚀 管理员零延迟开机秒启、应用多开、接力台与截图翻译
+- **极致启动优先级**：任务计划程序 `ONLOGON` 0 秒延迟 + `HighestAvailable` 管理员权限 + `Priority=1` + 启动期 5 秒 `High` 进程加速；同时解决在管理员窗口上方悬浮球/热键失效问题；
+- **应用多开与 Gemini 接力**：支持多窗口并发运行不同账号，全号耗尽时脱敏打包 `HANDOFF.md` 并通过内置本地 HTTP MCP 桥（`127.0.0.1:8787/mcp`）或 Gemini CLI 接力续跑；
+- **截图翻译与桌面晾衣架**：`Shift + Win + X` 跨屏截取、`·` 键全局开关、原生 WinRT OCR + 原位译文贴图 + 桌面晾衣架快捷挂存。
+
+---
+
+## ⚙️ 核心架构与性能表现
+
+- **零第三方 NuGet 依赖**：全量功能（SQLite `winsqlite3.dll`、Protobuf、WinRT OCR COM、DPAPI、AES-256-GCM、PBKDF2、HTTP/1.1 + SSE 服务器、ISO 二维码编码、729 部件矢量渲染、Google Drive / Notion API 客户端）均由纯原生 C# / .NET 10 实现。
+- **超低后台占用**：启用 `System.GC.ConserveMemory=9`、子系统延迟加载与无卡顿空闲工作集裁剪，后台稳态内存 **< 10 MB**，UI 局部重绘 **200–360+ FPS**。
+- **安全与隐私**：源码 **零硬编码任何 OAuth 密钥**；本地令牌一律经 Windows DPAPI 绑定当前用户加密；云端账号与 MCP 密钥支持主密码端到端加密；无任何遥测上报。
+
+---
+
+## 💻 命令行用法（CLI）
 
 ```powershell
-# --- Codex 命令 ---
+# --- Codex 切换与额度 ---
 FtcSwitcher.exe --status
 FtcSwitcher.exe --toggle --restart-desktop
 FtcSwitcher.exe --switch chatgpt --restart-desktop
@@ -94,24 +117,26 @@ FtcSwitcher.exe --check-quota-failover --restart-desktop
 FtcSwitcher.exe --repair-sessions --restart-desktop
 FtcSwitcher.exe --import-auth "C:\path\to\auth.json"
 
-# --- 反重力 (Antigravity) 命令 ---
+# --- Antigravity（反重力）切换与导入 ---
 FtcSwitcher.exe --ag-status
 FtcSwitcher.exe --ag-import-token "C:\path\to\accounts.json"
-FtcSwitcher.exe --ag-import-token "[{\"email\":\"user@gmail.com\",\"refresh_token\":\"1//...\"}]"
 FtcSwitcher.exe --ag-import-local
 FtcSwitcher.exe --import-cockpit
-FtcSwitcher.exe --ag-import-cockpit
-FtcSwitcher.exe --codex-import-cockpit
 FtcSwitcher.exe --ag-switch user@gmail.com --hot-switch
 FtcSwitcher.exe --ag-switch-next --hot-switch
 FtcSwitcher.exe --ag-check-quota-failover --hot-switch
 
-# --- 应用多开命令 ---
+# --- 谷歌云同步、个人记忆与开机自启 ---
+FtcSwitcher.exe --cloud-status
+FtcSwitcher.exe --cloud-sync
+FtcSwitcher.exe --memory-add --category 偏好 --title 语言 --content 简体中文
+FtcSwitcher.exe --memory-list
+FtcSwitcher.exe --startup-status
+
+# --- 应用多开 & Gemini 额度接力 ---
 FtcSwitcher.exe --multi-list
 FtcSwitcher.exe --multi-launch <instance-id>
 FtcSwitcher.exe --multi-stop <instance-id>
-
-# --- 反重力 → Gemini 额度接力命令 ---
 FtcSwitcher.exe --gemini-relay-pack "C:\path\to\project"
 FtcSwitcher.exe --gemini-relay-cli "C:\path\to\project" --approval-mode auto_edit
 FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
@@ -119,47 +144,42 @@ FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
 
 ---
 
-## 从源码构建与测试
+## 🛠 从源码构建与运行测试
 
-环境要求：Windows 10 / 11 + [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（零外部 NuGet 依赖，支持完全离线编译）。
+环境要求：Windows 10 / 11 + [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（零外部 NuGet 依赖，支持离线构建）。
 
 ```powershell
 # 1. 编译解决方案
 dotnet build FtcSwitcher.sln -c Release
 
-# 2. 运行全部 57 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
+# 2. 运行全部 70 项隔离沙箱单元与集成测试（绝不触碰真实凭据库或 ~/.codex）
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
-# 3. 发布单文件 EXE，安装到 %LOCALAPPDATA%\Programs\FtcSwitcher 并自动创建/更新桌面快捷方式
+# 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher（自动更新桌面快捷方式）
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
 
-# 4. （可选）编译原生 Android 客户端 APK（需 JDK 17 + Android SDK 35 + Gradle）
+# 4. （可选）构建原生 Android 客户端 APK（需 JDK 17 + Android SDK 35 + Gradle）
 powershell -ExecutionPolicy Bypass -File android\build-apk.ps1
 ```
 
-## 数据存储目录说明
+---
 
-- 主数据目录：`%LOCALAPPDATA%\FtcSwitcher\`（首次启动自动迁移旧版 `CodexModeSwitcher` 数据）
-  - `settings.json`：界面偏好、Codex/反重力独立胶囊位置及分模式记忆模型
-  - `oauth-clients.json`：（可选）本地 Google OAuth 客户端配置，用于启用反重力「浏览器 OAuth 授权」与主动在线令牌刷新
-  - `vault\accounts\*.json`：已保存的 Codex ChatGPT 多账号凭证
-  - `vault\gateway-stash.json`：Codex 官方账号模式下暂存的 `[model_providers.*]` 配置段
-  - `vault\antigravity\accounts\*.json`：已保存的反重力多账号凭证与额度缓存
-  - `instances\`：应用多开注册表（`instances.json`）及各实例独立隔离目录
+## 📂 本地数据目录结构
 
-### 可选：配置本地 OAuth 客户端（源码零硬编码密钥）
+所有配置与保险箱数据均集中存放于 `%LOCALAPPDATA%\FtcSwitcher\`（首次运行自动无损迁移旧版 `CodexModeSwitcher` 数据）：
 
-为了保持开源仓库干净、不在源码中硬编码任何 OAuth 客户端密钥，Token / JSON 批量导入、本机凭据扫描导入、反重力切号（由客户端自动刷新 `refresh_token`）、Codex 切换与应用多开均**开箱即用**。如需使用「OAuth 授权」页签或主动在线刷新令牌，可创建 `%LOCALAPPDATA%\FtcSwitcher\oauth-clients.json`（或设置环境变量 `FTC_AG_OAUTH_CLIENT_ID` / `FTC_AG_OAUTH_CLIENT_SECRET`）：
+- `settings.json`：界面主题、悬浮球/胶囊坐标、捏脸配方与分模式记忆模型
+- `cloud-sync/`：Google 云同步凭据（DPAPI 加密）、`about-me.json`/`about-me.md` 个人记忆、同步基线、历史与覆盖前本地回滚快照
+- `vault/accounts/*.json` & `vault/codex-meta.json`：已保存的 Codex ChatGPT 多账号凭证与备注标签
+- `vault/antigravity/accounts/*.json`：已保存的反重力多账号凭证、标签与配额缓存
+- `instances/`：应用多开实例注册表与各实例独立隔离目录
+- `oauth-clients.json`：（可选）本地 Google OAuth 客户端配置
 
-```json
-{
-  "standardClientId": "<your-google-oauth-client-id>",
-  "standardClientSecret": "<your-google-oauth-client-secret>",
-  "gcpClientId": "<optional-gcp-client-id>",
-  "gcpClientSecret": "<optional-gcp-client-secret>"
-}
-```
+> [!NOTE]
+> 本项目为非官方开源工具，仅在你明确登录自己的 Google Drive / Notion 账号后才会将你的个人配置、记忆与工作账号加密/私密同步至你自己的云空间，不存在任何第三方中转服务器或数据收集行为。
 
-## License
+---
+
+## 📄 License
 
 本项目基于 [MIT License](LICENSE) 开源。

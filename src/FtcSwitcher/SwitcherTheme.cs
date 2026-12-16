@@ -272,19 +272,38 @@ internal static class UiTypography
     public static void DrawCrispText(Graphics g, string text, Font font, Rectangle bounds, Color foreColor, Color backColor, TextFormatFlags flags)
     {
         if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
+
+        // GDI ClearType (TextRenderer.DrawText) produces severe RGB orange/purple fringing and soft edges
+        // when drawn with Color.Transparent / translucent backColor over gradients or double-buffered surfaces.
+        // Route transparent draws to crisp grid-fitted anti-aliased rendering automatically!
+        if (backColor == Color.Transparent || backColor.A < 255)
+        {
+            var align = (flags & TextFormatFlags.HorizontalCenter) != 0
+                ? StringAlignment.Center
+                : (flags & TextFormatFlags.Right) != 0 ? StringAlignment.Far : StringAlignment.Near;
+            var lineAlign = (flags & TextFormatFlags.VerticalCenter) != 0
+                ? StringAlignment.Center
+                : (flags & TextFormatFlags.Bottom) != 0 ? StringAlignment.Far : StringAlignment.Near;
+            var ellipsis = (flags & TextFormatFlags.EndEllipsis) != 0;
+            DrawAntiAliasedText(g, text, font, bounds, foreColor, align, lineAlign, ellipsis);
+            return;
+        }
+
         TextRenderer.DrawText(g, text, font, bounds, foreColor, backColor, flags | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
     }
 
     /// <summary>
-    /// Smooth anti-aliased text rendering for gradients or translucent surfaces where GDI ClearType cannot blend cleanly.
+    /// Smooth crisp grid-fitted anti-aliased text rendering for gradients or translucent surfaces where GDI ClearType cannot blend cleanly.
     /// </summary>
     public static void DrawAntiAliasedText(Graphics g, string text, Font font, Rectangle bounds, Color foreColor,
         StringAlignment align = StringAlignment.Center, StringAlignment lineAlign = StringAlignment.Center, bool ellipsis = true)
     {
         if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
         var prevHint = g.TextRenderingHint;
+        var prevComp = g.CompositingQuality;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        using var sf = new StringFormat(StringFormatFlags.NoWrap)
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        using var sf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.LineLimit)
         {
             Alignment = align,
             LineAlignment = lineAlign,
@@ -293,6 +312,7 @@ internal static class UiTypography
         };
         g.DrawString(text, font, UiPaintCache.Brush(foreColor), bounds, sf);
         g.TextRenderingHint = prevHint;
+        g.CompositingQuality = prevComp;
     }
 }
 
@@ -325,6 +345,20 @@ internal static class UiPaintCache
             var scaledPx = (float)Math.Max(12.0, Math.Round((k.Px10 / 10.0) * k.Dpi / 96.0, MidpointRounding.AwayFromZero));
             return new Font(k.Mono ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, scaledPx, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         });
+    }
+
+    /// <summary>
+    /// Unclamped pixel font (min 8.5px) for compact badges, mini 1:1 orb chips, and micro captions
+    /// that must scale down cleanly without getting forced to 12px and overflowing small bounds.
+    /// </summary>
+    public static Font ExactPixelFont(double pxAt96Dpi, bool bold, double dpi, bool mono = false)
+    {
+        var effDpi = Math.Max(96, (int)Math.Round(dpi));
+        var scaledPx = (float)Math.Max(8.5, Math.Round(pxAt96Dpi * effDpi / 96.0, MidpointRounding.AwayFromZero));
+        // Negative key space separates exact micro fonts from clamped body fonts cleanly
+        var keyPx10 = -(int)Math.Round(scaledPx * 10.0);
+        return Fonts.GetOrAdd((keyPx10, bold, effDpi, mono), static k =>
+            new Font(k.Mono ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, (-k.Px10) / 10f, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel));
     }
 
     public static void DrawRounded(Graphics g, Rectangle rect, Color fill, Color border, int radius, float borderWidth = 1f, DashStyle dash = DashStyle.Solid)
@@ -1203,7 +1237,7 @@ internal abstract class ModernFormBase : Form
 
     public static SwitcherPalette GlobalPalette { get; private set; } = SwitcherPalette.CloudCream;
     public static UiCornerStyle GlobalCornerStyle { get; private set; } = UiCornerStyle.CuteRound;
-    public static int GlobalOpacityPercent { get; private set; } = 98;
+    public static int GlobalOpacityPercent { get; private set; } = 100;
 
     public static void SetGlobalStyle(SwitcherPalette palette, UiCornerStyle cornerStyle, int opacityPercent)
     {
@@ -1262,7 +1296,7 @@ internal abstract class ModernFormBase : Form
         ForeColor = palette.TextPrimary;
         Icon = TrayIconFactory.GetAppWindowIcon();
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        if (FollowGlobalOpacity) Opacity = GlobalOpacityPercent / 100.0;
+        if (FollowGlobalOpacity && GlobalOpacityPercent < 100) Opacity = GlobalOpacityPercent / 100.0;
 
         lock (OpenFormsGate) OpenForms.Add(new WeakReference<ModernFormBase>(this));
     }
@@ -1494,6 +1528,7 @@ internal abstract class ModernFormBase : Form
         DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         if (DwmRoundedApplied && Region is not null) { Region.Dispose(); Region = null; }
         if (DragHeaderHeight > 0) WireUniversalWindowDrag(this);
+        StartupElevationService.EnableElevatedFileDrop(Handle);
     }
 
     protected override void OnSizeChanged(EventArgs e)

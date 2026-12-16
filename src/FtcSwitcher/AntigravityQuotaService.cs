@@ -33,6 +33,7 @@ internal sealed record AntigravityQuotaSnapshot(
 
     public static bool IsFiveHourBucket(AntigravityQuotaBucket b) => (b.Window ?? "").Contains("5h", StringComparison.OrdinalIgnoreCase) || (b.BucketId ?? "").Contains("5h", StringComparison.OrdinalIgnoreCase) || (b.Window ?? "").Contains("hour", StringComparison.OrdinalIgnoreCase) || (b.BucketId ?? "").Contains("hour", StringComparison.OrdinalIgnoreCase);
     public static bool IsWeeklyBucket(AntigravityQuotaBucket b) => (b.Window ?? "").Contains("week", StringComparison.OrdinalIgnoreCase) || (b.BucketId ?? "").Contains("week", StringComparison.OrdinalIgnoreCase) || (b.Window ?? "").Contains("7d", StringComparison.OrdinalIgnoreCase) || (b.BucketId ?? "").Contains("7d", StringComparison.OrdinalIgnoreCase);
+    public static bool IsClaudeBucket(AntigravityQuotaBucket b) => NormalizeBucketGroupKey(b).Equals("claude", StringComparison.OrdinalIgnoreCase);
 
     public AntigravityQuotaBucket? FindGroupBucket(string groupKey, bool weekly) =>
         Buckets?.FirstOrDefault(b => NormalizeBucketGroupKey(b).Equals(groupKey, StringComparison.OrdinalIgnoreCase) && (weekly ? IsWeeklyBucket(b) : IsFiveHourBucket(b)));
@@ -66,26 +67,86 @@ internal sealed record AntigravityQuotaSnapshot(
     public double? EffectiveFiveHourRemainingPercent => FiveHourRemainingPercent.HasValue ? (HasReset(FiveHourResetsAtUnix) ? 100.0 : Math.Clamp(FiveHourRemainingPercent.Value, 0, 100)) : null;
     public double? EffectiveWeeklyRemainingPercent => WeeklyRemainingPercent.HasValue ? (HasReset(WeeklyResetsAtUnix) ? 100.0 : Math.Clamp(WeeklyRemainingPercent.Value, 0, 100)) : null;
 
+    /// <summary>
+    /// 5h remaining percent used for health and auto-failover checks.
+    /// Prefers non-Claude (Gemini / Carbon) 5h buckets when present so an exhausted Claude quota never triggers false failover.
+    /// </summary>
+    public double? EffectiveNonClaudeFiveHourRemainingPercent
+    {
+        get
+        {
+            if (Buckets is { Count: > 0 })
+            {
+                var nonClaudeFh = Buckets.Where(b => IsFiveHourBucket(b) && !IsClaudeBucket(b)).ToList();
+                if (nonClaudeFh.Count > 0)
+                    return nonClaudeFh.Min(GetEffectiveBucketPercent);
+            }
+            return EffectiveFiveHourRemainingPercent;
+        }
+    }
+
+    /// <summary>
+    /// Weekly remaining percent used for health and auto-failover checks.
+    /// Explicitly EXCLUDES Claude (3p) weekly buckets so Claude weekly exhaustion NEVER causes false account failovers!
+    /// </summary>
+    public double? EffectiveNonClaudeWeeklyRemainingPercent
+    {
+        get
+        {
+            if (Buckets is { Count: > 0 })
+            {
+                var nonClaudeWk = Buckets.Where(b => IsWeeklyBucket(b) && !IsClaudeBucket(b)).ToList();
+                if (nonClaudeWk.Count > 0)
+                    return nonClaudeWk.Min(GetEffectiveBucketPercent);
+                // If weekly buckets exist in Buckets but all of them belong to Claude, intentionally ignore them!
+                if (Buckets.Any(IsWeeklyBucket))
+                    return null;
+            }
+            return EffectiveWeeklyRemainingPercent;
+        }
+    }
+
     public double? EffectivePrimaryRemainingPercent
     {
         get
         {
+            var fh = EffectiveNonClaudeFiveHourRemainingPercent;
+            var wk = EffectiveNonClaudeWeeklyRemainingPercent;
             var list = new List<double>(3);
-            if (EffectiveFiveHourRemainingPercent.HasValue) list.Add(EffectiveFiveHourRemainingPercent.Value);
-            if (EffectiveWeeklyRemainingPercent.HasValue) list.Add(EffectiveWeeklyRemainingPercent.Value);
-            if (PrimaryModelRemainingPercent.HasValue) list.Add(HasReset(PrimaryModelResetsAtUnix) ? 100.0 : Math.Clamp(PrimaryModelRemainingPercent.Value, 0, 100));
+            if (fh.HasValue) list.Add(fh.Value);
+            if (wk.HasValue) list.Add(wk.Value);
+            // Only incorporate PrimaryModelRemainingPercent when bucket summary is absent or non-Claude buckets weren't provided,
+            // so a 0% Claude model entry in fetchAvailableModels never drags down healthy Gemini accounts.
+            bool hasNonClaudeBucketBreakdown = Buckets is { Count: > 0 } && (fh.HasValue || wk.HasValue);
+            if (!hasNonClaudeBucketBreakdown && PrimaryModelRemainingPercent.HasValue)
+                list.Add(HasReset(PrimaryModelResetsAtUnix) ? 100.0 : Math.Clamp(PrimaryModelRemainingPercent.Value, 0, 100));
             return list.Count > 0 ? list.Min() : null;
         }
     }
 
-    public bool IsQuotaExhausted => IsForbidden || EffectiveFiveHourRemainingPercent <= 0 || EffectiveWeeklyRemainingPercent <= 0
-        || (EffectiveFiveHourRemainingPercent is null && EffectiveWeeklyRemainingPercent is null && EffectivePrimaryRemainingPercent <= 0);
+    /// <summary>
+    /// Triggers auto-failover when forbidden, 5h quota is 0%, or non-Claude (Gemini) weekly quota is 0%.
+    /// Explicitly ignores Claude weekly quota to avoid false switches.
+    /// </summary>
+    public bool IsQuotaExhausted
+    {
+        get
+        {
+            if (IsForbidden) return true;
+            var fh = EffectiveNonClaudeFiveHourRemainingPercent;
+            var wk = EffectiveNonClaudeWeeklyRemainingPercent;
+            if (fh <= 0 || wk <= 0) return true;
+            return fh is null && wk is null && EffectivePrimaryRemainingPercent <= 0;
+        }
+    }
 
     public string FormatCompactBadgeSuffix()
     {
         if (IsForbidden) return "受限";
-        if (EffectiveFiveHourRemainingPercent.HasValue)
-            return EffectiveFiveHourRemainingPercent > 0 && EffectiveWeeklyRemainingPercent <= 0 ? $"5h {Fmt(EffectiveFiveHourRemainingPercent)} · 周 0%" : $"5h {Fmt(EffectiveFiveHourRemainingPercent)}";
+        var fh = EffectiveNonClaudeFiveHourRemainingPercent ?? EffectiveFiveHourRemainingPercent;
+        var wk = EffectiveNonClaudeWeeklyRemainingPercent;
+        if (fh.HasValue)
+            return fh > 0 && wk <= 0 ? $"5h {Fmt(fh)} · 周 0%" : $"5h {Fmt(fh)}";
         return EffectivePrimaryRemainingPercent.HasValue ? $"剩 {Fmt(EffectivePrimaryRemainingPercent)}" : string.IsNullOrWhiteSpace(SubscriptionTier) ? "已就绪" : SubscriptionTier;
     }
 
@@ -122,7 +183,14 @@ internal sealed record AntigravityQuotaSnapshot(
         var parts = new List<string>(3);
         if (!string.IsNullOrWhiteSpace(SubscriptionTier)) parts.Add(SubscriptionTier);
         if (EffectiveFiveHourRemainingPercent is { } fh) parts.Add($"5h剩 {Fmt(fh)}" + (FiveHourResetsAtUnix.HasValue && !HasReset(FiveHourResetsAtUnix) ? $" ({DateTimeOffset.FromUnixTimeSeconds(FiveHourResetsAtUnix.Value).ToLocalTime():HH:mm}重置)" : ""));
-        if (EffectiveWeeklyRemainingPercent is { } wk) parts.Add($"周剩 {Fmt(wk)}");
+        var gw = GetGeminiWeeklyBucket();
+        var cw = GetClaudeWeeklyBucket();
+        if (gw is not null && cw is not null && Math.Round(GetEffectiveBucketPercent(gw)) != Math.Round(GetEffectiveBucketPercent(cw)))
+            parts.Add($"周剩 G{Fmt(GetEffectiveBucketPercent(gw))}/C{Fmt(GetEffectiveBucketPercent(cw))}");
+        else if (EffectiveNonClaudeWeeklyRemainingPercent is { } nwk)
+            parts.Add($"周剩 {Fmt(nwk)}");
+        else if (EffectiveWeeklyRemainingPercent is { } wk)
+            parts.Add($"周剩 {Fmt(wk)}");
         if (EffectiveFiveHourRemainingPercent is null && EffectiveWeeklyRemainingPercent is null && EffectivePrimaryRemainingPercent is { } prim)
             parts.Add($"模型剩 {Fmt(prim)}" + (PrimaryModelResetsAtUnix.HasValue && !HasReset(PrimaryModelResetsAtUnix) ? $" ({DateTimeOffset.FromUnixTimeSeconds(PrimaryModelResetsAtUnix.Value).ToLocalTime():HH:mm}重置)" : ""));
         return parts.Count > 0 ? string.Join(" · ", parts) : "额度未知";
@@ -364,7 +432,8 @@ internal static class AntigravityQuotaService
         {
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("models", out var mods) || mods.ValueKind != JsonValueKind.Object) return false;
-            double? min = null; long? reset = null;
+            double? nonClaudeMin = null; long? nonClaudeReset = null;
+            double? allMin = null; long? allReset = null;
             foreach (var p in mods.EnumerateObject())
             {
                 var nl = p.Name.ToLowerInvariant();
@@ -373,23 +442,42 @@ internal static class AntigravityQuotaService
                 var rstStr = JsonRead.Str(qi, "resetTime");
                 double? pct = JsonRead.Double(qi, "remainingFraction") is { } rf ? Math.Round(Math.Clamp(rf, 0, 1) * 100.0, 1) : !string.IsNullOrWhiteSpace(rstStr) ? 0.0 : null;
                 if (!pct.HasValue) continue;
-                if (min is null || pct.Value < min.Value) { min = pct.Value; reset = JsonRead.UnixSeconds(qi, "resetTime"); }
+                var rst = JsonRead.UnixSeconds(qi, "resetTime");
+                if (allMin is null || pct.Value < allMin.Value) { allMin = pct.Value; allReset = rst; }
+                if (!nl.Contains("claude", StringComparison.Ordinal) && (nonClaudeMin is null || pct.Value < nonClaudeMin.Value))
+                {
+                    nonClaudeMin = pct.Value;
+                    nonClaudeReset = rst;
+                }
             }
-            if (!min.HasValue) return false;
-            primaryRemainingPercent = min; primaryResetsAtUnix = reset; return true;
+            var chosenMin = nonClaudeMin ?? allMin;
+            if (!chosenMin.HasValue) return false;
+            primaryRemainingPercent = chosenMin; primaryResetsAtUnix = nonClaudeMin.HasValue ? nonClaudeReset : allReset; return true;
         }
         catch { return false; }
     }
 
     internal static (double? FiveHourPct, long? FiveHourReset, double? WeeklyPct, long? WeeklyReset) SummarizeBuckets(IReadOnlyList<AntigravityQuotaBucket> buckets)
     {
-        double? fh = null, wk = null; long? fhR = null, wkR = null;
+        // Prefer non-Claude (Gemini / Carbon) buckets for summary 5h & weekly values so Claude weekly = 0%
+        // never poisons top-level summary/failover while per-bucket UI still renders Claude weekly verbatim.
+        double? ncFh = null, ncWk = null; long? ncFhR = null, ncWkR = null;
+        double? allFh = null, allWk = null; long? allFhR = null, allWkR = null;
         foreach (var b in buckets)
         {
-            if (AntigravityQuotaSnapshot.IsFiveHourBucket(b) && (fh is null || b.RemainingPercent < fh.Value)) { fh = b.RemainingPercent; fhR = b.ResetsAtUnix; }
-            else if (AntigravityQuotaSnapshot.IsWeeklyBucket(b) && (wk is null || b.RemainingPercent < wk.Value)) { wk = b.RemainingPercent; wkR = b.ResetsAtUnix; }
+            bool isClaude = AntigravityQuotaSnapshot.IsClaudeBucket(b);
+            if (AntigravityQuotaSnapshot.IsFiveHourBucket(b))
+            {
+                if (allFh is null || b.RemainingPercent < allFh.Value) { allFh = b.RemainingPercent; allFhR = b.ResetsAtUnix; }
+                if (!isClaude && (ncFh is null || b.RemainingPercent < ncFh.Value)) { ncFh = b.RemainingPercent; ncFhR = b.ResetsAtUnix; }
+            }
+            else if (AntigravityQuotaSnapshot.IsWeeklyBucket(b))
+            {
+                if (allWk is null || b.RemainingPercent < allWk.Value) { allWk = b.RemainingPercent; allWkR = b.ResetsAtUnix; }
+                if (!isClaude && (ncWk is null || b.RemainingPercent < ncWk.Value)) { ncWk = b.RemainingPercent; ncWkR = b.ResetsAtUnix; }
+            }
         }
-        return (fh, fhR, wk, wkR);
+        return (ncFh ?? allFh, ncFh.HasValue ? ncFhR : allFhR, ncWk ?? allWk, ncWk.HasValue ? ncWkR : allWkR);
     }
 
     public static string NormalizeSubscriptionTier(string raw)
