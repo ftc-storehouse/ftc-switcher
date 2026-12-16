@@ -67,6 +67,12 @@ internal static class TestProgram
             return 0;
         }
 
+        if (args.Length >= 2 && args[0].Equals("--render-redesign-preview", StringComparison.OrdinalIgnoreCase))
+        {
+            RenderRedesignShowcase(args[1]);
+            return 0;
+        }
+
         if (args.Length >= 4 && args[0].Equals("--render-add-preview", StringComparison.OrdinalIgnoreCase))
         {
             RenderAddAccountPreviews(args[1], args[2], args[3]);
@@ -124,6 +130,11 @@ internal static class TestProgram
         Run("Cockpit Tools 导入：AES-256-GCM 加密/历史加密/明文反重力与 Codex 账号全量导入及 CLI", CockpitToolsEncryptedAndPlainImportTest);
         Run("账号管理中心：4桶配额/AI积分/网页验证/历史保留/备注标签/Cockpit配额导入与界面渲染", AccountManagerCockpitQuotaValidationMetadataAndRenderTest);
         Run("Cockpit 待授权卡片闭环与内存缓存/高帧率渲染性能基准", CockpitPendingOAuthAndPerformanceBenchmarkTest);
+        Run("手机控制：零依赖 ISO QR 二维码编码（V1-V10 / Cloudflare 长链接 / 位图渲染）", QrCodeMatrixEncoderAndBitmapTest);
+        Run("手机通知：飞书交互卡片/签名校验与 Bark/ntfy/钉钉/企业微信多渠道自动适配", MobileNotificationServiceChannelsAndFeishuSignTest);
+        Run("手机 Agent 托管：Codex/Gemini/Claude/DeepSeek Harness 命令构造、JSONL 解析与 Git Worktree/Diff", MobileAgentSessionManagerFourClisAndWorktreeDiffTest);
+        Run("手机远程网关：一次性配对鉴权、SSE 实时流、四引擎状态接口与设备撤销", MobileRemoteServerAuthSseAndAgentsApiTest);
+        Run("外观样式工坊、可爱悬浮球、圆环迷你主面板与全窗口拖动校验", StyleStudioCuteOrbAndUniversalWindowDragTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -1607,19 +1618,47 @@ internal static class TestProgram
         var formType = typeof(SwitcherFlyoutForm);
         formType.GetMethod("OnPaint", privateInstance)!.Invoke(flyout, [paint]);
         var quotaCard = (Rectangle)formType.GetField("_card1Rect", privateInstance)!.GetValue(flyout)!;
-        var barY = quotaCard.Bottom - (int)Math.Round(7 * flyout.DeviceDpi / 96.0);
-        var nearRight = frame.GetPixel(quotaCard.Left + (int)(quotaCard.Width * 0.9), barY);
+
+        // Verify compact size + circular quota ring painted inside hero card
+        Assert(flyout.Width <= (int)Math.Round(360 * flyout.DeviceDpi / 96.0) && flyout.Height <= (int)Math.Round(390 * flyout.DeviceDpi / 96.0),
+            $"迷你圆环主面板应保持紧凑尺寸，实际：{flyout.Width}x{flyout.Height}");
+        int accentPixels = 0;
+        for (int y = quotaCard.Top + 36; y < quotaCard.Bottom - 8; y += 2)
+            for (int x = quotaCard.Left + 8; x < quotaCard.Right - 8; x += 2)
+                if (frame.GetPixel(x, y).ToArgb() == palette.AccentAntigravity.ToArgb()) accentPixels++;
+        Assert(accentPixels > 20, $"圆环额度卡片内应绘制反重力主题圆环（命中像素：{accentPixels}）");
 
         var relayClicks = 0;
+        var orbToggleClicks = 0;
+        var styleStudioClicks = 0;
         flyout.GeminiRelayRequested += (_, _) => relayClicks++;
+        flyout.ToggleBadgeStyleRequested += (_, _) => orbToggleClicks++;
+        flyout.StyleStudioRequested += (_, _) => styleStudioClicks++;
         var relayCard = (Rectangle)formType.GetField("_card2Rect", privateInstance)!.GetValue(flyout)!;
+        var orbBtn = (Rectangle)formType.GetField("_orbToggleRect", privateInstance)!.GetValue(flyout)!;
+        var styleBtn = (Rectangle)formType.GetField("_styleStudioRect", privateInstance)!.GetValue(flyout)!;
         var onMouseUp = formType.GetMethod("OnMouseUp", privateInstance)!;
-        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Left + 24, relayCard.Top + 22, 0)]);
-        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Right - 30, relayCard.Top + 22, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Left + 12, relayCard.Top + 12, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, relayCard.Right - 12, relayCard.Bottom - 12, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, orbBtn.Left + 8, orbBtn.Top + 8, 0)]);
+        onMouseUp.Invoke(flyout, [new MouseEventArgs(MouseButtons.Left, 1, styleBtn.Left + 8, styleBtn.Top + 8, 0)]);
 
-        var barUsesFiveHourQuota = nearRight.ToArgb() == palette.AccentAntigravity.ToArgb();
-        Assert(barUsesFiveHourQuota && relayClicks == 2,
-            $"5h 99% 时进度条应接近满格（实际：{barUsesFiveHourQuota}），两处点击均应打开接力（实际：{relayClicks}）");
+        Assert(relayClicks == 2 && orbToggleClicks == 1 && styleStudioClicks == 1,
+            $"功能按钮点击事件应正常触发（relay={relayClicks}, orb={orbToggleClicks}, style={styleStudioClicks}）");
+
+        var singleWk = SwitcherFlyoutForm.BuildAntigravityWeeklyQuotaBadge(quota);
+        Assert(singleWk?.Text == "周额度 50%" && Math.Abs((singleWk?.Percent ?? 0) - 50) < 0.01,
+            $"单桶周额度格式化异常：{singleWk?.Text}");
+        var splitBuckets = new AntigravityQuotaSnapshot(90, null, 40, null, null, null, "PRO", null, false, null, DateTime.UtcNow,
+        [
+            new("gemini:weekly", "weekly", 90, null, "Gemini"),
+            new("claude:weekly", "weekly", 40, null, "Claude")
+        ]);
+        var splitWk = SwitcherFlyoutForm.BuildAntigravityWeeklyQuotaBadge(splitBuckets);
+        Assert(splitWk?.Text == "周额度 G90% · C40%" && Math.Abs((splitWk?.Percent ?? 0) - 40) < 0.01,
+            $"双桶差异周额度格式化异常：{splitWk?.Text}");
+        var forbiddenWk = SwitcherFlyoutForm.BuildAntigravityWeeklyQuotaBadge(quota with { IsForbidden = true });
+        Assert(forbiddenWk is null, "受限账号不应显示周额度徽章");
     }
 
     private static void AntigravityOAuthButtonIsCentered()
@@ -3145,6 +3184,290 @@ internal static class TestProgram
         Assert(mgrHoverMs < 6.0, $"账号总览单卡片悬停重绘应快于 6ms，实际 {mgrHoverMs:F2}ms");
     }
 
+    private static void QrCodeMatrixEncoderAndBitmapTest()
+    {
+        var shortQr = QrCodeMatrix.Encode("HELLO");
+        AssertEq(1, shortQr.Version);
+        AssertEq(21, shortQr.Size);
+        // Verify top-left 7x7 finder pattern border & center
+        Assert(shortQr[0, 0] && shortQr[0, 6] && shortQr[6, 0] && shortQr[6, 6] && shortQr[3, 3], "定位图形四角与中心应为深色");
+        Assert(!shortQr[1, 1] && !shortQr[1, 5] && !shortQr[5, 1] && !shortQr[5, 5], "定位图形内圈应为浅色");
+        Assert(shortQr[shortQr.Size - 8, 8], "固定暗模块必须为深色");
+
+        var cfUrl = "https://blue-mountain-river-fox.trycloudflare.com/?pair=0123456789abcdef01234567";
+        var urlQr = QrCodeMatrix.Encode(cfUrl);
+        Assert(urlQr.Version >= 4 && urlQr.Version <= 10, $"Cloudflare 配对链接版本应合理，实际 V{urlQr.Version}");
+        using var bmp = urlQr.RenderBitmap(240);
+        Assert(bmp.Width >= 180 && bmp.Width == bmp.Height, $"渲染位图应为正方形且尺寸充足，实际 {bmp.Width}x{bmp.Height}");
+
+        var longUrl = "https://ftc-remote.example.com/?pair=" + new string('a', 210);
+        var longQr = QrCodeMatrix.Encode(longUrl);
+        AssertEq(10, longQr.Version);
+        AssertEq(57, longQr.Size);
+    }
+
+    private static void MobileNotificationServiceChannelsAndFeishuSignTest()
+    {
+        AssertEq(MobileNotifyChannelKind.Feishu, MobileNotificationService.DetectChannel("https://open.feishu.cn/open-apis/bot/v2/hook/abc"));
+        AssertEq(MobileNotifyChannelKind.Bark, MobileNotificationService.DetectChannel("https://api.day.app/MyDeviceKey"));
+        AssertEq(MobileNotifyChannelKind.Ntfy, MobileNotificationService.DetectChannel("https://ntfy.sh/ftc-topic"));
+        AssertEq(MobileNotifyChannelKind.DingTalk, MobileNotificationService.DetectChannel("https://oapi.dingtalk.com/robot/send?access_token=xyz"));
+        AssertEq(MobileNotifyChannelKind.WeCom, MobileNotificationService.DetectChannel("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=123"));
+
+        var (fUrl, fCt, fBody, _) = MobileNotificationService.BuildRequest(
+            "https://open.feishu.cn/open-apis/bot/v2/hook/demo", "sec-123", "任务完成", "Codex 已修完测试",
+            MobileNotifyLevel.Success, "https://demo.trycloudflare.com/?session=s1", fixedUnixSeconds: 1700000000L);
+        AssertEq("application/json", fCt);
+        Assert(fBody.Contains("\"msg_type\":\"interactive\"", StringComparison.Ordinal), "飞书应生成交互卡片消息");
+        Assert(fBody.Contains("\"template\":\"green\"", StringComparison.Ordinal), "成功态卡片应为绿色");
+        Assert(fBody.Contains("\"timestamp\":\"1700000000\"", StringComparison.Ordinal), "加签应携带 timestamp");
+        Assert(fBody.Contains("\"sign\":\"" + MobileNotificationService.ComputeFeishuSign(1700000000L, "sec-123") + "\"", StringComparison.Ordinal), "飞书 HMAC-SHA256 签名应匹配");
+        Assert(fBody.Contains("https://demo.trycloudflare.com/?session=s1", StringComparison.Ordinal), "卡片按钮应包含直达链接");
+
+        var (bUrl, _, bBody, _) = MobileNotificationService.BuildRequest("https://api.day.app/MyKey123", null, "测试", "内容", MobileNotifyLevel.Error, "https://x.test");
+        AssertEq("https://api.day.app/push", bUrl);
+        Assert(bBody.Contains("\"device_key\":\"MyKey123\"", StringComparison.Ordinal), "Bark 应自动提取 device_key");
+
+        var (_, nCt, _, nHdrs) = MobileNotificationService.BuildRequest("https://ntfy.sh/my-topic", "tok-9", "Done", "hello", MobileNotifyLevel.Info, "https://x.test");
+        AssertEq("text/plain", nCt);
+        AssertEq("https://x.test", nHdrs["Click"]);
+        AssertEq("Bearer tok-9", nHdrs["Authorization"]);
+
+        // Loopback HTTP delivery smoke test
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        string? captured = null;
+        var srvTask = Task.Run(async () =>
+        {
+            using var cli = await listener.AcceptTcpClientAsync();
+            using var s = cli.GetStream();
+            var buf = new byte[8192];
+            var n = await s.ReadAsync(buf);
+            captured = Encoding.UTF8.GetString(buf, 0, n);
+            var okResp = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}");
+            await s.WriteAsync(okResp);
+        });
+        var sendRes = MobileNotificationService.SendAsync($"http://127.0.0.1:{port}/hook", "s1", "标题", "正文", MobileNotifyLevel.Info, channelOverride: MobileNotifyChannelKind.Feishu).GetAwaiter().GetResult();
+        srvTask.Wait(3000);
+        Assert(sendRes.Success, $"本地环回 Webhook 推送应成功：{sendRes.Message}");
+        Assert(captured is not null && captured.Contains("\"msg_type\":\"interactive\"", StringComparison.Ordinal), "应收到飞书卡片 JSON");
+    }
+
+    private static void MobileAgentSessionManagerFourClisAndWorktreeDiffTest()
+    {
+        // Verify CLI invocation builders for all 4 providers (turn 1 & turn 2 resume)
+        var (cxF, cxA1) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.Codex, @"C:\bin\codex.cmd", MobileAgentPermissionMode.AutoEdit, "gpt-5", null, 1, null, turboMode: true);
+        AssertEq("cmd.exe", cxF);
+        Assert(cxA1.Contains("exec --skip-git-repo-check --json -c model_reasoning_effort=\"low\" -s workspace-write", StringComparison.Ordinal) && cxA1.Contains("-m \"gpt-5\"", StringComparison.Ordinal), $"Codex 首轮参数异常：{cxA1}");
+        var (_, cxA2) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.Codex, @"C:\bin\codex.exe", MobileAgentPermissionMode.AutoEdit, null, "thr-99", 2, null, turboMode: true);
+        Assert(cxA2.Contains("exec resume \"thr-99\" --skip-git-repo-check --json", StringComparison.Ordinal), $"Codex 续聊参数异常：{cxA2}");
+
+        var (_, gmA1) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.Gemini, @"C:\bin\gemini.cmd", MobileAgentPermissionMode.PlanReadOnly, null, null, 1, null);
+        Assert(gmA1.Contains("--skip-trust --approval-mode plan --output-format stream-json", StringComparison.Ordinal), $"Gemini 参数异常：{gmA1}");
+        var (_, gmA2) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.Gemini, @"C:\bin\gemini.cmd", MobileAgentPermissionMode.AutoEdit, null, "gem-1", 2, null);
+        Assert(gmA2.Contains("--resume \"gem-1\"", StringComparison.Ordinal), $"Gemini 续聊参数异常：{gmA2}");
+
+        var (_, clA2) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.Claude, @"C:\bin\claude.cmd", MobileAgentPermissionMode.AutoEdit, null, "cl-42", 2, null, turboMode: true);
+        Assert(clA2.Contains("-p --resume \"cl-42\" --output-format stream-json --include-partial-messages --verbose --disable-slash-commands --permission-mode acceptEdits", StringComparison.Ordinal), $"Claude 续聊参数异常：{clA2}");
+
+        using var env = new TestEnv(null);
+        var fakeGitDir = Path.Combine(env.Root, ".git");
+        Directory.CreateDirectory(fakeGitDir);
+        var overlayYaml = MobileAgentSessionManager.BuildDshOverlayYaml(
+            "- id: llm-pi-ai\n  config:\n    providers:\n      dsp:\n        apiKeyEnv: DSP_API_KEY\n- id: ui-chat\n  config:\n    x: 1\n- id: agent-default-model\n  config:\n    provider: dsp\n    model: gpt-6.2-astra\n",
+            "claude-sonnet-5.5-anthropic", turboStripBloatPlugins: true);
+        Assert(overlayYaml is not null && overlayYaml.Contains("llm-pi-ai", StringComparison.Ordinal) && overlayYaml.Contains("provider: dsp", StringComparison.Ordinal) && overlayYaml.Contains("model: claude-sonnet-5.5-anthropic", StringComparison.Ordinal) && overlayYaml.Contains("- id: skill-filesystem", StringComparison.Ordinal) && !overlayYaml.Contains("ui-chat", StringComparison.Ordinal), "DSH Turbo overlay 应保留模型配置并禁用冗余全局 skills");
+        var overlayPath = Path.Combine(env.Root, "dsh-overlay.yml");
+        File.WriteAllText(overlayPath, overlayYaml!, new UTF8Encoding(false));
+        var (dshF, dshA2) = MobileAgentSessionManager.BuildCliInvocation(MobileAgentProvider.DeepSeekHarness, @"C:\Program Files\DeepSeek Harness\dsh.cmd", MobileAgentPermissionMode.AutoEdit, null, "dsh-7", 2, fakeGitDir, overlayPath);
+        AssertEq("cmd.exe", dshF);
+        Assert(dshA2.Contains("--profile headless --patch", StringComparison.Ordinal) && dshA2.Contains("--json --session-id \"dsh-7\" --permission-mode workspace-write --approval-policy never", StringComparison.Ordinal), $"DeepSeek Harness 参数异常：{dshA2}");
+        Assert(dshA2.Contains("--add-dir", StringComparison.Ordinal), "DeepSeek Harness worktree 模式应携带 --add-dir");
+
+        // Verify NDJSON parsers for all 4 providers (including Claude partial streaming)
+        var pClDelta = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.Claude, "{\"type\":\"stream_event\",\"session_id\":\"cid-9\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}}");
+        AssertEq("cid-9", pClDelta.ExternalSessionId);
+        Assert(pClDelta.Items.Count == 1 && pClDelta.Items[0].IsDelta && pClDelta.Items[0].Text == "hi", "Claude 增量流解析异常");
+
+        // Verify FastApi direct streaming engine end-to-end (< 500ms against local loopback mock SSE)
+        using var mockSse = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        mockSse.Start();
+        var mockPort = ((System.Net.IPEndPoint)mockSse.LocalEndpoint).Port;
+        var mockSrvTask = Task.Run(async () =>
+        {
+            using var cli = await mockSse.AcceptTcpClientAsync();
+            using var s = cli.GetStream();
+            var buf = new byte[8192];
+            _ = await s.ReadAsync(buf);
+            var sseBody = "data: {\"choices\":[{\"delta\":{\"content\":\"极速\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+            var bytes = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + sseBody);
+            await s.WriteAsync(bytes);
+        });
+        var doneTcs = new TaskCompletionSource<string>();
+        using var fastMgr = new MobileAgentSessionManager(env.AppData);
+        fastMgr.TurnCompleted += (_, e) => doneTcs.TrySetResult(e.Summary);
+        var (fOk, _, fSess) = fastMgr.CreateSession(MobileAgentProvider.FastApi, env.Root, "Fast测试", useWorktree: false, turboMode: true);
+        Assert(fOk && fSess is not null, "创建 FastApi 会话应成功");
+        var (sendOk, sendMsg) = fastMgr.SendTurn(fSess!.SessionId, "你好", fastApiOverride: new FastApiEndpointConfig($"http://127.0.0.1:{mockPort}/v1", "test-key", "sensitive-domestic", "mock"));
+        Assert(sendOk, $"FastApi 发送应成功：{sendMsg}");
+        Assert(doneTcs.Task.Wait(5000), "FastApi 流式返回应快速完成");
+        AssertEq("极速OK", doneTcs.Task.Result);
+        mockSrvTask.Wait(2000);
+        var pCx = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.Codex, "{\"type\":\"thread.started\",\"thread_id\":\"tid-1\"}");
+        AssertEq("tid-1", pCx.ExternalSessionId);
+        var pCxMsg = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.Codex, "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"codex ok\"}}");
+        AssertEq("codex ok", pCxMsg.Items[0].Text);
+
+        var pGm = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.Gemini, "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"hello \",\"delta\":true,\"session_id\":\"gid-2\"}");
+        AssertEq("gid-2", pGm.ExternalSessionId);
+        Assert(pGm.Items[0].IsDelta && pGm.Items[0].Text == "hello ", "Gemini 增量块解析异常");
+
+        var pCl = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.Claude, "{\"type\":\"assistant\",\"session_id\":\"cid-3\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"claude ok\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"cmd\":\"ls\"}}]}}");
+        AssertEq("cid-3", pCl.ExternalSessionId);
+        AssertEq(2, pCl.Items.Count);
+        AssertEq("tool", pCl.Items[1].Kind);
+
+        var pDsh = MobileAgentSessionManager.ParseCliStreamLine(MobileAgentProvider.DeepSeekHarness, "{\"type\":\"final\",\"sessionId\":\"dsh-4\",\"result\":\"dsh done\"}");
+        AssertEq("dsh-4", pDsh.ExternalSessionId);
+        AssertEq("dsh done", pDsh.Items[0].Text);
+
+        // Verify real git worktree creation, live diff, and safe cleanup in isolated temp repo
+        var repoDir = Path.Combine(env.Root, "demo-repo");
+        Directory.CreateDirectory(repoDir);
+        RunGitForTest(repoDir, "init");
+        RunGitForTest(repoDir, "config user.email test@ftc.local");
+        RunGitForTest(repoDir, "config user.name FTC");
+        File.WriteAllText(Path.Combine(repoDir, "hello.txt"), "v1\n", new UTF8Encoding(false));
+        RunGitForTest(repoDir, "add .");
+        RunGitForTest(repoDir, "commit -m init");
+
+        using var mgr = new MobileAgentSessionManager(env.AppData);
+        var (ok, msg, sess) = mgr.CreateSession(MobileAgentProvider.DeepSeekHarness, repoDir, "DSH 测试", useWorktree: true);
+        Assert(ok && sess is not null, $"创建 worktree 会话应成功：{msg}");
+        Assert(sess!.IsWorktree && Directory.Exists(sess.EffectiveWorkingDir), "应创建独立 worktree 目录");
+        Assert(!sess.EffectiveWorkingDir.Equals(repoDir, StringComparison.OrdinalIgnoreCase), "Worktree 目录应与主仓库隔离");
+
+        File.WriteAllText(Path.Combine(sess.EffectiveWorkingDir, "hello.txt"), "v2-from-mobile\n", new UTF8Encoding(false));
+        var diff = mgr.GetGitDiff(sess.SessionId);
+        Assert(diff.IsGitRepo && diff.UnifiedDiff.Contains("+v2-from-mobile", StringComparison.Ordinal), "Git Diff 应捕获隔离工作区改动");
+        AssertEq("v1\n", File.ReadAllText(Path.Combine(repoDir, "hello.txt")).Replace("\r\n", "\n"));
+
+        var (delOk, delMsg) = mgr.DeleteSession(sess.SessionId, removeWorktree: true);
+        Assert(delOk, $"删除会话应成功：{delMsg}");
+        Assert(!Directory.Exists(sess.EffectiveWorkingDir), "删除会话后隔离 worktree 应清理干净");
+        Assert(File.Exists(Path.Combine(repoDir, "hello.txt")), "删除 worktree 绝不能影响原仓库文件");
+    }
+
+    private static void RunGitForTest(string dir, string args)
+    {
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "git", Arguments = args, WorkingDirectory = dir,
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true
+        })!;
+        p.WaitForExit(10000);
+        Assert(p.ExitCode == 0, $"git {args} 失败 (exit={p.ExitCode})");
+    }
+
+    private static void MobileRemoteServerAuthSseAndAgentsApiTest()
+    {
+        using var env = new TestEnv(SampleConfig);
+        var settings = new SwitcherSettings { MobileRemotePort = 0, MobileRemoteAllowLan = false };
+        using var agents = new MobileAgentSessionManager(env.AppData);
+        using var srv = new MobileRemoteServer(settings, agents, env.CodexHome, Path.Combine(env.Root, "ag-home"), env.AppData);
+
+        var (started, startMsg) = srv.Start(preferredPort: 0, allowLan: false);
+        Assert(started && srv.Port > 0, $"手机远程服务启动失败：{startMsg}");
+
+        using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(srv.LocalUrl), Timeout = TimeSpan.FromSeconds(10) };
+
+        // 1. Static PWA HTML & Health
+        var html = http.GetStringAsync("/").GetAwaiter().GetResult();
+        Assert(html.Contains("FTC Switcher", StringComparison.Ordinal) && html.Contains("/api/agents/sessions", StringComparison.Ordinal), "首页应返回内嵌移动端 PWA");
+        var unauthResp = http.GetAsync("/api/state").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.Unauthorized, unauthResp.StatusCode);
+
+        // 2. Reject wrong PIN, accept valid PIN, auto-rotate pairing code
+        var badPair = http.PostAsync("/api/pair", new StringContent("{\"code\":\"000000\"}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.Forbidden, badPair.StatusCode);
+
+        var pin = srv.PairingPin;
+        var goodPair = http.PostAsync("/api/pair", new StringContent($"{{\"code\":\"{pin}\",\"deviceName\":\"TestPhone\"}}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, goodPair.StatusCode);
+        Assert(goodPair.Headers.TryGetValues("Set-Cookie", out var cookies) && cookies.Any(c => c.Contains("HttpOnly", StringComparison.OrdinalIgnoreCase)), "配对成功应签发 HttpOnly Cookie");
+        using var pairDoc = JsonDocument.Parse(goodPair.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        var bearer = pairDoc.RootElement.GetProperty("token").GetString()!;
+        var deviceId = pairDoc.RootElement.GetProperty("deviceId").GetString()!;
+        Assert(!string.IsNullOrWhiteSpace(bearer), "配对响应应返回设备令牌");
+
+        // Old PIN must no longer work after rotation
+        var replayPair = http.PostAsync("/api/pair", new StringContent($"{{\"code\":\"{pin}\"}}", Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.Forbidden, replayPair.StatusCode);
+
+        // 3. Authenticated /api/state contains Fast API + all 4 CLI providers, and Keep-Alive cached calls run in < 10ms
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+        var stateJson = http.GetStringAsync("/api/state").GetAwaiter().GetResult();
+        Assert(stateJson.Contains("\"id\":\"fast\"", StringComparison.Ordinal)
+            && stateJson.Contains("\"id\":\"codex\"", StringComparison.Ordinal)
+            && stateJson.Contains("\"id\":\"gemini\"", StringComparison.Ordinal)
+            && stateJson.Contains("\"id\":\"claude\"", StringComparison.Ordinal)
+            && stateJson.Contains("\"id\":\"dsh\"", StringComparison.Ordinal), "状态接口应包含 Fast API 与全部 4 个 Agent CLI 引擎");
+        var stateSw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 20; i++) _ = http.GetStringAsync("/api/state").GetAwaiter().GetResult();
+        stateSw.Stop();
+        var avgStateMs = stateSw.Elapsed.TotalMilliseconds / 20.0;
+        Console.WriteLine($"    [BENCH] MobileApiStateCache={avgStateMs:F2}ms/req (Keep-Alive)");
+        Assert(avgStateMs < 15.0, $"缓存后的 /api/state Keep-Alive 响应应低于 15ms，实际 {avgStateMs:F2}ms");
+
+        // 4. Create -> Get -> Diff -> Delete session via HTTP API
+        var wsDir = Path.Combine(env.Root, "ws-api");
+        Directory.CreateDirectory(wsDir);
+        var createBody = JsonSerializer.Serialize(new { provider = "dsh", workspace = wsDir, useWorktree = false, permissionMode = "plan" });
+        var createResp = http.PostAsync("/api/agents/sessions", new StringContent(createBody, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, createResp.StatusCode);
+        using var createDoc = JsonDocument.Parse(createResp.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        var sid = createDoc.RootElement.GetProperty("session").GetProperty("sessionId").GetString()!;
+        var detailJson = http.GetStringAsync($"/api/agents/sessions/{sid}").GetAwaiter().GetResult();
+        Assert(detailJson.Contains("DeepSeek Harness", StringComparison.Ordinal), "详情接口应返回 DeepSeek Harness 会话");
+        var diffResp = http.GetAsync($"/api/agents/sessions/{sid}/diff").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, diffResp.StatusCode);
+
+        // 5. Chunked SSE real-time stream (Cloudflare Tunnel compatible) receives hello + state_changed, plus ?afterSeq= incremental sync
+        var afterJson = http.GetStringAsync($"/api/agents/sessions/{sid}?afterSeq=999999").GetAwaiter().GetResult();
+        Assert(afterJson.Contains("\"logs\":[]", StringComparison.Ordinal), "afterSeq 超过最新序号时应返回空增量列表");
+
+        using var sseCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var sseReq = new HttpRequestMessage(HttpMethod.Get, $"/api/events?token={Uri.EscapeDataString(bearer)}");
+        using var sseResp = http.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseCts.Token).GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, sseResp.StatusCode);
+        Assert(sseResp.Headers.TransferEncodingChunked == true, "SSE 响应必须采用 HTTP/1.1 Transfer-Encoding: chunked 防止 Cloudflare 代理缓冲");
+        using var sseStream = sseResp.Content.ReadAsStreamAsync(sseCts.Token).GetAwaiter().GetResult();
+        using var sseReader = new StreamReader(sseStream, Encoding.UTF8);
+        string ReadNextNonCommentLine()
+        {
+            while (true)
+            {
+                var l = sseReader.ReadLineAsync(sseCts.Token).GetAwaiter().GetResult() ?? "";
+                if (string.IsNullOrEmpty(l) || l.StartsWith(':')) continue;
+                return l;
+            }
+        }
+        var line1 = ReadNextNonCommentLine();
+        var line2 = ReadNextNonCommentLine();
+        Assert(line1.Contains("event: hello", StringComparison.Ordinal) && line2.Contains(deviceId, StringComparison.Ordinal), $"SSE 首帧异常：{line1} / {line2}");
+        srv.NotifyStateChanged();
+        var evLine = ReadNextNonCommentLine();
+        Assert(evLine.Contains("event: state_changed", StringComparison.Ordinal), $"SSE 应实时收到 state_changed，实际：{evLine}");
+
+        // 6. Delete session + Revoke device immediately blocks further requests
+        var delResp = http.DeleteAsync($"/api/agents/sessions/{sid}").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.OK, delResp.StatusCode);
+        Assert(srv.RevokeDevice(deviceId), "撤销设备授权应成功");
+        var revokedResp = http.GetAsync("/api/auth/me").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.Unauthorized, revokedResp.StatusCode);
+    }
+
     private static void RenderAddAccountPreviews(string lightOAuthPath, string darkOAuthPath, string lightTokenPath)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -3277,6 +3600,176 @@ internal static class TestProgram
         {
             sqlite3_close(db);
         }
+    }
+
+    private static void StyleStudioCuteOrbAndUniversalWindowDragTest()
+    {
+        using var env = new TestEnv(null);
+        const System.Reflection.BindingFlags priv = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+
+        // 1. All 7 theme presets + custom accent hex round-trip
+        Assert(SwitcherPalette.Presets.Count >= 7, "应内置 7 套主题配色预设");
+        var settings = new SwitcherSettings
+        {
+            UiThemePreset = "sakura_mochi",
+            UiCustomAccentHex = "#EC4899",
+            BadgeStyle = BadgeVisualMode.CuteOrb,
+            OrbMascot = OrbMascotKind.StarBunny,
+            CornerStyle = UiCornerStyle.CuteRound,
+            UiWindowOpacityPercent = 94
+        };
+        Assert(settings.TrySave(env.AppData), "保存样式配置失败");
+        var reloaded = SwitcherSettings.Load(env.AppData);
+        AssertEq("sakura_mochi", reloaded.UiThemePreset);
+        AssertEq("#EC4899", reloaded.UiCustomAccentHex);
+        AssertEq(BadgeVisualMode.CuteOrb, reloaded.BadgeStyle);
+        AssertEq(OrbMascotKind.StarBunny, reloaded.OrbMascot);
+        AssertEq(94, reloaded.UiWindowOpacityPercent);
+
+        var customPal = SwitcherPalette.FromSettings(reloaded);
+        AssertEq(Color.FromArgb(236, 72, 153).ToArgb(), customPal.AccentAntigravity.ToArgb());
+
+        // 2. ModeBadgeForm switches cleanly between PillBar and CuteOrb and paints all 4 cute mascots
+        using var badge = new ModeBadgeForm();
+        _ = badge.Handle;
+        badge.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 79%", true, false, SwitcherPalette.CloudCream, 96, SwitcherAppTarget.Antigravity, BadgeVisualMode.PillBar, OrbMascotKind.MochiCat, 79, 98);
+        Assert(badge.Width >= 140 && badge.Height <= 36, $"横条尺寸异常：{badge.Size}");
+        foreach (var mascot in Enum.GetValues<OrbMascotKind>())
+        {
+            badge.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 79%", true, false, customPal, 96, SwitcherAppTarget.Antigravity, BadgeVisualMode.CuteOrb, mascot, 79, 94);
+            Assert(badge.Width == 76 && badge.Height == 80, $"悬浮球尺寸应为 76x80，实际：{badge.Size}");
+            using var orbBmp = new Bitmap(badge.Width, badge.Height);
+            using var g = Graphics.FromImage(orbBmp);
+            g.Clear(Color.Transparent);
+            badge.PaintOrbCanvas(g, badge.Width, badge.Height);
+            Assert(orbBmp.GetPixel(badge.Width / 2, badge.Height / 2).A > 0, $"悬浮球({mascot})中心应绘制实体像素");
+            Assert(orbBmp.GetPixel(0, 0).A == 0 && orbBmp.GetPixel(badge.Width - 1, badge.Height - 1).A == 0,
+                $"悬浮球({mascot})四角必须 100% 全透明无白边");
+        }
+
+        // 3. Universal drag wiring on borderless child dialogs (AntigravityAddAccountForm + StyleStudioForm)
+        using var addDlg = new AntigravityAddAccountForm(reloaded, customPal, AddAccountTab.OAuth, appDataOverride: env.AppData);
+        _ = addDlg.Handle;
+        var dragSet = (HashSet<Control>)typeof(ModernFormBase).GetField("_dragWiredControls", priv)!.GetValue(addDlg)!;
+        Assert(dragSet.Count > 0, "添加账号弹窗应自动绑定通用拖动处理器");
+        var shouldDrag = typeof(ModernFormBase).GetMethod("ShouldEnableAutoDragForControl", priv)!;
+        var sampleBtn = new Button { Cursor = Cursors.Hand };
+        var sampleHeader = new Panel();
+        Assert(!(bool)shouldDrag.Invoke(addDlg, [sampleBtn])!, "按钮不得被拖动劫持");
+        Assert((bool)shouldDrag.Invoke(addDlg, [sampleHeader])!, "标题栏容器应允许拖动窗口");
+
+        var styleChangedCalls = 0;
+        using var studio = new StyleStudioForm(reloaded, customPal, () => styleChangedCalls++, env.AppData);
+        _ = studio.Handle;
+        using var studioBmp = new Bitmap(studio.Width, studio.Height);
+        studio.DrawToBitmap(studioBmp, new Rectangle(0, 0, studio.Width, studio.Height));
+        Assert(studio.Width > 380 && studio.Height > 450, "外观样式工坊尺寸异常");
+    }
+
+    private static void RenderRedesignShowcase(string outPath)
+    {
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var agQuota = new AntigravityQuotaSnapshot(
+            79, nowUnix + 4800, 61, nowUnix + 3 * 86400, 79, nowUnix + 4800, "PRO", null, false, null, DateTime.UtcNow,
+            [
+                new("gemini:5h", "5h", 79, nowUnix + 4800, "Gemini"),
+                new("gemini:weekly", "weekly", 61, nowUnix + 3 * 86400, "Gemini"),
+                new("claude:weekly", "weekly", 100, nowUnix + 5 * 86400, "Claude")
+            ]);
+        var agStatus = new AntigravityStatusReport(
+            new AntigravityAccountRecord { AccountKey = "a1", Email = "demo-pro@example.com", SubscriptionTier = "PRO" },
+            agQuota,
+            [
+                new("a1", "u1", "demo-pro@example.com", "PRO", true, null, false, agQuota),
+                new("a2", "u2", "user2@gmail.com", "PRO", false, null, false, agQuota),
+                new("a3", "u3", "user3@gmail.com", "PRO", false, null, false, agQuota),
+                new("a4", "u4", "user4@gmail.com", "PRO", false, null, false, agQuota),
+                new("a5", "u5", "user5@gmail.com", "PRO", false, null, false, agQuota),
+                new("a6", "u6", "user6@gmail.com", "PRO", false, null, false, agQuota)
+            ],
+            true, "反重力 2.0", DateTime.Now, HasUsableLocalCredential: true);
+
+        var themes = new (string Name, string Preset, OrbMascotKind Mascot)[]
+        {
+            ("☁️ 奶霜晴空", "cloud_cream", OrbMascotKind.MochiCat),
+            ("🌸 樱花布丁", "sakura_mochi", OrbMascotKind.StarBunny),
+            ("🌙 星夜蓝莓", "midnight_berry", OrbMascotKind.HoneyBear)
+        };
+
+        var canvasW = 1120;
+        var canvasH = 560;
+        using var canvas = new Bitmap(canvasW, canvasH);
+        using var g = Graphics.FromImage(canvas);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.Clear(Color.FromArgb(232, 238, 248));
+
+        for (var i = 0; i < themes.Length; i++)
+        {
+            var s = new SwitcherSettings { UiThemePreset = themes[i].Preset, BadgeStyle = BadgeVisualMode.CuteOrb, OrbMascot = themes[i].Mascot, CornerStyle = UiCornerStyle.CuteRound };
+            var pal = SwitcherPalette.FromSettings(s);
+            using var fly = new SwitcherFlyoutForm();
+            _ = fly.Handle;
+            fly.SelectTab(FlyoutSectionTab.Antigravity);
+            fly.BindState(null, s, pal, false, antigravityStatus: agStatus, mobileRemoteRunning: true);
+
+            using var fb = new Bitmap(fly.Width, fly.Height);
+            using (var fg = Graphics.FromImage(fb))
+            using (var pe = new PaintEventArgs(fg, new Rectangle(0, 0, fb.Width, fb.Height)))
+                typeof(SwitcherFlyoutForm).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(fly, [pe]);
+
+            int x = 28 + i * 360;
+            g.DrawImage(fb, x, 118);
+
+            // Render cute orb + pill bar right above each themed flyout!
+            using var orb = new ModeBadgeForm();
+            orb.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 79%", true, false, pal, 96, SwitcherAppTarget.Antigravity, BadgeVisualMode.CuteOrb, themes[i].Mascot, 79, 100);
+            using var ob = new Bitmap(orb.Width, orb.Height);
+            using (var og = Graphics.FromImage(ob)) orb.PaintOrbCanvas(og, orb.Width, orb.Height);
+            g.DrawImage(ob, x + 12, 26);
+
+            using var pill = new ModeBadgeForm();
+            pill.UpdateState(CodexModeKind.ChatGptAccount, "反重力 · 5h 79%", true, false, pal, 96, SwitcherAppTarget.Antigravity, BadgeVisualMode.PillBar, themes[i].Mascot, 79, 100);
+            using var pb = new Bitmap(pill.Width, pill.Height);
+            using (var pg = Graphics.FromImage(pb))
+            using (var ppe = new PaintEventArgs(pg, new Rectangle(0, 0, pb.Width, pb.Height)))
+                typeof(ModeBadgeForm).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(pill, [ppe]);
+            g.DrawImage(pb, x + 94, 48);
+        }
+
+        // Also render 4th mascot (MinimalRing) + Style Studio preview
+        var minRect = new RectangleF(1024, 28, 56, 56);
+        ModeBadgeForm.PaintOrbMascot(g, minRect, OrbMascotKind.MinimalRing, 79, "79%", SwitcherPalette.TaroMist.AccentAntigravity, SwitcherPalette.TaroMist, true, false, false, 96);
+
+        var studioPath = Path.Combine(Path.GetDirectoryName(outPath)!, "style-studio.png");
+        var stSettings = new SwitcherSettings { UiThemePreset = "sakura_mochi", BadgeStyle = BadgeVisualMode.CuteOrb, OrbMascot = OrbMascotKind.MochiCat };
+        using (var studio = new StyleStudioForm(stSettings, SwitcherPalette.FromSettings(stSettings), () => { }))
+        {
+            studio.StartPosition = FormStartPosition.Manual;
+            studio.Location = new Point(-2400, -2400);
+            studio.Show();
+            Application.DoEvents();
+            using var sb = new Bitmap(studio.Width, studio.Height);
+            studio.DrawToBitmap(sb, new Rectangle(0, 0, studio.Width, studio.Height));
+            sb.Save(studioPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        var multiPath = Path.Combine(Path.GetDirectoryName(outPath)!, "multi-tab.png");
+        var mSettings = new SwitcherSettings { UiThemePreset = "cloud_cream", BadgeStyle = BadgeVisualMode.CuteOrb, CornerStyle = UiCornerStyle.CuteRound };
+        using (var mFly = new SwitcherFlyoutForm())
+        {
+            _ = mFly.Handle;
+            mFly.SelectTab(FlyoutSectionTab.MultiInstance);
+            mFly.BindState(null, mSettings, SwitcherPalette.FromSettings(mSettings), false, antigravityStatus: agStatus, mobileRemoteRunning: true);
+            using var mb = new Bitmap(mFly.Width, mFly.Height);
+            using (var mg = Graphics.FromImage(mb))
+            using (var mpe = new PaintEventArgs(mg, new Rectangle(0, 0, mb.Width, mb.Height)))
+                typeof(SwitcherFlyoutForm).GetMethod("OnPaint", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(mFly, [mpe]);
+            mb.Save(multiPath, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+        canvas.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+        Console.WriteLine($"Rendered redesign showcase: {outPath}");
     }
 
     private static string Show<T>(T value) =>

@@ -26,6 +26,8 @@
 - **Account Manager &amp; v2.0 High-FPS Refactor**: Clean circular quota-ring overview cards, Cockpit-style 3-tab Add Account modal (pending OAuth cards, live `login_hint`, built-in OAuth client config dialog), 3-layer perpetual token renewal, and a ~55% leaner architecture delivering 200+ FPS partial-paint UI rendering.
 - **App Multi-Instance (True Multi-Account Isolation + Full Plugin/Skill/MCP Sync)**: Launch side-by-side windows signed into different Antigravity or Codex accounts without touching or restarting the main client (`USERPROFILE`/`APPDATA`/`--user-data-dir` + file-based token isolation), while zero-copy NTFS directory junctions &amp; safe config sync mirror all host plugins, skills (`.agents` &amp; `.gemini/config/skills`), rules, hooks, projects, and MCP servers — with safe junction unlinking on instance deletion.
 - **Antigravity → Gemini Quota Relay**: When all Antigravity accounts hit 0% quota, automatically extract the latest Antigravity conversation transcript + Git status with automatic secret redaction into `HANDOFF.md`, and hand off task execution to **Gemini CLI** (independent OAuth/free quota), **Gemini Web + built-in zero-dependency local HTTP MCP server** (`127.0.0.1:8787/mcp` + optional Cloudflare Tunnel), or **Gemini API**, plus one-click **Takeback** back to Antigravity.
+- **Mobile Remote Control (Web PWA + Native Android App `FTC Remote`)**: Built-in zero-dependency HTTP/1.1 Keep-Alive + Chunked SSE server with LAN + Cloudflare Quick/Named Tunnel failover, QR + 6-digit PIN pairing, Feishu/Bark/ntfy/DingTalk push notifications, remote account switching, quota &amp; multi-instance control, and managed CLI/API agent sessions (**Fast API / Codex / Gemini / Claude Code / DeepSeek Harness** with Git Worktree isolation &amp; live diffs). Native Kotlin + Jetpack Compose Android client source is included under `android/`.
+- **Compact Circular-Ring UI, Cute Floating Orb &amp; Style Studio**: Redesigned `336×374` circular quota-ring flyout (including Antigravity 5h + Gemini/Claude weekly quota rings), one-click toggle between Pill Bar and true per-pixel alpha **Cute Floating Orb** (4 vector mascots), live **Style Studio** (7 curated themes, custom accent color, corner radius, window opacity), and universal borderless window dragging.
 
 ## CLI Usage
 
@@ -78,6 +80,8 @@ To keep this open-source repository completely free of hardcoded OAuth credentia
 dotnet build FtcSwitcher.sln -c Release
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
+# Optional: build native Android client APK (JDK 17 + Android SDK 35 + Gradle)
+powershell -ExecutionPolicy Bypass -File android\build-apk.ps1
 ```
 
 ## License

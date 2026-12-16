@@ -23,6 +23,8 @@
 - **应用多开（真多账号隔离 + 原版插件/Skills/MCP 完整同步）**：一键为不同反重力账号、不同 Codex 账号/网关或任意 Windows 应用创建独立隔离窗口（Antigravity 2.0 通过独立 `USERPROFILE`/`APPDATA`/`--user-data-dir` 与文件令牌隔离彻底实现多窗口多账号并发且不影响原窗口），并通过 **NTFS 目录联接**零拷贝共享原版 `plugins`、`skills`、`.agents`、`projects` 与 MCP/规则配置，删除实例前先安全卸载联接点绝不误删原版文件。
 - **全新「账号管理」中心 &amp; 200+ FPS 高性能重构**：统一圆形配额状态环总览卡片、Cockpit 风格三模式「添加账号」弹窗（支持待授权卡片、实时 `login_hint`、内置图形化 OAuth 客户端配置）、三层长效令牌保活机制，并完成核心架构精简 55% 与脏矩形局部重绘提速。
 - **反重力 → Gemini 额度接力（反重力耗尽无缝续跑）**：当反重力账号额度归零且无备用账号可切时，自动提取反重力最近会话记录（`transcript.jsonl`）与项目 Git 变更并脱敏写入 `HANDOFF.md`，支持通过 **Gemini CLI**（独立免费/个人 OAuth 额度继续改代码跑命令）、**Gemini 网页版 + 内置零依赖本地 HTTP MCP 桥 (`127.0.0.1:8787/mcp`)**（可配合 `cloudflared` 隧道让 Gemini 网页端直接读写本地目录）或 **Gemini API** 接力继续执行，并支持一键**交回反重力**。
+- **手机远程控制（Web PWA + 原生 Android App `FTC Remote`）**：内置零依赖 HTTP/1.1 Keep-Alive + Chunked SSE 远程控制后端（局域网 + Cloudflare Quick/Named Tunnel 双通道，扫码 6 位 PIN 配对），支持手机远程切号、查看 5h/周额度、管理多开与接力，以及托管执行 **极速直连 API / Codex CLI / Gemini CLI / Claude Code / DeepSeek Harness**（支持 Git Worktree 隔离、实时流式日志、Diff 查看与飞书/Bark/ntfy/钉钉卡片推送）；同步提供原生 Kotlin + Jetpack Compose 安卓客户端源码（`android/`）。
+- **全新紧凑圆环主面板、可爱悬浮球 &amp; 样式工坊**：主面板重构为 `336×374` 迷你圆环仪表盘（同步展示反重力 5h 与 Gemini/Claude 周额度环），支持一键将悬浮横条切换为无白边真透明 **可爱悬浮球**（4 款矢量萌宠：麻薯猫 / 软糖兔 / 焦糖熊 / 极简环），内置 **外观与样式工坊**（7 套高级主题、自定义主色、圆角与透明度实时生效）及全窗口自由拖动。
 
 > [!NOTE]
 > 本项目为非官方开源工具，仅在本地管理 `~/.codex`、`~/.gemini`、Windows 凭据库、`%APPDATA%\Antigravity` 及 `%LOCALAPPDATA%\FtcSwitcher`（首次运行自动无损迁移旧版 `%LOCALAPPDATA%\CodexModeSwitcher` 数据），不包含任何遥测或数据上传逻辑。
@@ -116,11 +118,14 @@ FtcSwitcher.exe --gemini-mcp-serve "C:\path\to\project" --port 8787
 # 1. 编译解决方案
 dotnet build FtcSwitcher.sln -c Release
 
-# 2. 运行全部 52 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
+# 2. 运行全部 57 项隔离沙箱单元与集成测试（不会触碰本机真实凭据库或 ~/.codex）
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
 # 3. 发布单文件 EXE，安装到 %LOCALAPPDATA%\Programs\FtcSwitcher 并自动创建/更新桌面快捷方式
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
+
+# 4. （可选）编译原生 Android 客户端 APK（需 JDK 17 + Android SDK 35 + Gradle）
+powershell -ExecutionPolicy Bypass -File android\build-apk.ps1
 ```
 
 ## 数据存储目录说明

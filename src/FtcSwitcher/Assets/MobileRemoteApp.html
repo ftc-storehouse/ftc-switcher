@@ -1,0 +1,947 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="theme-color" content="#0b101b" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="FTC Remote" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="/icon.svg" type="image/svg+xml" />
+<title>FTC Switcher · 手机控制台</title>
+<style>
+:root{
+  --bg:#0b101b;--surface:#121929;--card:#172033;--card2:#1d2840;--border:#26334d;
+  --text:#eef2ff;--muted:#94a3b8;--accent:#3b82f6;--ag:#8b5cf6;--cx:#10b981;--warn:#f59e0b;--err:#ef4444;
+  --radius:14px;--safe-b:env(safe-area-inset-bottom,0px);--safe-t:env(safe-area-inset-top,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.45;min-height:100vh;overscroll-behavior:none}
+button,input,select,textarea{font-family:inherit;color:inherit}
+.hidden{display:none!important}
+.app-header{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:calc(10px + var(--safe-t)) 16px 10px;background:rgba(11,16,27,.9);backdrop-filter:blur(14px);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px}
+.brand-dot{width:10px;height:10px;border-radius:50%;background:var(--cx);box-shadow:0 0 10px var(--cx)}
+.brand-dot.off{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.hdr-actions{display:flex;align-items:center;gap:8px}
+.icon-btn{background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:6px 11px;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.icon-btn:active{transform:scale(.97)}
+.main{padding:14px 14px calc(82px + var(--safe-b));max-width:780px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:12px}
+.card-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.card-title{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--card2);color:var(--muted);border:1px solid var(--border)}
+.badge.ok{background:rgba(16,185,129,.16);color:#34d399;border-color:rgba(16,185,129,.35)}
+.badge.ag{background:rgba(139,92,246,.16);color:#c4b5fd;border-color:rgba(139,92,246,.35)}
+.badge.warn{background:rgba(245,158,11,.16);color:#fbbf24;border-color:rgba(245,158,11,.35)}
+.badge.err{background:rgba(239,68,68,.16);color:#f87171;border-color:rgba(239,68,68,.35)}
+.badge.run{background:rgba(59,130,246,.2);color:#93c5fd;border-color:rgba(59,130,246,.45);animation:pulse 1.6s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+.bar-wrap{height:7px;background:#0f172a;border-radius:999px;overflow:hidden;margin:8px 0 6px}
+.bar-fill{height:100%;border-radius:999px;transition:width .3s}
+.meta{color:var(--muted);font-size:12px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:11px;background:var(--surface);border:1px solid rgba(38,51,77,.75);margin-top:8px}
+.row.active{border-color:var(--accent);background:rgba(59,130,246,.1)}
+.row-main{min-width:0;flex:1}
+.row-title{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-sub{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.btn{border:none;border-radius:10px;padding:8px 13px;font-size:12.5px;font-weight:600;cursor:pointer;background:var(--card2);color:var(--text);border:1px solid var(--border);white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.ag{background:var(--ag);border-color:transparent;color:#fff}
+.btn.cx{background:var(--cx);border-color:transparent;color:#052e16}
+.btn.danger{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.45);color:#fca5a5}
+.btn.sm{padding:6px 10px;font-size:12px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:25;display:grid;grid-template-columns:repeat(4,1fr);background:rgba(15,23,42,.95);backdrop-filter:blur(16px);border-top:1px solid var(--border);padding:6px 6px calc(6px + var(--safe-b))}
+.tab-btn{background:none;border:none;color:var(--muted);padding:6px 4px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;cursor:pointer;border-radius:10px}
+.tab-btn.active{color:var(--text);background:rgba(59,130,246,.16)}
+.tab-ico{font-size:17px;line-height:1}
+.cli-chips{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:8px 0}
+.cli-chip{padding:9px 10px;border-radius:11px;border:1px solid var(--border);background:var(--surface);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.cli-chip.sel{border-color:var(--accent);background:rgba(59,130,246,.16)}
+.cli-chip.disabled{opacity:.48}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:600}
+.input,select.input,textarea.input{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:13.5px;outline:none}
+.input:focus{border-color:var(--accent)}
+textarea.input{resize:vertical;min-height:76px}
+.checkline{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin:8px 0;cursor:pointer}
+.checkline input{width:17px;height:17px;accent-color:var(--accent)}
+/* Session Detail Overlay */
+.detail-page{position:fixed;inset:0;z-index:40;background:var(--bg);display:flex;flex-direction:column}
+.detail-hdr{display:flex;align-items:center;gap:8px;padding:calc(10px + var(--safe-t)) 12px 10px;background:var(--surface);border-bottom:1px solid var(--border)}
+.detail-title{flex:1;min-width:0}
+.detail-title .t{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail-title .s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.subtabs{display:flex;gap:6px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border)}
+.subtab{flex:1;text-align:center;padding:7px;border-radius:9px;font-size:12.5px;font-weight:600;border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer}
+.subtab.active{background:var(--accent);border-color:transparent;color:#fff}
+.chat-scroll{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:9px;-webkit-overflow-scrolling:touch}
+.msg{padding:10px 12px;border-radius:12px;font-size:13px;white-space:pre-wrap;word-break:break-word;max-width:100%}
+.msg.user{background:rgba(59,130,246,.22);border:1px solid rgba(59,130,246,.4);align-self:flex-end;max-width:90%}
+.msg.assistant{background:var(--card);border:1px solid var(--border);align-self:stretch}
+.msg.tool,.msg.thinking{background:#0f172a;border:1px solid #24324c;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;color:#93c5fd;padding:0;overflow:hidden}
+.msg.thinking{background:rgba(139,92,246,.08);border:1px dashed rgba(139,92,246,.35);color:#cbd5e1;font-family:inherit;font-size:12px}
+.msg details summary{list-style:none;cursor:pointer;padding:7px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;user-select:none}
+.msg details summary::-webkit-details-marker{display:none}
+.msg details .d-body{padding:0 11px 9px;border-top:1px solid rgba(38,51,77,.6);margin-top:2px;padding-top:7px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.live-wait{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:12px;background:rgba(6,182,212,.12);border:1px solid rgba(6,182,212,.35);color:#67e8f9;font-size:12.5px;align-self:flex-start}
+.live-wait .dot{width:8px;height:8px;border-radius:50%;background:#22d3ee;animation:pulse 1s infinite}
+.msg.stderr{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fca5a5;font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+.msg.system{background:transparent;color:var(--muted);font-size:11.5px;text-align:center;padding:4px 8px}
+.composer{display:flex;gap:8px;padding:9px 12px calc(9px + var(--safe-b));background:var(--surface);border-top:1px solid var(--border);align-items:flex-end}
+.composer textarea{flex:1;background:var(--card);border:1px solid var(--border);border-radius:11px;padding:9px 11px;font-size:13.5px;min-height:42px;max-height:120px;resize:none;outline:none}
+.diff-box{flex:1;overflow:auto;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;line-height:1.5;white-space:pre;-webkit-overflow-scrolling:touch}
+.d-add{color:#4ade80;background:rgba(34,197,94,.11);display:block}
+.d-del{color:#f87171;background:rgba(239,68,68,.12);display:block}
+.d-hunk{color:#60a5fa;background:rgba(59,130,246,.12);display:block;font-weight:700}
+.d-hdr{color:#e2e8f0;font-weight:700;display:block;margin-top:6px}
+/* Modal & Toast */
+.modal-bg{position:fixed;inset:0;z-index:50;background:rgba(2,6,23,.76);display:flex;align-items:flex-end;justify-content:center;padding:0}
+.modal{background:var(--card);border-top:1px solid var(--border);border-radius:18px 18px 0 0;width:100%;max-width:640px;max-height:88vh;overflow-y:auto;padding:16px 16px calc(18px + var(--safe-b))}
+.pair-box{max-width:420px;margin:14vh auto;padding:22px;background:var(--card);border:1px solid var(--border);border-radius:18px}
+.toast{position:fixed;top:calc(58px + var(--safe-t));left:50%;transform:translateX(-50%);z-index:80;background:#1e293b;border:1px solid var(--border);color:var(--text);padding:9px 15px;border-radius:999px;font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.45);max-width:92vw;text-align:center}
+.ws-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ws-pill{font-size:11.5px;padding:4px 9px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--muted);cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-pill:active{border-color:var(--accent);color:var(--text)}
+</style>
+</head>
+<body>
+
+<!-- Pair View -->
+<div id="pairView" class="hidden">
+  <div class="pair-box">
+    <div class="brand" style="margin-bottom:10px"><span class="brand-dot"></span><span>FTC Switcher 手机控制</span></div>
+    <p class="meta" id="pairHint">请扫描桌面端二维码，或输入桌面端显示的 6 位配对 PIN / 完整配对码。</p>
+    <div class="field"><label>配对码 / 6 位 PIN</label><input id="pairCodeInput" class="input" placeholder="例如：482910" autocomplete="off" /></div>
+    <div class="field"><label>设备备注（可选）</label><input id="pairLabelInput" class="input" placeholder="例如：我的 iPhone" /></div>
+    <button class="btn primary" style="width:100%;padding:11px" onclick="submitPair()">立即配对并连接</button>
+    <p class="meta" id="pairError" style="color:var(--err);margin-top:10px"></p>
+  </div>
+</div>
+
+<!-- Main App -->
+<div id="appView" class="hidden">
+  <header class="app-header">
+    <div class="brand"><span id="sseDot" class="brand-dot off"></span><span>FTC Switcher</span><span id="connBadge" class="badge">连接中</span></div>
+    <div class="hdr-actions">
+      <button class="icon-btn" onclick="refreshState(true)">↻ 刷新</button>
+    </div>
+  </header>
+
+  <main class="main">
+    <!-- Tab 1: Switch & Quota -->
+    <section id="tab-switch">
+      <div class="card" id="agCard"></div>
+      <div class="card" id="cxCard"></div>
+      <div class="card" id="usageCard"></div>
+    </section>
+
+    <!-- Tab 2: Orca Agent Fleet -->
+    <section id="tab-agents" class="hidden">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🤖 远程 Agent 监工（极速版）</div>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" style="background:rgba(6,182,212,.2);border-color:rgba(6,182,212,.45);color:#67e8f9" onclick="openNewSessionModal('fast')">⚡ 极速直连</button>
+            <button class="btn primary sm" onclick="openNewSessionModal()">+ 新建任务</button>
+          </div>
+        </div>
+        <div class="meta">支持 <b>⚡ 极速直连（0ms 冷启动、首字 ~1s 流式）</b> 与 <b>Codex / Gemini / Claude Code / DeepSeek Harness</b>（默认开启 Turbo 极速精简，跳过全局冗余 Skills）。</div>
+        <div id="cliStatusRow" class="ws-pills" style="margin-top:10px"></div>
+      </div>
+      <div id="sessionsList"></div>
+      <div class="card" id="agDesktopSessionsCard"></div>
+    </section>
+
+    <!-- Tab 3: Multi-Instance & Relay -->
+    <section id="tab-multi" class="hidden">
+      <div class="card" id="multiCard"></div>
+      <div class="card">
+        <div class="card-hdr"><div class="card-title">⚡ 反重力 → Gemini 接力打包</div></div>
+        <div class="meta">提取反重力最近对话与 Git 变更，自动脱敏并写入项目的 <code>HANDOFF.md</code>。</div>
+        <div class="field" style="margin-top:10px"><label>项目目录</label><input id="relayWsInput" class="input" placeholder="输入或点选最近目录" /></div>
+        <div id="relayWsPills" class="ws-pills"></div>
+        <div class="field" style="margin-top:8px"><label>附加指令（可选）</label><input id="relayPromptInput" class="input" placeholder="留空则按反重力原进度继续" /></div>
+        <button class="btn ag" onclick="runRelayPack()">生成脱敏 HANDOFF.md</button>
+      </div>
+    </section>
+
+    <!-- Tab 4: Settings -->
+    <section id="tab-settings" class="hidden">
+      <div class="card" id="connInfoCard"></div>
+      <div class="card">
+        <div class="card-hdr"><div class="card-title">🔔 手机推送通知</div></div>
+        <div class="meta" id="notifyMeta">检查中…</div>
+        <div class="btn-grid">
+          <button class="btn primary" onclick="sendTestNotify()">发送测试通知</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hdr"><div class="card-title">🔐 设备安全</div></div>
+        <div class="meta">退出登录将立即注销当前手机授权令牌，下次需重新扫码。</div>
+        <div class="btn-grid"><button class="btn danger" onclick="logoutDevice()">注销本机授权</button></div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab-btn active" data-tab="switch" onclick="switchTab('switch')"><span class="tab-ico">⚡</span><span>切号额度</span></button>
+    <button class="tab-btn" data-tab="agents" onclick="switchTab('agents')"><span class="tab-ico">🤖</span><span>Agent监工</span></button>
+    <button class="tab-btn" data-tab="multi" onclick="switchTab('multi')"><span class="tab-ico">🪟</span><span>多开接力</span></button>
+    <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')"><span class="tab-ico">⚙️</span><span>设置</span></button>
+  </nav>
+</div>
+
+<!-- New Agent Session Modal -->
+<div id="newSessionModal" class="modal-bg hidden" onclick="if(event.target===this)closeNewSessionModal()">
+  <div class="modal">
+    <div class="card-hdr"><div class="card-title">新建 Agent 托管任务</div><button class="icon-btn" onclick="closeNewSessionModal()">✕</button></div>
+    <div class="field"><label>选择 CLI 引擎</label><div id="providerPicker" class="cli-chips"></div></div>
+    <div class="field">
+      <label>项目工作目录</label>
+      <div style="display:flex;gap:6px"><input id="nsWs" class="input" placeholder="例如：C:\Projects\my-app" /><button class="btn sm" onclick="browseDirs()">浏览</button></div>
+      <div id="nsWsPills" class="ws-pills"></div>
+      <div id="dirBrowser" class="hidden" style="margin-top:8px;max-height:150px;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px"></div>
+    </div>
+    <div class="field"><label>权限策略</label>
+      <select id="nsPerm" class="input">
+        <option value="autoedit">推荐：自动编辑工作区（workspace-write / auto_edit / acceptEdits）</option>
+        <option value="plan">只读规划（plan / read-only，不修改文件）</option>
+        <option value="yolo">全自动放行（YOLO / danger-full-access，仅限可信目录）</option>
+      </select>
+    </div>
+    <label class="checkline"><input type="checkbox" id="nsTurbo" checked /><span>⚡ 极速模式（屏蔽全局冗余 Skills / 低推理延迟，提速 5–30 倍）</span></label>
+    <label class="checkline"><input type="checkbox" id="nsWorktree" /><span>开启 Git Worktree 隔离分支（改代码防污染主分支时再勾选）</span></label>
+    <div class="field">
+      <label>模型（可选，留空用默认；极速直连推荐 sensitive-domestic）</label>
+      <input id="nsModel" class="input" placeholder="留空使用默认模型" />
+      <div class="ws-pills">
+        <span class="ws-pill" onclick="document.getElementById('nsModel').value='sensitive-domestic'">⚡ sensitive-domestic (1.1s)</span>
+        <span class="ws-pill" onclick="document.getElementById('nsModel').value='gpt-6.2-sol'">gpt-6.2-sol</span>
+        <span class="ws-pill" onclick="document.getElementById('nsModel').value='qwen3.8-max'">qwen3.8-max</span>
+        <span class="ws-pill" onclick="document.getElementById('nsModel').value='claude-sonnet-5.5-anthropic'">claude-sonnet-5.5</span>
+      </div>
+    </div>
+    <div class="field"><label>初始任务指令（可选，填写则创建后立即开跑）</label><textarea id="nsPrompt" class="input" placeholder="例如：检查单元测试失败原因并修复，最后运行全部测试"></textarea></div>
+    <button class="btn primary" style="width:100%;padding:11px" id="nsSubmitBtn" onclick="createNewSession()">创建并启动</button>
+  </div>
+</div>
+
+<!-- Session Detail Page -->
+<div id="detailPage" class="detail-page hidden">
+  <div class="detail-hdr">
+    <button class="icon-btn" onclick="closeSessionDetail()">← 返回</button>
+    <div class="detail-title">
+      <div class="t" id="dtTitle">Agent 会话</div>
+      <div class="s" id="dtSub"></div>
+    </div>
+    <span id="dtStatus" class="badge">idle</span>
+    <button class="icon-btn" style="color:#fca5a5" onclick="deleteCurrentSession()">删</button>
+  </div>
+  <div class="subtabs">
+    <button class="subtab active" id="subChatBtn" onclick="setDetailMode('chat')">💬 实时输出流</button>
+    <button class="subtab" id="subDiffBtn" onclick="setDetailMode('diff')">📝 Git Diff</button>
+  </div>
+  <div id="chatScroll" class="chat-scroll"></div>
+  <div id="diffPanel" class="hidden" style="flex:1;display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface)">
+      <span id="diffMeta" class="meta">正在读取 Git 变更…</span>
+      <button class="btn sm" onclick="loadCurrentDiff()">刷新 Diff</button>
+    </div>
+    <div id="diffBox" class="diff-box"></div>
+  </div>
+  <div class="composer">
+    <textarea id="chatInput" rows="1" placeholder="输入追问或新指令（自动续接上下文）…"></textarea>
+    <button id="stopBtn" class="btn danger hidden" onclick="stopCurrentSession()">⏹ 停止</button>
+    <button id="sendBtn" class="btn primary" onclick="sendTurn()">发送</button>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const STORE_TOKEN = 'ftc_mobile_token_v1';
+let token = localStorage.getItem(STORE_TOKEN) || '';
+let state = null;
+let es = null;
+let activeTab = 'switch';
+let selectedProvider = 'fast';
+let currentSessionId = null;
+let currentSessionData = null;
+let detailMode = 'chat';
+let toastTimer = null;
+let waitTimer = null;
+let waitStartMs = 0;
+let pendingOptimisticPrompt = null;
+let syncPollTimer = null;
+let syncInFlight = false;
+
+function toast(msg){
+  const el=document.getElementById('toast');
+  el.textContent=msg;el.classList.remove('hidden');
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.add('hidden'),3200);
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+
+async function api(path, opts={}){
+  const headers = Object.assign({'Content-Type':'application/json'}, opts.headers||{});
+  if(token) headers['Authorization'] = 'Bearer ' + token;
+  const resp = await fetch(path, Object.assign({credentials:'same-origin'}, opts, {headers}));
+  let data = null;
+  try { data = await resp.json(); } catch {}
+  if(resp.status === 401){
+    token=''; localStorage.removeItem(STORE_TOKEN);
+    showPairView('会话已失效或已被桌面端撤销，请重新扫码配对。');
+    throw new Error('unauthorized');
+  }
+  if(!resp.ok && data && data.message) throw new Error(data.message);
+  if(!resp.ok) throw new Error('HTTP ' + resp.status);
+  return data;
+}
+
+function showPairView(msg){
+  if(es){try{es.close()}catch{} es=null;}
+  document.getElementById('appView').classList.add('hidden');
+  document.getElementById('detailPage').classList.add('hidden');
+  document.getElementById('pairView').classList.remove('hidden');
+  document.getElementById('pairError').textContent = msg || '';
+}
+
+function showAppView(){
+  document.getElementById('pairView').classList.add('hidden');
+  document.getElementById('appView').classList.remove('hidden');
+}
+
+async function submitPair(autoCode){
+  const code = (autoCode || document.getElementById('pairCodeInput').value || '').trim();
+  const label = (document.getElementById('pairLabelInput').value || '').trim() || guessDeviceName();
+  if(!code){ document.getElementById('pairError').textContent='请输入配对码或 6 位 PIN。'; return; }
+  try{
+    const res = await fetch('/api/pair',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceName:label})});
+    const d = await res.json();
+    if(!res.ok || !d.success){ showPairView(d.message || '配对失败'); return; }
+    if(d.token){ token = d.token; localStorage.setItem(STORE_TOKEN, token); }
+    const u = new URL(location.href);
+    const openSess = u.searchParams.get('session');
+    u.searchParams.delete('pair');
+    history.replaceState({}, '', u.pathname + (u.search || ''));
+    showAppView();
+    toast('✓ 配对成功');
+    await refreshState(false);
+    connectSse();
+    if(openSess){ switchTab('agents'); openSessionDetail(openSess); }
+  }catch(e){ showPairView('配对请求失败：' + e.message); }
+}
+
+function guessDeviceName(){
+  const ua = navigator.userAgent || '';
+  if(/iPhone/i.test(ua)) return 'iPhone';
+  if(/iPad/i.test(ua)) return 'iPad';
+  if(/Android/i.test(ua)) return 'Android 手机';
+  return '移动浏览器';
+}
+
+function switchTab(t){
+  activeTab = t;
+  ['switch','agents','multi','settings'].forEach(k=>{
+    document.getElementById('tab-'+k).classList.toggle('hidden', k!==t);
+    document.querySelector(`.tab-btn[data-tab="${k}"]`).classList.toggle('active', k===t);
+  });
+}
+
+function connectSse(){
+  if(es){try{es.close()}catch{}}
+  const url = token ? ('/api/events?token=' + encodeURIComponent(token)) : '/api/events';
+  es = new EventSource(url);
+  es.onopen = ()=>{
+    document.getElementById('sseDot').classList.remove('off');
+    document.getElementById('connBadge').textContent = '实时在线';
+    document.getElementById('connBadge').className = 'badge ok';
+    if(currentSessionId) syncCurrentSession();
+  };
+  es.onerror = ()=>{
+    document.getElementById('sseDot').classList.add('off');
+    document.getElementById('connBadge').textContent = '重连中';
+    document.getElementById('connBadge').className = 'badge warn';
+  };
+  es.addEventListener('state_changed', ()=> refreshState(false));
+  es.addEventListener('agent_session', ev=>{
+    try{
+      const d = JSON.parse(ev.data);
+      if(state && d.session){ upsertSessionSummary(d.session); renderAgentsTab(); }
+      if(currentSessionId && d.sessionId === currentSessionId && d.session){
+        updateDetailHeader(d.session);
+        if(d.session.status === 'running') ensureSessionSyncPoll();
+      }
+    }catch{}
+  });
+  es.addEventListener('agent_finished', ev=>{
+    try{
+      const d = JSON.parse(ev.data);
+      if(state && d.session){ upsertSessionSummary(d.session); renderAgentsTab(); toast(`🤖 ${d.session.title}：${d.session.status==='completed'?'已完成':'已结束'}`); }
+      if(currentSessionId && d.sessionId === currentSessionId){
+        clearLiveWait();
+        if(d.session) updateDetailHeader(d.session);
+        syncCurrentSession();
+      }
+    }catch{}
+  });
+  es.addEventListener('agent_log', ev=>{
+    try{
+      const d = JSON.parse(ev.data);
+      if(currentSessionId && d.sessionId === currentSessionId && currentSessionData && d.log){
+        applyIncomingLog(d.log);
+      }
+    }catch{}
+  });
+}
+
+function upsertSessionSummary(s){
+  if(!state.agentSessions) state.agentSessions=[];
+  const idx = state.agentSessions.findIndex(x=>x.sessionId===s.sessionId);
+  if(idx>=0) state.agentSessions[idx]=s; else state.agentSessions.unshift(s);
+}
+
+async function refreshState(showToast){
+  try{
+    state = await api(showToast ? '/api/state?force=1' : '/api/state');
+    renderAll();
+    if(showToast) toast('已刷新最新状态');
+  }catch(e){
+    if(e.message!=='unauthorized') toast('刷新失败：'+e.message);
+  }
+}
+
+function barColor(pct, base){
+  if(pct===null||pct===undefined) return base;
+  if(pct<=10) return 'var(--err)';
+  if(pct<30) return 'var(--warn)';
+  return base;
+}
+
+function renderAll(){
+  if(!state) return;
+  renderSwitchTab();
+  renderAgentsTab();
+  renderMultiTab();
+  renderSettingsTab();
+}
+
+function renderSwitchTab(){
+  const ag = state.antigravity;
+  const agPct = ag?.activeQuota?.fiveHourRemainingPercent;
+  const agWk = ag?.activeQuota?.weeklyRemainingPercent;
+  let agHtml = `<div class="card-hdr">
+    <div class="card-title">🪐 Antigravity 反重力</div>
+    <span class="badge ${ag?.isHealthy?'ag':'warn'}">${ag?.isDesktopRunning?'运行中':'未启动'}</span>
+  </div>`;
+  if(ag?.activeAccount){
+    agHtml += `<div style="font-weight:600">${esc(ag.activeAccount.email)} <span class="badge ag">${esc(ag.activeAccount.tier||'FREE')}</span></div>`;
+    agHtml += `<div class="bar-wrap"><div class="bar-fill" style="width:${Math.max(0,Math.min(100,agPct??0))}%;background:${barColor(agPct,'var(--ag)')}"></div></div>`;
+    agHtml += `<div class="meta">5h 剩余：<b>${agPct!=null?Math.round(agPct)+'%':'未知'}</b>${agWk!=null?' · 周剩余：<b>'+Math.round(agWk)+'%</b>':''}</div>`;
+  }else{
+    agHtml += `<div class="meta">当前未登录反重力账号</div>`;
+  }
+  agHtml += `<div class="btn-grid"><button class="btn ag sm" onclick="agSwitchNext()">⚡ 切到最高额度备用号</button></div>`;
+  if(ag?.savedAccounts?.length){
+    agHtml += ag.savedAccounts.map(a=>{
+      const q = a.fiveHourRemainingPercent!=null ? `5h ${Math.round(a.fiveHourRemainingPercent)}%` : '额度未知';
+      return `<div class="row ${a.isSelected?'active':''}">
+        <div class="row-main"><div class="row-title">${esc(a.email)}</div><div class="row-sub">${esc(a.tier||'FREE')} · ${q}${a.isForbidden?' · 受限':''}</div></div>
+        <button class="btn sm ${a.isSelected?'':'ag'}" ${a.isSelected?'disabled':''} onclick="agSwitch('${esc(a.accountKey)}')">${a.isSelected?'当前':'切换'}</button>
+      </div>`;
+    }).join('');
+  }
+  document.getElementById('agCard').innerHTML = agHtml;
+
+  const cx = state.codex;
+  const cxPct = cx?.activeQuota?.fiveHourRemainingPercent;
+  const cxWk = cx?.activeQuota?.weeklyRemainingPercent;
+  let cxHtml = `<div class="card-hdr">
+    <div class="card-title">⚡ OpenAI Codex</div>
+    <span class="badge ${cx?.isHealthy?'ok':'warn'}">${cx?.activeMode==='gateway'?('网关: '+esc(cx.activeProviderId)):(cx?.isDesktopRunning?'账号运行中':'账号模式')}</span>
+  </div>`;
+  if(cx?.activeMode==='chatgpt'){
+    cxHtml += `<div style="font-weight:600">${esc(cx.account?.email || cx.account?.statusText || 'ChatGPT 账号')}</div>`;
+    cxHtml += `<div class="bar-wrap"><div class="bar-fill" style="width:${Math.max(0,Math.min(100,cxPct??0))}%;background:${barColor(cxPct,'var(--cx)')}"></div></div>`;
+    cxHtml += `<div class="meta">5h 剩余：<b>${cxPct!=null?Math.round(cxPct)+'%':'未知'}</b>${cxWk!=null?' · 周剩余：<b>'+Math.round(cxWk)+'%</b>':''} · 模型：${esc(cx.activeModel||'默认')}</div>`;
+  }else{
+    cxHtml += `<div style="font-weight:600">自定义 API 网关：${esc(cx?.activeProviderId||'')}</div><div class="meta">模型：${esc(cx?.activeModel||'默认')}</div>`;
+  }
+  if(cx?.savedAccounts?.length){
+    cxHtml += cx.savedAccounts.map(a=>`<div class="row ${cx.activeMode==='chatgpt'&&a.isSelected?'active':''}">
+      <div class="row-main"><div class="row-title">${esc(a.displayLabel)}</div><div class="row-sub">${a.fiveHourRemainingPercent!=null?('5h '+Math.round(a.fiveHourRemainingPercent)+'%'):'ChatGPT 账号'}</div></div>
+      <button class="btn sm ${cx.activeMode==='chatgpt'&&a.isSelected?'':'cx'}" ${cx.activeMode==='chatgpt'&&a.isSelected?'disabled':''} onclick="codexSwitch('chatgpt',null,'${esc(a.accountKey)}')">${cx.activeMode==='chatgpt'&&a.isSelected?'当前':'切换'}</button>
+    </div>`).join('');
+  }
+  if(cx?.gateways?.length){
+    cxHtml += cx.gateways.map(g=>{
+      const act = cx.activeMode==='gateway' && cx.activeProviderId===g.providerId;
+      return `<div class="row ${act?'active':''}">
+        <div class="row-main"><div class="row-title">网关 · ${esc(g.displayName||g.providerId)}</div><div class="row-sub">${esc(g.statusText||g.baseUrl||'')}</div></div>
+        <button class="btn sm ${act?'':'primary'}" ${act?'disabled':''} onclick="codexSwitch('gateway','${esc(g.providerId)}',null)">${act?'当前':'切网关'}</button>
+      </div>`;
+    }).join('');
+  }
+  document.getElementById('cxCard').innerHTML = cxHtml;
+
+  const u = state.tokenUsage;
+  document.getElementById('usageCard').innerHTML = `<div class="card-hdr"><div class="card-title">📊 Token 用量（近 30 天）</div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div class="row" style="margin:0;flex-direction:column;align-items:flex-start">
+        <div class="meta">Antigravity</div><div style="font-size:17px;font-weight:700;color:#c4b5fd">${esc(u?.antigravity?.totalFormatted||'0')}</div>
+        <div class="meta">${u?.antigravity?.turns||0} 轮 · 命中 ${u?.antigravity?.cacheHitRatePercent!=null?Math.round(u.antigravity.cacheHitRatePercent)+'%':'-'}</div>
+      </div>
+      <div class="row" style="margin:0;flex-direction:column;align-items:flex-start">
+        <div class="meta">Codex</div><div style="font-size:17px;font-weight:700;color:#34d399">${esc(u?.codex?.totalFormatted||'0')}</div>
+        <div class="meta">${u?.codex?.turns||0} 轮 · 命中 ${u?.codex?.cacheHitRatePercent!=null?Math.round(u.codex.cacheHitRatePercent)+'%':'-'}</div>
+      </div>
+    </div>`;
+}
+
+function renderAgentsTab(){
+  const clis = state.agentClis || [];
+  document.getElementById('cliStatusRow').innerHTML = clis.map(c=>
+    `<span class="badge ${c.installed?'ok':'err'}">${c.installed?'●':'○'} ${esc(c.label)}</span>`
+  ).join('');
+
+  const list = state.agentSessions || [];
+  if(!list.length){
+    document.getElementById('sessionsList').innerHTML = `<div class="card" style="text-align:center;padding:24px"><div class="meta">还没有 Agent 托管任务，点右上角「+ 新建任务」即可在手机上启动 Codex / Gemini / Claude Code / DeepSeek Harness。</div></div>`;
+  }else{
+    document.getElementById('sessionsList').innerHTML = list.map(s=>{
+      const stCls = s.status==='running'?'run':s.status==='completed'?'ok':s.status==='failed'?'err':'';
+      const stTxt = {running:'运行中',completed:'已完成',failed:'失败',stopped:'已停止',idle:'就绪'}[s.status]||s.status;
+      const perf = s.lastDurationMs>0 ? (` · ${s.lastFirstTokenMs>0?('首字 '+(s.lastFirstTokenMs/1000).toFixed(1)+'s / '):''}${(s.lastDurationMs/1000).toFixed(1)}s`) : '';
+      return `<div class="card" style="cursor:pointer" onclick="openSessionDetail('${esc(s.sessionId)}')">
+        <div class="card-hdr" style="margin-bottom:5px">
+          <div class="card-title" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</div>
+          <span class="badge ${stCls}">${stTxt}</span>
+        </div>
+        <div class="meta">${esc(s.providerLabel)}${s.turboMode?' · ⚡极速':''}${s.isWorktree?(' · 🌿 '+esc(s.worktreeBranch)):''} · ${s.turnCount} 轮${perf}</div>
+        <div class="row-sub" style="margin-top:6px;color:var(--text)">${esc(s.lastSummary || s.effectiveWorkingDir)}</div>
+      </div>`;
+    }).join('');
+  }
+
+  const agDesk = state.antigravityDesktopSessions || [];
+  let dh = `<div class="card-hdr"><div class="card-title">👀 桌面反重力近期对话（只读监控）</div><span class="badge">${agDesk.length}</span></div>`;
+  if(!agDesk.length) dh += `<div class="meta">暂未发现反重力近期对话日志</div>`;
+  else dh += agDesk.slice(0,5).map(s=>`<div class="row"><div class="row-main"><div class="row-title">${esc(s.title)}</div><div class="row-sub">${esc(s.workspace||'未知目录')} · ${esc(s.updatedLocal)}</div></div></div>`).join('');
+  document.getElementById('agDesktopSessionsCard').innerHTML = dh;
+}
+
+function renderMultiTab(){
+  const list = state.multiInstances || [];
+  let h = `<div class="card-hdr"><div class="card-title">🪟 应用多开实例</div><span class="badge">${list.filter(x=>x.isRunning).length}/${list.length} 运行中</span></div>`;
+  if(!list.length) h += `<div class="meta">暂未创建多开实例，可在桌面端应用多开页签添加。</div>`;
+  else h += list.map(i=>`<div class="row ${i.isRunning?'active':''}">
+    <div class="row-main"><div class="row-title">${esc(i.name)}</div><div class="row-sub">${esc(i.appKind)} · ${esc(i.bindingSummary||'')}${i.isRunning?(' · PID '+i.runningPid):''}</div></div>
+    ${i.isRunning?`<button class="btn sm danger" onclick="multiAction('stop','${esc(i.instanceId)}')">停止</button>`:`<button class="btn sm primary" onclick="multiAction('launch','${esc(i.instanceId)}')">启动</button>`}
+  </div>`).join('');
+  document.getElementById('multiCard').innerHTML = h;
+
+  const wsList = state.recentWorkspaces || [];
+  const rw = document.getElementById('relayWsInput');
+  if(!rw.value && wsList.length) rw.value = wsList[0];
+  document.getElementById('relayWsPills').innerHTML = wsList.slice(0,6).map(w=>
+    `<span class="ws-pill" data-path="${esc(w)}" onclick="document.getElementById('relayWsInput').value=this.dataset.path">${esc(w.split(/[\\/]/).pop()||w)}</span>`
+  ).join('');
+}
+
+function renderSettingsTab(){
+  const info = state.remoteInfo || {};
+  document.getElementById('connInfoCard').innerHTML = `<div class="card-hdr"><div class="card-title">🌐 远程网关信息</div><span class="badge ok">v${esc(info.version||'2.1')}</span></div>
+    <div class="meta">公网隧道：${esc(info.publicUrl||'未开启 Cloudflare 隧道')}</div>
+    <div class="meta" style="margin-top:4px">局域网地址：${esc(info.lanUrl||'仅本机')}</div>
+    <div class="meta" style="margin-top:4px">当前已配对设备数：${info.pairedDeviceCount||0} 台</div>`;
+  document.getElementById('notifyMeta').textContent = info.notifyConfigured
+    ? `已配置推送渠道：${info.notifyChannel}（任务完成与额度归零时自动推送）`
+    : '尚未配置推送 Webhook，请在桌面端「手机远程控制」窗口填入飞书机器人 / Bark / ntfy Webhook 地址。';
+}
+
+async function agSwitch(key){
+  toast('正在切换反重力账号…');
+  try{ const r = await api('/api/ag/switch',{method:'POST',body:JSON.stringify({accountKey:key})}); toast(r.message||'切换完成'); await refreshState(false); }
+  catch(e){ toast('切换失败：'+e.message); }
+}
+async function agSwitchNext(){
+  toast('正在切换到最高额度备用反重力账号…');
+  try{ const r = await api('/api/ag/switch-next',{method:'POST',body:'{}'}); toast(r.message||'切换完成'); await refreshState(false); }
+  catch(e){ toast('切换失败：'+e.message); }
+}
+async function codexSwitch(mode, providerId, accountKey){
+  toast('正在切换 Codex…');
+  try{ const r = await api('/api/codex/switch',{method:'POST',body:JSON.stringify({mode,providerId,accountKey})}); toast(r.message||'切换完成'); await refreshState(false); }
+  catch(e){ toast('切换失败：'+e.message); }
+}
+async function multiAction(act, id){
+  toast(act==='launch'?'正在启动多开实例…':'正在停止多开实例…');
+  try{ const r = await api('/api/multi/'+act,{method:'POST',body:JSON.stringify({instanceId:id})}); toast(r.message||'操作完成'); await refreshState(false); }
+  catch(e){ toast('操作失败：'+e.message); }
+}
+async function runRelayPack(){
+  const workspace = document.getElementById('relayWsInput').value.trim();
+  const prompt = document.getElementById('relayPromptInput').value.trim();
+  if(!workspace){ toast('请填写项目目录'); return; }
+  try{ const r = await api('/api/relay/pack',{method:'POST',body:JSON.stringify({workspace,prompt})}); toast(`✓ 已写入 HANDOFF.md（~${r.estimatedTokens} tokens）`); }
+  catch(e){ toast('打包失败：'+e.message); }
+}
+async function sendTestNotify(){
+  try{ const r = await api('/api/notify/test',{method:'POST',body:'{}'}); toast(r.message||'已发送'); }
+  catch(e){ toast('发送失败：'+e.message); }
+}
+async function logoutDevice(){
+  try{ await api('/api/auth/logout',{method:'POST',body:'{}'}); }catch{}
+  token=''; localStorage.removeItem(STORE_TOKEN);
+  showPairView('已注销本机授权。');
+}
+
+// New session modal
+function openNewSessionModal(preferredProvider){
+  const clis = state?.agentClis || [];
+  if(preferredProvider && clis.some(c=>c.id===preferredProvider && c.installed)) selectedProvider = preferredProvider;
+  else if(!clis.some(c=>c.id===selectedProvider && c.installed)){
+    const first = clis.find(c=>c.installed);
+    if(first) selectedProvider = first.id;
+  }
+  renderProviderPicker();
+  const wsList = state?.recentWorkspaces || [];
+  const wsInput = document.getElementById('nsWs');
+  if(!wsInput.value && wsList.length) wsInput.value = wsList[0];
+  document.getElementById('nsWsPills').innerHTML = wsList.slice(0,8).map(w=>
+    `<span class="ws-pill" data-path="${esc(w)}" onclick="document.getElementById('nsWs').value=this.dataset.path">${esc(w.split(/[\\/]/).pop()||w)}</span>`
+  ).join('');
+  document.getElementById('dirBrowser').classList.add('hidden');
+  document.getElementById('newSessionModal').classList.remove('hidden');
+}
+function closeNewSessionModal(){ document.getElementById('newSessionModal').classList.add('hidden'); }
+function renderProviderPicker(){
+  const clis = state?.agentClis || [];
+  document.getElementById('providerPicker').innerHTML = clis.map(c=>
+    `<div class="cli-chip ${c.id===selectedProvider?'sel':''} ${c.installed?'':'disabled'}" onclick="selectProvider('${esc(c.id)}')">
+      <span style="font-weight:600;font-size:13px">${esc(c.label)}</span>
+      <span class="badge ${c.installed?'ok':'err'}">${c.installed?'就绪':'未装'}</span>
+    </div>`
+  ).join('');
+}
+function selectProvider(id){ selectedProvider=id; renderProviderPicker(); }
+
+async function browseDirs(pathOverride){
+  const p = pathOverride !== undefined ? pathOverride : document.getElementById('nsWs').value.trim();
+  const box = document.getElementById('dirBrowser');
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="meta">正在读取目录…</div>';
+  try{
+    const d = await api('/api/workspaces?browse=' + encodeURIComponent(p));
+    let html = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+      <span class="meta">${esc(d.currentPath||'根目录')}</span>
+      ${d.parentPath?`<button class="btn sm" data-path="${esc(d.parentPath)}" onclick="browseDirs(this.dataset.path)">↑ 上一级</button>`:''}
+    </div>`;
+    html += (d.directories||[]).map(dir=>`<div style="display:flex;justify-content:space-between;padding:5px 4px;border-bottom:1px solid rgba(38,51,77,.4)">
+      <span style="cursor:pointer;flex:1" data-path="${esc(dir.path)}" onclick="browseDirs(this.dataset.path)">📁 ${esc(dir.name)}</span>
+      <button class="btn sm" data-path="${esc(dir.path)}" onclick="pickDir(this.dataset.path)">选中</button>
+    </div>`).join('') || '<div class="meta">无子目录</div>';
+    box.innerHTML = html;
+  }catch(e){ box.innerHTML = `<div class="meta" style="color:var(--err)">${esc(e.message)}</div>`; }
+}
+function pickDir(p){ document.getElementById('nsWs').value=p; document.getElementById('dirBrowser').classList.add('hidden'); }
+
+async function createNewSession(){
+  const workspace = document.getElementById('nsWs').value.trim();
+  const permissionMode = document.getElementById('nsPerm').value;
+  const turboMode = document.getElementById('nsTurbo').checked;
+  const useWorktree = document.getElementById('nsWorktree').checked;
+  const model = document.getElementById('nsModel').value.trim();
+  const initialPrompt = document.getElementById('nsPrompt').value.trim();
+  if(!workspace){ toast('请先选择项目工作目录'); return; }
+  const btn = document.getElementById('nsSubmitBtn');
+  btn.disabled=true; btn.textContent='创建中…';
+  try{
+    const r = await api('/api/agents/sessions',{method:'POST',body:JSON.stringify({provider:selectedProvider,workspace,useWorktree,turboMode,permissionMode,model,initialPrompt})});
+    document.getElementById('nsPrompt').value='';
+    closeNewSessionModal();
+    await refreshState(false);
+    if(r.session?.sessionId){
+      await openSessionDetail(r.session.sessionId);
+      if(initialPrompt && currentSessionData?.status === 'running') showLiveWait();
+    }
+  }catch(e){ toast('创建失败：'+e.message); }
+  finally{ btn.disabled=false; btn.textContent='创建并启动'; }
+}
+
+// Session Detail
+async function openSessionDetail(id){
+  currentSessionId = id;
+  detailMode = 'chat';
+  setDetailMode('chat');
+  document.getElementById('detailPage').classList.remove('hidden');
+  try{
+    const d = await api('/api/agents/sessions/' + encodeURIComponent(id));
+    currentSessionData = d;
+    updateDetailHeader(d);
+    const cs = document.getElementById('chatScroll');
+    cs.innerHTML = '';
+    (d.logs||[]).forEach(appendLogDom);
+    cs.scrollTop = cs.scrollHeight;
+    if(d.status === 'running'){
+      showLiveWait();
+      ensureSessionSyncPoll();
+    }else{
+      clearLiveWait();
+      stopSessionSyncPoll();
+    }
+  }catch(e){ toast('加载会话失败：'+e.message); }
+}
+
+function applyIncomingLog(log){
+  if(!currentSessionData || !log) return;
+  if(log.kind==='user' && pendingOptimisticPrompt && log.text===pendingOptimisticPrompt){
+    pendingOptimisticPrompt = null;
+    const opt = document.getElementById('optimisticUserMsg');
+    if(opt){ opt.removeAttribute('id'); opt.dataset.seq = String(log.seq); }
+    if(!currentSessionData.logs.some(x=>x.seq===log.seq)) currentSessionData.logs.push(log);
+    return;
+  }
+  if(log.kind==='assistant' || log.kind==='stderr') clearLiveWait();
+  const idx = currentSessionData.logs.findIndex(x=>x.seq===log.seq);
+  if(idx >= 0){
+    if(currentSessionData.logs[idx].text !== log.text){
+      currentSessionData.logs[idx] = log;
+      updateExistingLogDom(log);
+    }
+  }else{
+    currentSessionData.logs.push(log);
+    appendLogDom(log);
+  }
+  const cs = document.getElementById('chatScroll');
+  cs.scrollTop = cs.scrollHeight;
+}
+
+function ensureSessionSyncPoll(){
+  if(syncPollTimer) return;
+  syncPollTimer = setInterval(()=>{
+    if(!currentSessionId) { stopSessionSyncPoll(); return; }
+    syncCurrentSession();
+  }, 800);
+}
+
+function stopSessionSyncPoll(){
+  if(syncPollTimer){ clearInterval(syncPollTimer); syncPollTimer = null; }
+}
+
+async function syncCurrentSession(){
+  if(!currentSessionId || syncInFlight) return;
+  syncInFlight = true;
+  try{
+    const logs = currentSessionData?.logs || [];
+    const lastSeq = logs.length > 0 ? logs[logs.length-1].seq : 0;
+    const d = await api('/api/agents/sessions/' + encodeURIComponent(currentSessionId) + (lastSeq > 0 ? ('?afterSeq=' + lastSeq) : ''));
+    if(!currentSessionId || d.sessionId !== currentSessionId) return;
+    if(!currentSessionData) currentSessionData = Object.assign({}, d, {logs:[]});
+    currentSessionData.status = d.status;
+    currentSessionData.turnCount = d.turnCount;
+    currentSessionData.lastSummary = d.lastSummary;
+    updateDetailHeader(d);
+    (d.logs||[]).forEach(applyIncomingLog);
+    if(d.status !== 'running'){
+      clearLiveWait();
+      stopSessionSyncPoll();
+      refreshState(false);
+    }
+  }catch{}
+  finally{ syncInFlight = false; }
+}
+
+function updateDetailHeader(s){
+  document.getElementById('dtTitle').textContent = s.title || s.sessionId;
+  document.getElementById('dtSub').textContent = `${s.providerLabel}${s.isWorktree?' · 🌿 '+s.worktreeBranch:''} · ${s.effectiveWorkingDir}`;
+  const st = document.getElementById('dtStatus');
+  st.textContent = {running:'运行中',completed:'已完成',failed:'失败',stopped:'已停止',idle:'就绪'}[s.status]||s.status;
+  st.className = 'badge ' + (s.status==='running'?'run':s.status==='completed'?'ok':s.status==='failed'?'err':'');
+  const running = s.status==='running';
+  document.getElementById('stopBtn').classList.toggle('hidden', !running);
+  document.getElementById('sendBtn').disabled = running;
+}
+
+function summarizeCollapsedTitle(log){
+  const t = (log.text || '').trim();
+  if(log.kind === 'thinking'){
+    const first = t.split('\n')[0].slice(0, 48);
+    return `💭 思考过程 (${t.length} 字)${first ? ' · ' + first : ''}`;
+  }
+  const firstLine = t.split('\n')[0].slice(0, 66);
+  return firstLine || '🔧 工具调用';
+}
+
+function appendLogDom(log){
+  const cs = document.getElementById('chatScroll');
+  const waitEl = document.getElementById('liveWaitPill');
+  const el = document.createElement('div');
+  el.className = 'msg ' + (log.kind || 'assistant');
+  if(log.seq) el.dataset.seq = String(log.seq);
+  if(log.kind === 'tool' || log.kind === 'thinking'){
+    el.innerHTML = `<details><summary><span>▸ ${esc(summarizeCollapsedTitle(log))}</span><span style="color:var(--muted);font-size:10.5px">展开</span></summary><div class="d-body">${esc(log.text||'')}</div></details>`;
+  }else{
+    el.textContent = log.text || '';
+  }
+  if(waitEl) cs.insertBefore(el, waitEl); else cs.appendChild(el);
+  return el;
+}
+
+function updateExistingLogDom(log){
+  const el = document.querySelector(`#chatScroll .msg[data-seq="${log.seq}"]`);
+  if(!el){ appendLogDom(log); return; }
+  if(log.kind === 'tool' || log.kind === 'thinking'){
+    const body = el.querySelector('.d-body');
+    const sum = el.querySelector('summary span');
+    if(body) body.textContent = log.text || '';
+    if(sum) sum.textContent = '▸ ' + summarizeCollapsedTitle(log);
+  }else{
+    el.textContent = log.text || '';
+  }
+}
+
+function showLiveWait(){
+  clearLiveWait();
+  waitStartMs = performance.now();
+  const cs = document.getElementById('chatScroll');
+  const w = document.createElement('div');
+  w.id = 'liveWaitPill';
+  w.className = 'live-wait';
+  w.innerHTML = '<span class="dot"></span><span id="liveWaitTxt">⚡ 正在连接模型，等待首字… 0.0s</span>';
+  cs.appendChild(w);
+  cs.scrollTop = cs.scrollHeight;
+  waitTimer = setInterval(()=>{
+    const el = document.getElementById('liveWaitTxt');
+    if(!el){ clearLiveWait(); return; }
+    el.textContent = `⚡ 等待首字流式返回… ${((performance.now()-waitStartMs)/1000).toFixed(1)}s`;
+  }, 100);
+}
+
+function clearLiveWait(){
+  if(waitTimer){ clearInterval(waitTimer); waitTimer = null; }
+  const w = document.getElementById('liveWaitPill');
+  if(w) w.remove();
+}
+
+function closeSessionDetail(){
+  clearLiveWait();
+  stopSessionSyncPoll();
+  pendingOptimisticPrompt = null;
+  currentSessionId = null;
+  currentSessionData = null;
+  document.getElementById('detailPage').classList.add('hidden');
+}
+
+function setDetailMode(mode){
+  detailMode = mode;
+  document.getElementById('subChatBtn').classList.toggle('active', mode==='chat');
+  document.getElementById('subDiffBtn').classList.toggle('active', mode==='diff');
+  document.getElementById('chatScroll').classList.toggle('hidden', mode!=='chat');
+  document.getElementById('diffPanel').classList.toggle('hidden', mode!=='diff');
+  if(mode==='diff') loadCurrentDiff();
+}
+
+async function loadCurrentDiff(){
+  if(!currentSessionId) return;
+  document.getElementById('diffMeta').textContent = '正在读取 Git 变更…';
+  try{
+    const d = await api('/api/agents/sessions/' + encodeURIComponent(currentSessionId) + '/diff');
+    if(!d.isGitRepo){
+      document.getElementById('diffMeta').textContent = d.error || '非 Git 仓库';
+      document.getElementById('diffBox').textContent = '';
+      return;
+    }
+    document.getElementById('diffMeta').textContent = `分支：${d.branch} · ${d.statusShort ? d.statusShort.split('\n').length + ' 处变更' : '工作区干净'}`;
+    const raw = (d.statusShort ? ('# git status\n' + d.statusShort + '\n\n') : '') + (d.unifiedDiff || '(暂无代码 diff)');
+    document.getElementById('diffBox').innerHTML = raw.split('\n').map(line=>{
+      if(line.startsWith('+++')||line.startsWith('---')||line.startsWith('diff --git')||line.startsWith('# ')) return `<span class="d-hdr">${esc(line)}</span>`;
+      if(line.startsWith('@@')) return `<span class="d-hunk">${esc(line)}</span>`;
+      if(line.startsWith('+')) return `<span class="d-add">${esc(line)}</span>`;
+      if(line.startsWith('-')) return `<span class="d-del">${esc(line)}</span>`;
+      return `<span>${esc(line)}\n</span>`;
+    }).join('');
+  }catch(e){ document.getElementById('diffMeta').textContent = '读取失败：' + e.message; }
+}
+
+async function sendTurn(){
+  if(!currentSessionId) return;
+  const box = document.getElementById('chatInput');
+  const prompt = box.value.trim();
+  if(!prompt) return;
+  box.value = '';
+  // 0ms optimistic render + live stopwatch
+  pendingOptimisticPrompt = prompt;
+  const optEl = appendLogDom({kind:'user', text:prompt});
+  optEl.id = 'optimisticUserMsg';
+  showLiveWait();
+  document.getElementById('sendBtn').disabled = true;
+  document.getElementById('stopBtn').classList.remove('hidden');
+  try{
+    await api('/api/agents/sessions/' + encodeURIComponent(currentSessionId) + '/send', {method:'POST',body:JSON.stringify({prompt})});
+    ensureSessionSyncPoll();
+  }catch(e){
+    clearLiveWait();
+    pendingOptimisticPrompt = null;
+    optEl.remove();
+    document.getElementById('sendBtn').disabled = false;
+    document.getElementById('stopBtn').classList.add('hidden');
+    toast('发送失败：'+e.message);
+    box.value = prompt;
+  }
+}
+
+async function stopCurrentSession(){
+  if(!currentSessionId) return;
+  try{ const r = await api('/api/agents/sessions/' + encodeURIComponent(currentSessionId) + '/stop', {method:'POST',body:'{}'}); toast(r.message||'已停止'); }
+  catch(e){ toast('停止失败：'+e.message); }
+}
+
+async function deleteCurrentSession(){
+  if(!currentSessionId) return;
+  if(!confirm('确定删除该会话并清理其隔离 Git Worktree（不会影响主分支）？')) return;
+  try{
+    const r = await api('/api/agents/sessions/' + encodeURIComponent(currentSessionId) + '/delete', {method:'POST',body:'{"removeWorktree":true}'});
+    toast(r.message||'已删除');
+    closeSessionDetail();
+    await refreshState(false);
+  }catch(e){ toast('删除失败：'+e.message); }
+}
+
+document.getElementById('chatInput').addEventListener('keydown', e=>{
+  if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendTurn(); }
+});
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState === 'visible' && !document.getElementById('appView').classList.contains('hidden')){
+    refreshState(false);
+    if(currentSessionId) syncCurrentSession();
+    if(!es || es.readyState === 2) connectSse();
+  }
+});
+
+// Bootstrap
+(async function init(){
+  const params = new URLSearchParams(location.search);
+  const pairCode = params.get('pair');
+  const openSess = params.get('session');
+  if(pairCode){
+    await submitPair(pairCode);
+    return;
+  }
+  try{
+    await api('/api/auth/me');
+    showAppView();
+    await refreshState(false);
+    connectSse();
+    if(openSess){ switchTab('agents'); openSessionDetail(openSess); }
+  }catch{
+    showPairView();
+  }
+})();
+</script>
+</body>
+</html>

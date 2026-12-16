@@ -121,6 +121,8 @@ internal static class Program
                   FtcSwitcher.exe --multi-list                       列出已配置的多开实例及运行状态
                   FtcSwitcher.exe --multi-launch <instance-id>       启动或置顶指定多开实例
                   FtcSwitcher.exe --multi-stop <instance-id>         停止指定多开实例
+                  --- 手机远程控制 (Orca 模式) ---
+                  FtcSwitcher.exe --mobile-serve [--port 8790] [--tunnel] 启动手机远程控制网关并输出配对码与访问地址
                 """);
             return 0;
         }
@@ -243,6 +245,34 @@ internal static class Program
             srv.SetMountedWorkspaces([options.GeminiMcpServeWorkspace]);
             var (ok, msg) = srv.Start(options.GeminiMcpPort ?? settings.GeminiMcpPort);
             WriteJson(w, new { success = ok, message = msg, endpoint = srv.LocalEndpointUrl, workspaces = srv.GetMountedWorkspaces() });
+            if (!ok) return 1;
+            using var stopCts = new CancellationTokenSource();
+            Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopCts.Cancel(); };
+            try { await Task.Delay(Timeout.Infinite, stopCts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { }
+            return 0;
+        }
+
+        if (options.MobileServe)
+        {
+            using var agents = new MobileAgentSessionManager(options.AppDataRoot, options.CodexHome);
+            using var srv = new MobileRemoteServer(settings, agents, options.CodexHome, options.AntigravityHome, options.AppDataRoot);
+            var (ok, msg) = srv.Start(options.GeminiMcpPort ?? settings.MobileRemotePort, allowLan: settings.MobileRemoteAllowLan);
+            string? tunnelMsg = null;
+            if (ok && options.MobileTunnel)
+            {
+                var (_, tm) = srv.StartCloudflareTunnel();
+                tunnelMsg = tm;
+                var deadline = DateTime.UtcNow.AddSeconds(12);
+                while (string.IsNullOrWhiteSpace(srv.PublicTunnelUrl) && DateTime.UtcNow < deadline && srv.IsTunnelRunning)
+                    await Task.Delay(250).ConfigureAwait(false);
+            }
+            WriteJson(w, new
+            {
+                success = ok, message = msg, tunnelMessage = tunnelMsg,
+                localUrl = srv.LocalUrl, lanUrl = srv.LanUrl, publicUrl = srv.PublicTunnelUrl,
+                pairingUrl = srv.GetPairingUrl(), pairingPin = srv.PairingPin,
+                agentClis = MobileAgentSessionManager.DetectInstalledAgents().Select(c => new { c.Id, c.Label, c.Installed })
+            });
             if (!ok) return 1;
             using var stopCts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stopCts.Cancel(); };
@@ -446,6 +476,8 @@ internal sealed class CliOptions
     public string? UsageSource { get; private set; }
     public string? UsageRange { get; private set; }
     public string? AntigravityDataDir { get; private set; }
+    public bool MobileServe { get; private set; }
+    public bool MobileTunnel { get; private set; }
 
     public bool IsCliCommand => ShowHelp || StatusOnly || Toggle || RepairSessions || CheckQuotaFailover
         || !string.IsNullOrWhiteSpace(SwitchTarget) || !string.IsNullOrWhiteSpace(ImportAuthPath)
@@ -453,7 +485,7 @@ internal sealed class CliOptions
         || ImportCockpitAll || AgImportCockpit || CodexImportCockpit
         || !string.IsNullOrWhiteSpace(AgSwitchTarget) || !string.IsNullOrWhiteSpace(AgImportToken)
         || !string.IsNullOrWhiteSpace(GeminiRelayPackWorkspace) || !string.IsNullOrWhiteSpace(GeminiRelayCliWorkspace) || !string.IsNullOrWhiteSpace(GeminiMcpServeWorkspace)
-        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId) || TokenUsage;
+        || MultiList || !string.IsNullOrWhiteSpace(MultiLaunchId) || !string.IsNullOrWhiteSpace(MultiStopId) || TokenUsage || MobileServe;
 
     public static CliOptions Parse(IReadOnlyList<string> args)
     {
@@ -509,6 +541,8 @@ internal sealed class CliOptions
                 case "--source": o.UsageSource = Next(); break;
                 case "--range": o.UsageRange = Next(); break;
                 case "--ag-data-dir": o.AntigravityDataDir = Next(); break;
+                case "--mobile-serve": o.MobileServe = true; break;
+                case "--tunnel": o.MobileTunnel = true; break;
             }
         }
         return o;

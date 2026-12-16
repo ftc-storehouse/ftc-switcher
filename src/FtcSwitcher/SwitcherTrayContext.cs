@@ -21,7 +21,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private readonly WinEventWindowTracker _winEventTracker;
 
     private readonly ToolStripMenuItem _codexHeaderItem, _quickToggleCodexItem, _codexAccountsSubMenu, _gatewaysRootItem;
-    private readonly ToolStripMenuItem _agHeaderItem, _agAccountsSubMenu, _geminiRelayMenuItem, _multiInstanceMenuItem;
+    private readonly ToolStripMenuItem _agHeaderItem, _agAccountsSubMenu, _geminiRelayMenuItem, _multiInstanceMenuItem, _mobileRemoteMenuItem, _toggleBadgeStyleMenuItem;
     private readonly ToolStripMenuItem _autoRestartMenuItem, _autoFailoverMenuItem, _showCodexBadgeMenuItem, _showAgBadgeMenuItem, _startupMenuItem;
 
     private readonly System.Windows.Forms.Timer _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer;
@@ -30,7 +30,11 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private FileSystemWatcher? _sessionsWatcher;
 
     private readonly GeminiWebMcpServer _geminiMcpServer = new();
+    private readonly MobileAgentSessionManager _mobileAgents;
+    private readonly MobileRemoteServer _mobileRemoteServer;
     private GeminiRelayForm? _geminiRelayForm;
+    private MobileRemoteForm? _mobileRemoteForm;
+    private StyleStudioForm? _styleStudioForm;
     private TokenUsageForm? _tokenUsageForm;
     private AccountManagerForm? _accountManagerForm;
     private readonly object _usageCacheLock = new();
@@ -62,9 +66,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _appDataOverride = appDataOverride;
         _antigravityHomeOverride = antigravityHomeOverride;
         _settings = SwitcherSettings.Load(_appDataOverride);
+        _palette = SwitcherPalette.FromSettings(_settings);
         _lastModeOrAccountSwitchUtc = _settings.LastAccountOrModeSwitchUtc ?? DateTime.UtcNow.AddHours(-6);
         _ = _badgeForm.Handle;
         _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        _mobileAgents = new MobileAgentSessionManager(_appDataOverride, _codexHomeOverride);
+        _mobileRemoteServer = new MobileRemoteServer(_settings, _mobileAgents, _codexHomeOverride, _antigravityHomeOverride, _appDataOverride,
+            onDesktopStateMutated: () => { _uiContext.Post(_ => _ = RefreshAllStatusesAsync(probeNetwork: false), null); return Task.CompletedTask; });
+        _mobileRemoteServer.StatusChanged += (_, _) => _uiContext.Post(_ => SyncUiFromStatus(), null);
         _menu.Font = UiTypography.CreatePointFont(9.5f);
         _popupMenu.Font = UiTypography.CreatePointFont(9.5f);
 
@@ -80,6 +89,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _agAccountsSubMenu = LazySubMenu("反重力账号切换 / 管理", PopulateAntigravityAccountMenuItems);
         _geminiRelayMenuItem = MenuItem("⚡ 反重力 → Gemini 额度接力台…", () => OpenGeminiRelayDialog(false));
         _multiInstanceMenuItem = MenuItem("🚀 应用多开管理器…", OpenMultiInstanceManager);
+        _mobileRemoteMenuItem = MenuItem("📱 手机远程控制 (Orca 模式)…", OpenMobileRemoteDialog);
+        _toggleBadgeStyleMenuItem = MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 悬浮窗切回胶囊横条" : "🔮 悬浮窗切为可爱悬浮球", ToggleBadgeStyle);
 
         _autoRestartMenuItem = CheckItem("Codex 切换后自动重启桌面端", _settings.AutoRestartDesktop, v => { _settings.AutoRestartDesktop = v; _settings.TrySave(_appDataOverride); SyncFlyout(); });
         _autoFailoverMenuItem = CheckItem("额度为 0 时自动切换可用账号", _settings.AutoFailoverOnQuotaZero && _settings.AutoFailoverAntigravityOnQuotaZero, v => { _settings.AutoFailoverOnQuotaZero = _settings.AutoFailoverAntigravityOnQuotaZero = v; _settings.TrySave(_appDataOverride); SyncFlyout(); });
@@ -90,6 +101,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _menu.Items.AddRange(new ToolStripItem[]
         {
             MenuItem("打开 FTC Switcher 主面板…", ShowFlyoutAtBestAnchor),
+            MenuItem("🎨 外观与悬浮球样式工坊…", OpenStyleStudioDialog),
+            _toggleBadgeStyleMenuItem,
+            _mobileRemoteMenuItem,
             MenuItem("🗂 账号管理中心 (总览卡片)…", () => OpenAccountManagerDialog(_flyoutForm.ActiveTab == FlyoutSectionTab.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity)),
             MenuItem("📊 Token 使用量统计…", () => OpenTokenUsageDialog(_flyoutForm.ActiveTab == FlyoutSectionTab.Codex ? TokenUsageSourceFilter.Codex : TokenUsageSourceFilter.Antigravity, _settings.TokenUsageRange)),
             _multiInstanceMenuItem,
@@ -175,6 +189,12 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _ = RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true);
         TriggerTokenUsageRefreshInBackground(force: false);
         _ = RunWakePipeServerAsync(_cts.Token);
+        if (_settings.MobileRemoteAutoStart)
+        {
+            var (mOk, _) = _mobileRemoteServer.Start();
+            if (mOk && GeminiRelayService.ResolveCloudflaredExecutable() is not null)
+                _mobileRemoteServer.StartCloudflareTunnel();
+        }
     }
 
     private void WireBadgeAndFlyoutEvents()
@@ -186,6 +206,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _flyoutForm.ShowAnchored(_badgeForm.Bounds);
         };
         _badgeForm.BadgeRightClicked += (_, pt) => _menu.Show(pt);
+        _badgeForm.ToggleStyleRequested += (_, _) => ToggleBadgeStyle();
         _badgeForm.BadgeDragCompleted += (_, topLeft) =>
         {
             if (_currentHostWindow is null) return;
@@ -208,6 +229,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             if (tab == FlyoutSectionTab.MultiInstance) _ = RefreshInstancesAsync();
             SyncUiFromStatus();
         };
+        _flyoutForm.ToggleBadgeStyleRequested += (_, _) => ToggleBadgeStyle();
+        _flyoutForm.StyleStudioRequested += (_, _) => OpenStyleStudioDialog();
+        _flyoutForm.MobileRemoteRequested += (_, _) => OpenMobileRemoteDialog();
         _flyoutForm.AccountManagerRequested += (_, plat) => OpenAccountManagerDialog(plat);
         _flyoutForm.RefreshRequested += async (_, _) =>
         {
@@ -353,22 +377,25 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         if (_settings.ShowWindowBadge && CodexDesktopController.TryGetForegroundOrRetainedCodexWindow(retainedCx, out var cxHost))
         {
+            var cxPct = (_codexStatus?.ActiveQuota ?? CodexQuotaService.GetCachedQuota(_codexStatus?.Account.SelectedAccountKey))?.EffectiveFiveHourRemainingPercent;
             AttachBadge(SwitcherAppTarget.Codex, cxHost,
                 _codexStatus?.Config.ActiveMode ?? CodexModeKind.ChatGptAccount,
                 _codexStatus?.BadgeShortText,
                 _codexStatus?.IsCurrentModeHealthy ?? true,
-                CodexDesktopController.CalculateBadgeLocation(cxHost, _badgeForm.Size, _settings),
+                cxPct,
                 updateBadge: _codexStatus is not null);
             return;
         }
 
         if (_settings.ShowAntigravityBadge && AntigravityDesktopController.TryGetForegroundOrRetainedAntigravityWindow(retainedAg, out var agHost))
         {
+            var agQ = _agStatus?.ActiveQuota ?? (_agStatus?.ActiveAccount is { } act ? AntigravityQuotaService.GetCachedQuota(act.AccountKey) ?? act.PersistedQuota : null);
+            var agPct = agQ?.EffectiveFiveHourRemainingPercent ?? agQ?.EffectivePrimaryRemainingPercent;
             AttachBadge(SwitcherAppTarget.Antigravity, agHost,
                 CodexModeKind.ChatGptAccount,
                 _agStatus?.BadgeShortText ?? "反重力 · 检测中",
                 _agStatus?.IsHealthy ?? false,
-                AntigravityDesktopController.CalculateBadgeLocation(agHost, _badgeForm.Size, _settings),
+                agPct,
                 updateBadge: true);
             return;
         }
@@ -377,12 +404,16 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (_badgeForm.Visible) _badgeForm.Hide();
     }
 
-    private void AttachBadge(SwitcherAppTarget app, CodexHostWindow host, CodexModeKind mode, string? text, bool healthy, Point nextLoc, bool updateBadge)
+    private void AttachBadge(SwitcherAppTarget app, CodexHostWindow host, CodexModeKind mode, string? text, bool healthy, double? quotaPercent, bool updateBadge)
     {
         _attachedBadgeApp = app;
         _currentHostWindow = host;
         if (updateBadge && text is not null)
-            _badgeForm.UpdateState(mode, text, healthy, _isSwitching, _palette, host.Dpi, app);
+            _badgeForm.UpdateState(mode, text, healthy, _isSwitching, _palette, host.Dpi, app,
+                _settings.BadgeStyle, _settings.OrbMascot, quotaPercent, _settings.UiWindowOpacityPercent);
+        var nextLoc = app == SwitcherAppTarget.Antigravity
+            ? AntigravityDesktopController.CalculateBadgeLocation(host, _badgeForm.Size, _settings)
+            : CodexDesktopController.CalculateBadgeLocation(host, _badgeForm.Size, _settings);
         if (_badgeForm.Location != nextLoc)
             CodexDesktopController.MoveTopMostNoActivate(_badgeForm.Handle, nextLoc.X, nextLoc.Y);
         if (!_badgeForm.Visible) _badgeForm.Show();
@@ -648,11 +679,13 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _lastAgLiveQuotaProbeUtc = DateTime.UtcNow;
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("反重力额度受限 · 已自动切换备用账号", fo.Message, ToolTipIcon.Info, 4500);
+                if (_settings.MobileNotifyOnQuotaZero) _ = _mobileRemoteServer.SendNotificationAsync("⚡ 反重力额度归零 · 已自动切号", fo.Message, MobileNotifyLevel.Warning);
             }
             else if (fo.Triggered)
             {
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("反重力额度受限", fo.Message, ToolTipIcon.Warning, 4500);
+                if (_settings.MobileNotifyOnQuotaZero) _ = _mobileRemoteServer.SendNotificationAsync("⚠️ 反重力额度耗尽（无可用备用号）", fo.Message, MobileNotifyLevel.Error);
                 if (_settings.AutoOpenGeminiRelayOnQuotaZero && DateTime.UtcNow - _lastGeminiRelayAutoOpenUtc >= TimeSpan.FromMinutes(15))
                 {
                     _lastGeminiRelayAutoOpenUtc = DateTime.UtcNow;
@@ -689,6 +722,70 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         var prev = form.TopMost;
         try { form.TopMost = true; form.BringToFront(); form.Activate(); if (form.IsHandleCreated) _ = SetForegroundWindow(form.Handle); }
         finally { form.TopMost = prev; }
+    }
+
+    private void ToggleBadgeStyle()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        _settings.BadgeStyle = _settings.BadgeStyle == BadgeVisualMode.CuteOrb ? BadgeVisualMode.PillBar : BadgeVisualMode.CuteOrb;
+        _settings.TrySave(_appDataOverride);
+        ApplyStyleSettingsChanged();
+    }
+
+    private void OpenStyleStudioDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_styleStudioForm is not { IsDisposed: false })
+                {
+                    var f = new StyleStudioForm(_settings, _palette, ApplyStyleSettingsChanged, _appDataOverride);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_styleStudioForm, f)) _styleStudioForm = null; SyncUiFromStatus(); };
+                    _styleStudioForm = f;
+                }
+                var target = _styleStudioForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开外观样式工坊失败：{ex.Message}"); }
+            return 0;
+        });
+    }
+
+    private void ApplyStyleSettingsChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        _palette = SwitcherPalette.FromSettings(_settings);
+        _toggleBadgeStyleMenuItem.Text = _settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 悬浮窗切回胶囊横条" : "🔮 悬浮窗切为可爱悬浮球";
+        if (_tokenUsageForm is { IsDisposed: false }) _tokenUsageForm.UpdatePalette(_palette);
+        if (_accountManagerForm is { IsDisposed: false }) _accountManagerForm.UpdatePalette(_palette);
+        SyncUiFromStatus();
+    }
+
+    private void OpenMobileRemoteDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_mobileRemoteForm is not { IsDisposed: false })
+                {
+                    var f = new MobileRemoteForm(_settings, _palette, _mobileRemoteServer, _appDataOverride);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_mobileRemoteForm, f)) _mobileRemoteForm = null; SyncUiFromStatus(); };
+                    _mobileRemoteForm = f;
+                }
+                var target = _mobileRemoteForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开手机远程控制失败：{ex.Message}"); NotifyBalloon("手机远程控制打开失败", ex.Message, ToolTipIcon.Error, 4000); }
+            return 0;
+        });
     }
 
     private void OpenGeminiRelayDialog(bool autoTriggered)
@@ -1019,8 +1116,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _settings.TrySave(_appDataOverride);
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("Codex 额度受限 · 已自动切换", fo.Message, ToolTipIcon.Info, 4500);
+                if (_settings.MobileNotifyOnQuotaZero) _ = _mobileRemoteServer.SendNotificationAsync("⚡ Codex 额度归零 · 已自动切换", fo.Message, MobileNotifyLevel.Warning);
             }
-            else if (fo.Triggered) { SyncUiFromStatus(fo.Message); NotifyBalloon("Codex 额度受限", fo.Message, ToolTipIcon.Warning, 4500); }
+            else if (fo.Triggered)
+            {
+                SyncUiFromStatus(fo.Message);
+                NotifyBalloon("Codex 额度受限", fo.Message, ToolTipIcon.Warning, 4500);
+                if (_settings.MobileNotifyOnQuotaZero) _ = _mobileRemoteServer.SendNotificationAsync("⚠️ Codex 额度耗尽", fo.Message, MobileNotifyLevel.Error);
+            }
             else SyncUiFromStatus();
         }
         catch (Exception ex) { _isSwitching = false; SyncUiFromStatus($"自动切换失败：{ex.Message}"); }
@@ -1281,10 +1384,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        _palette = SwitcherPalette.Current();
-        if (_tokenUsageForm is { IsDisposed: false }) _tokenUsageForm.UpdatePalette(_palette);
-        if (_accountManagerForm is { IsDisposed: false }) _accountManagerForm.UpdatePalette(_palette);
-        SyncUiFromStatus();
+        ApplyStyleSettingsChanged();
     }
 
     private void ShowFlyoutAtBestAnchor()
@@ -1321,16 +1421,20 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         var running = _instances.Count(i => i.IsRunning);
         _multiInstanceMenuItem.Text = running > 0 ? $"🚀 应用多开管理器 ({running} 运行中)…" : "🚀 应用多开管理器…";
         _geminiRelayMenuItem.Text = _geminiMcpServer.IsRunning ? $"⚡ 反重力 → Gemini 额度接力台 (MCP:{_geminiMcpServer.Port} 运行中)…" : "⚡ 反重力 → Gemini 额度接力台…";
+        _mobileRemoteMenuItem.Text = _mobileRemoteServer.IsRunning
+            ? (_mobileRemoteServer.IsTunnelRunning ? $"📱 手机远程控制 (公网隧道运行中)…" : $"📱 手机远程控制 (:{_mobileRemoteServer.Port} 运行中)…")
+            : "📱 手机远程控制 (Orca 模式)…";
 
         SyncFlyout(feedback);
         if (_accountManagerForm is { IsDisposed: false }) _accountManagerForm.RefreshState(_agStatus, _codexStatus, feedback);
+        _mobileRemoteServer.NotifyStateChanged();
         TrackHostWindow();
     }
 
     private void SyncFlyout(string? feedback = null)
     {
         var (cxU, agU) = GetCachedFlyoutUsage(_settings.TokenUsageRange);
-        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances, cxU, agU);
+        _flyoutForm.BindState(_codexStatus, _settings, _palette, _isSwitching, feedback, _agStatus, _instances, cxU, agU, _mobileRemoteServer.IsRunning);
     }
 
     private async Task RunWakePipeServerAsync(CancellationToken token)
@@ -1370,8 +1474,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _menu.Dispose();
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
-            foreach (Form? f in new Form?[] { _geminiRelayForm, _tokenUsageForm, _accountManagerForm })
+            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm })
                 try { f?.Close(); f?.Dispose(); } catch { }
+            _mobileRemoteServer.Dispose();
+            _mobileAgents.Dispose();
             _geminiMcpServer.Dispose();
             _cts.Dispose();
         }

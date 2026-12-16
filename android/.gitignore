@@ -1,0 +1,10 @@
+# Local build artifacts and signing secrets
+local.properties
+.gradle/
+build/
+app/build/
+keystore/
+release/
+*.apk
+*.jks
+*.keystore

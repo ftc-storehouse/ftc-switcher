@@ -11,9 +11,13 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 {
     private enum HoverZone
     {
-        None, AccountManager, Refresh, TabCodex, TabAntigravity, TabMultiInstance,
-        Card1, Card1Action, Card2, Card2Action, UsageRangePill, UsageStrip, CheckRow1, CheckRow2, FooterLeft, FooterRight
+        None, OrbToggle, StyleStudio, MobileRemote, AccountManager, Refresh,
+        TabCodex, TabAntigravity, TabMultiInstance,
+        Card1, Card1Action, Card2, Card2Action,
+        UsageRangePill, UsageStrip, CheckRow1, CheckRow2, FooterLeft, FooterRight
     }
+
+    private readonly ToolTip _toolTip = new() { InitialDelay = 280, ReshowDelay = 120, AutoPopDelay = 4000 };
 
     private FlyoutSectionTab _activeTab = FlyoutSectionTab.Codex;
     private SwitcherStatusReport? _codexStatus;
@@ -21,12 +25,15 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     private TokenUsageRangePreset _usageRange = TokenUsageRangePreset.Days30;
     private TokenUsageSummaryReport? _codexUsage, _agUsage;
     private IReadOnlyList<MultiInstanceRuntimeView> _instances = [];
-    private string? _selectedGatewayId, _bannerFeedback;
-    private bool _isBusy, _suppressAutoClose;
+    private string? _selectedGatewayId, _bannerFeedback, _lastTooltip;
+    private bool _isBusy, _suppressAutoClose, _mobileRemoteRunning;
     private bool _codexAutoRestartChecked = true, _codexAutoFailoverChecked = true, _agAutoRestartChecked = true, _agAutoFailoverChecked = true;
+    private BadgeVisualMode _badgeStyle = BadgeVisualMode.PillBar;
+    private UiCornerStyle _cornerStyle = UiCornerStyle.CuteRound;
 
-    // Preserved private fields (inspected by automated layout & hit-test suite)
-    private Rectangle _accountManagerRect, _refreshRect, _tabBarRect, _tabCodexRect, _tabAgRect, _tabMultiRect;
+    // Preserved private fields (also inspected by automated layout & hit-test suite)
+    private Rectangle _orbToggleRect, _styleStudioRect, _mobileRemoteRect, _accountManagerRect, _refreshRect;
+    private Rectangle _tabBarRect, _tabCodexRect, _tabAgRect, _tabMultiRect;
     private Rectangle _statusBoxRect, _card1Rect, _card1ActionRect, _card2Rect, _card2ActionRect;
     private Rectangle _usageStripRect, _usageDetailLinkRect, _check1Rect, _check2Rect, _footerLeftRect, _footerRightRect;
     private readonly (TokenUsageRangePreset Value, string Label, Rectangle Rect)[] _usageRangePills = new (TokenUsageRangePreset, string, Rectangle)[5];
@@ -40,14 +47,17 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
-        DragHeaderHeight = 0;
-        FallbackCornerRadius = 10;
+        DragHeaderHeight = 0; // Custom header drag handled cleanly in OnMouseDown
+        FallbackCornerRadius = 16;
         AllowEscapeClose = false;
-        Size = new Size(436, 408);
+        Size = new Size(336, 366);
     }
 
     public FlyoutSectionTab ActiveTab => _activeTab;
 
+    public event EventHandler? ToggleBadgeStyleRequested;
+    public event EventHandler? StyleStudioRequested;
+    public event EventHandler? MobileRemoteRequested;
     public event EventHandler<AccountManagerPlatform>? AccountManagerRequested;
     public event EventHandler? RefreshRequested;
     public event EventHandler<FlyoutSectionTab>? ActiveTabChanged;
@@ -82,6 +92,8 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private int Dpi => DeviceDpi > 0 ? DeviceDpi : 96;
     private Font F(double px, bool bold = false) => UiPaintCache.PixelFont(px, bold, Dpi);
+    private int CardR => ScalePx(UiStyleMetrics.CardRadius(_cornerStyle));
+    private int BtnR => ScalePx(UiStyleMetrics.ButtonRadius(_cornerStyle));
 
     public void SelectTab(FlyoutSectionTab tab, bool notify = false)
     {
@@ -104,16 +116,21 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         AntigravityStatusReport? antigravityStatus = null,
         IReadOnlyList<MultiInstanceRuntimeView>? instances = null,
         TokenUsageSummaryReport? codexUsage = null,
-        TokenUsageSummaryReport? agUsage = null)
+        TokenUsageSummaryReport? agUsage = null,
+        bool mobileRemoteRunning = false)
     {
         _codexStatus = codexStatus;
         if (antigravityStatus is not null) _agStatus = antigravityStatus;
         if (instances is not null) _instances = instances;
+        _mobileRemoteRunning = mobileRemoteRunning;
         _usageRange = settings.TokenUsageRange;
         _codexUsage = codexUsage ?? (_codexUsage?.Range == _usageRange ? _codexUsage : null);
         _agUsage = agUsage ?? (_agUsage?.Range == _usageRange ? _agUsage : null);
         Palette = palette;
         _isBusy = isBusy;
+        _badgeStyle = settings.BadgeStyle;
+        _cornerStyle = settings.CornerStyle;
+        FallbackCornerRadius = UiStyleMetrics.CardRadius(_cornerStyle);
         _codexAutoRestartChecked = settings.AutoRestartDesktop;
         _codexAutoFailoverChecked = settings.AutoFailoverOnQuotaZero;
         _agAutoRestartChecked = settings.AutoRestartAntigravity;
@@ -129,6 +146,8 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         }
 
         BackColor = palette.Surface;
+        var targetOpacity = Math.Clamp(settings.UiWindowOpacityPercent, 75, 100) / 100.0;
+        if (Math.Abs(Opacity - targetOpacity) > 0.005) Opacity = targetOpacity;
         if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         ApplyDpiLayout();
         Invalidate();
@@ -174,53 +193,69 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
     private void ApplyDpiLayout()
     {
-        int w = ScalePx(436), pad = ScalePx(18), gap = ScalePx(11), y = pad;
-        _refreshRect = new Rectangle(w - pad - ScalePx(76), y + ScalePx(1), ScalePx(76), ScalePx(28));
-        _accountManagerRect = new Rectangle(_refreshRect.Left - ScalePx(82), y + ScalePx(1), ScalePx(76), ScalePx(28));
-        y += ScalePx(40);
+        int w = ScalePx(336), pad = ScalePx(13), gap = ScalePx(8), y = ScalePx(11);
+        int innerW = w - 2 * pad;
 
-        _tabBarRect = new Rectangle(pad, y, w - 2 * pad, ScalePx(36));
-        int inner = ScalePx(4), tabW = (_tabBarRect.Width - 2 * inner) / 3, tabH = _tabBarRect.Height - 2 * inner;
-        _tabCodexRect = new Rectangle(_tabBarRect.Left + inner, _tabBarRect.Top + inner, tabW, tabH);
-        _tabAgRect = new Rectangle(_tabCodexRect.Right, _tabBarRect.Top + inner, tabW, tabH);
-        _tabMultiRect = new Rectangle(_tabAgRect.Right, _tabBarRect.Top + inner, _tabBarRect.Right - inner - _tabAgRect.Right, tabH);
-        y += ScalePx(46);
+        // Top compact header with 4 crisp circular/rounded icon buttons
+        int hdrBtnSz = ScalePx(26), hdrGap = ScalePx(5);
+        _refreshRect = new Rectangle(w - pad - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
+        _mobileRemoteRect = new Rectangle(_refreshRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
+        _styleStudioRect = new Rectangle(_mobileRemoteRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
+        _orbToggleRect = new Rectangle(_styleStudioRect.Left - hdrGap - hdrBtnSz, y, hdrBtnSz, hdrBtnSz);
+        y += hdrBtnSz + ScalePx(8);
 
-        _statusBoxRect = new Rectangle(pad, y, w - 2 * pad, ScalePx(58));
-        y += ScalePx(58) + gap;
+        // Sleek compact segmented tab bar
+        _tabBarRect = new Rectangle(pad, y, innerW, ScalePx(28));
+        int tIn = ScalePx(3), tabW = (_tabBarRect.Width - 2 * tIn) / 3, tabH = _tabBarRect.Height - 2 * tIn;
+        _tabCodexRect = new Rectangle(_tabBarRect.Left + tIn, _tabBarRect.Top + tIn, tabW, tabH);
+        _tabAgRect = new Rectangle(_tabCodexRect.Right, _tabBarRect.Top + tIn, tabW, tabH);
+        _tabMultiRect = new Rectangle(_tabAgRect.Right, _tabBarRect.Top + tIn, _tabBarRect.Right - tIn - _tabAgRect.Right, tabH);
+        y += _tabBarRect.Height + gap;
 
-        int cardH = ScalePx(78);
-        _card1Rect = new Rectangle(pad, y, w - 2 * pad, cardH);
-        _card1ActionRect = new Rectangle(_card1Rect.Right - ScalePx(98), _card1Rect.Top + ScalePx(11), ScalePx(86), ScalePx(26));
-        y += cardH + gap;
+        // Hero Circular Quota Ring Card (same comfortable height across all 3 tabs so ring labels never collide)
+        int heroH = ScalePx(148);
+        _card1Rect = new Rectangle(pad, y, innerW, heroH);
+        _statusBoxRect = new Rectangle(pad, y, innerW, ScalePx(30));
+        _card1ActionRect = new Rectangle(_card1Rect.Right - ScalePx(68), _card1Rect.Top + ScalePx(7), ScalePx(60), ScalePx(22));
+        y += heroH + gap;
 
-        _card2Rect = new Rectangle(pad, y, w - 2 * pad, cardH);
-        var showC2Act = _activeTab == FlyoutSectionTab.MultiInstance || (_activeTab == FlyoutSectionTab.Codex && (_codexStatus?.Config.CustomProviders.Count ?? 0) > 1);
-        _card2ActionRect = showC2Act ? new Rectangle(_card2Rect.Right - ScalePx(98), _card2Rect.Top + ScalePx(11), ScalePx(86), ScalePx(26)) : Rectangle.Empty;
-        y += cardH + gap;
+        // 4-Column Compact Quick Action Button Dock ("其他功能都做成按钮")
+        int tileGap = ScalePx(6);
+        int tileW = (innerW - tileGap * 3) / 4;
+        int tileH = ScalePx(48);
+        _accountManagerRect = new Rectangle(pad, y, tileW, tileH);
+        _card2Rect = new Rectangle(_accountManagerRect.Right + tileGap, y, tileW, tileH);
+        _footerLeftRect = new Rectangle(_card2Rect.Right + tileGap, y, tileW, tileH);
+        _footerRightRect = new Rectangle(_footerLeftRect.Right + tileGap, y, w - pad - (_footerLeftRect.Right + tileGap), tileH);
+
+        var showCycleCorner = (_activeTab == FlyoutSectionTab.Codex && (_codexStatus?.Config.CustomProviders.Count ?? 0) > 1)
+            || _activeTab == FlyoutSectionTab.MultiInstance;
+        _card2ActionRect = showCycleCorner
+            ? new Rectangle(_card2Rect.Right - ScalePx(19), _card2Rect.Top + ScalePx(2), ScalePx(17), ScalePx(17))
+            : Rectangle.Empty;
+        y += tileH + gap;
 
         if (_activeTab == FlyoutSectionTab.MultiInstance)
         {
             _usageStripRect = _usageDetailLinkRect = _check1Rect = _check2Rect = Rectangle.Empty;
             Array.Clear(_usageRangePills);
-            y += ScalePx(2);
         }
         else
         {
-            var stripH = ScalePx(58);
-            _usageStripRect = new Rectangle(pad, y, w - 2 * pad, stripH);
+            // Compact Token Usage Pill Strip
+            int stripH = ScalePx(48);
+            _usageStripRect = new Rectangle(pad, y, innerW, stripH);
             LayoutUsageStripRangePills();
-            y += stripH + ScalePx(9);
-            int chH = ScalePx(28);
-            _check1Rect = new Rectangle(pad, y, w - 2 * pad, chH); y += chH + ScalePx(4);
-            _check2Rect = new Rectangle(pad, y, w - 2 * pad, chH); y += chH + ScalePx(10);
+            y += stripH + ScalePx(7);
+
+            // Compact side-by-side Toggle Chips
+            int chGap = ScalePx(6), chH = ScalePx(25), halfCh = (innerW - chGap) / 2;
+            _check1Rect = new Rectangle(pad, y, halfCh, chH);
+            _check2Rect = new Rectangle(pad + halfCh + chGap, y, innerW - halfCh - chGap, chH);
+            y += chH + ScalePx(11);
         }
 
-        int btnGap = ScalePx(10), halfW = (w - 2 * pad - btnGap) / 2, btnH = ScalePx(36);
-        _footerLeftRect = new Rectangle(pad, y, halfW, btnH);
-        _footerRightRect = new Rectangle(pad + halfW + btnGap, y, w - 2 * pad - halfW - btnGap, btnH);
-        y += btnH + pad;
-
+        if (_activeTab == FlyoutSectionTab.MultiInstance) y += ScalePx(4);
         if (Width != w || Height != y) Size = new Size(w, y);
     }
 
@@ -228,23 +263,26 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
     {
         var defs = new (TokenUsageRangePreset V, string L, int W)[]
         {
-            (TokenUsageRangePreset.Today, "今天", 38), (TokenUsageRangePreset.Days7, "7天", 34),
-            (TokenUsageRangePreset.Days30, "30天", 40), (TokenUsageRangePreset.Month, "本月", 38),
-            (TokenUsageRangePreset.All, "全部", 38)
+            (TokenUsageRangePreset.Today, "今天", 34), (TokenUsageRangePreset.Days7, "7天", 30),
+            (TokenUsageRangePreset.Days30, "30天", 35), (TokenUsageRangePreset.Month, "本月", 34),
+            (TokenUsageRangePreset.All, "全部", 34)
         };
-        int px = _usageStripRect.Left + ScalePx(13), py = _usageStripRect.Top + ScalePx(6), ph = ScalePx(21), gap = ScalePx(4);
+        int px = _usageStripRect.Left + ScalePx(10), py = _usageStripRect.Top + ScalePx(5), ph = ScalePx(18), gap = ScalePx(3);
         for (var i = 0; i < defs.Length; i++)
         {
             var pw = ScalePx(defs[i].W);
             _usageRangePills[i] = (defs[i].V, defs[i].L, new Rectangle(px, py, pw, ph));
             px += pw + gap;
         }
-        var dw = ScalePx(72);
-        _usageDetailLinkRect = new Rectangle(_usageStripRect.Right - dw - ScalePx(10), py, dw, ph);
+        var dw = ScalePx(52);
+        _usageDetailLinkRect = new Rectangle(_usageStripRect.Right - dw - ScalePx(8), py, dw, ph);
     }
 
     private Rectangle ZoneBounds(HoverZone z) => z switch
     {
+        HoverZone.OrbToggle => _orbToggleRect,
+        HoverZone.StyleStudio => _styleStudioRect,
+        HoverZone.MobileRemote => _mobileRemoteRect,
         HoverZone.AccountManager => _accountManagerRect,
         HoverZone.Refresh => _refreshRect,
         HoverZone.TabCodex or HoverZone.TabAntigravity or HoverZone.TabMultiInstance => _tabBarRect,
@@ -270,10 +308,13 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         if (_tabAgRect.Contains(pt)) return HoverZone.TabAntigravity;
         if (_tabMultiRect.Contains(pt)) return HoverZone.TabMultiInstance;
         if (_isBusy) return HoverZone.None;
-        if (_accountManagerRect.Contains(pt)) return HoverZone.AccountManager;
+        if (_orbToggleRect.Contains(pt)) return HoverZone.OrbToggle;
+        if (_styleStudioRect.Contains(pt)) return HoverZone.StyleStudio;
+        if (_mobileRemoteRect.Contains(pt)) return HoverZone.MobileRemote;
         if (_refreshRect.Contains(pt)) return HoverZone.Refresh;
         if (_card1ActionRect.Contains(pt)) return HoverZone.Card1Action;
         if (_card1Rect.Contains(pt)) return HoverZone.Card1;
+        if (_accountManagerRect.Contains(pt)) return HoverZone.AccountManager;
         if (!_card2ActionRect.IsEmpty && _card2ActionRect.Contains(pt)) return HoverZone.Card2Action;
         if (_card2Rect.Contains(pt)) return _activeTab == FlyoutSectionTab.Codex && GetSelectedGateway() is null ? HoverZone.None : HoverZone.Card2;
         if (!_usageStripRect.IsEmpty && _usageStripRect.Contains(pt)) return HitTestUsageRangePill(pt) >= 0 ? HoverZone.UsageRangePill : HoverZone.UsageStrip;
@@ -292,6 +333,28 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         return -1;
     }
 
+    private string? TooltipForZone(HoverZone z) => z switch
+    {
+        HoverZone.OrbToggle => _badgeStyle == BadgeVisualMode.CuteOrb ? "切换为精致胶囊横条" : "切换为可爱悬浮球",
+        HoverZone.StyleStudio => "外观样式工坊（主题配色 / 萌宠悬浮球 / 圆角透明度）",
+        HoverZone.MobileRemote => _mobileRemoteRunning ? "手机远程控制（服务运行中）" : "打开手机远程控制",
+        HoverZone.Refresh => "刷新全部账号与实时额度",
+        HoverZone.Card2Action => _activeTab == FlyoutSectionTab.Codex ? "轮换下一个自定义网关" : "选择多开账号",
+        HoverZone.CheckRow1 => "切换账号后自动重启运行中的桌面客户端",
+        HoverZone.CheckRow2 => _activeTab == FlyoutSectionTab.Codex ? "5小时额度为 0 时自动切备用号或网关" : "额度 0% 自动切备用号，无号可切时唤起 Gemini 接力",
+        _ => null
+    };
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        // Allow smooth dragging of the compact flyout itself from its header title area or empty margins!
+        var z = HitTestZone(e.Location);
+        if (z == HoverZone.None && e.Y < _tabBarRect.Top)
+            BeginWindowDrag();
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
@@ -301,7 +364,13 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         var prev = _hoverZone;
         _hoverZone = next;
         _hoveredUsageRangeIndex = nextIdx;
-        Cursor = next != HoverZone.None ? Cursors.Hand : Cursors.Default;
+        Cursor = next != HoverZone.None ? Cursors.Hand : (e.Y < _tabBarRect.Top ? Cursors.SizeAll : Cursors.Default);
+        var tip = TooltipForZone(next);
+        if (!string.Equals(tip, _lastTooltip, StringComparison.Ordinal))
+        {
+            _lastTooltip = tip;
+            _toolTip.SetToolTip(this, tip ?? string.Empty);
+        }
         InvalidateZone(prev);
         InvalidateZone(next);
     }
@@ -338,6 +407,9 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
             }
             return;
         }
+        if (z == HoverZone.OrbToggle) { ToggleBadgeStyleRequested?.Invoke(this, EventArgs.Empty); return; }
+        if (z == HoverZone.StyleStudio) { StyleStudioRequested?.Invoke(this, EventArgs.Empty); return; }
+        if (z == HoverZone.MobileRemote) { MobileRemoteRequested?.Invoke(this, EventArgs.Empty); return; }
         if (z == HoverZone.AccountManager) { AccountManagerRequested?.Invoke(this, _activeTab == FlyoutSectionTab.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity); return; }
         if (z == HoverZone.Refresh) { RefreshRequested?.Invoke(this, EventArgs.Empty); return; }
 
@@ -409,18 +481,28 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.FillRectangle(UiPaintCache.Brush(Palette.Surface), clip);
         if (!DwmRoundedApplied)
-            UiPaintCache.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), Color.Transparent, Palette.Border, ScalePx(10), Math.Max(1f, Dpi / 96f));
+            UiPaintCache.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), Color.Transparent, Palette.Border, CardR, Math.Max(1f, Dpi / 96f));
 
-        var pad = ScalePx(18);
-        var headerAccent = _activeTab switch { FlyoutSectionTab.Codex => Palette.AccentAccount, FlyoutSectionTab.Antigravity => Palette.AccentAntigravity, _ => Palette.AccentGateway };
+        var pad = ScalePx(13);
+        var accent = _activeTab switch { FlyoutSectionTab.Codex => Palette.AccentAccount, FlyoutSectionTab.Antigravity => Palette.AccentAntigravity, _ => Palette.AccentGateway };
+
+        // Top compact draggable header
         if (clip.Top < _tabBarRect.Top)
         {
-            var title = _activeTab switch { FlyoutSectionTab.Codex => "FTC Switcher · Codex", FlyoutSectionTab.Antigravity => "FTC Switcher · 反重力", _ => "FTC Switcher · 应用多开" };
-            UiPaintCache.DrawRounded(g, new Rectangle(pad, pad + ScalePx(6), ScalePx(4), ScalePx(18)), headerAccent, Color.Transparent, ScalePx(2));
-            UiTypography.DrawCrispText(g, title, F(15.5, true), new Rectangle(pad + ScalePx(10), pad, _accountManagerRect.Left - pad - ScalePx(16), ScalePx(30)),
+            var title = _activeTab switch { FlyoutSectionTab.Codex => "FTC · Codex", FlyoutSectionTab.Antigravity => "FTC · 反重力", _ => "FTC · 多开" };
+            var dotSz = ScalePx(8);
+            var dy = ScalePx(11) + (ScalePx(26) - dotSz) / 2;
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(46, accent)), pad - ScalePx(2), dy - ScalePx(2), dotSz + ScalePx(4), dotSz + ScalePx(4));
+            g.FillEllipse(UiPaintCache.Brush(accent), pad, dy, dotSz, dotSz);
+
+            UiTypography.DrawCrispText(g, title, F(13.5, true), new Rectangle(pad + dotSz + ScalePx(7), ScalePx(11), Math.Max(30, _orbToggleRect.Left - pad - dotSz - ScalePx(11)), ScalePx(26)),
                 Palette.TextPrimary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            DrawPillButton(g, _accountManagerRect, "账号管理", F(12, true), _hoverZone == HoverZone.AccountManager, accentOutline: true);
-            DrawPillButton(g, _refreshRect, _isBusy ? "处理中…" : "刷新状态", F(12), _hoverZone == HoverZone.Refresh, accentOutline: false);
+
+            DrawHeaderIconBtn(g, _orbToggleRect, _hoverZone == HoverZone.OrbToggle, _badgeStyle == BadgeVisualMode.CuteOrb, accent,
+                (gr, r, c) => { if (_badgeStyle == BadgeVisualMode.CuteOrb) UiIcons.Pill(gr, r, c); else UiIcons.Orb(gr, r, c); });
+            DrawHeaderIconBtn(g, _styleStudioRect, _hoverZone == HoverZone.StyleStudio, false, accent, UiIcons.PaletteBrush);
+            DrawHeaderIconBtn(g, _mobileRemoteRect, _hoverZone == HoverZone.MobileRemote, _mobileRemoteRunning, Palette.HealthyDot, UiIcons.MobilePhone, showLiveDot: _mobileRemoteRunning);
+            DrawHeaderIconBtn(g, _refreshRect, _hoverZone == HoverZone.Refresh, _isBusy, accent, UiIcons.Refresh);
         }
 
         if (clip.IntersectsWith(_tabBarRect)) DrawSegmentedTabBar(g);
@@ -430,6 +512,20 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         else PaintMultiInstanceSection(g, clip);
     }
 
+    private void DrawHeaderIconBtn(Graphics g, Rectangle rect, bool hovered, bool active, Color accent, Action<Graphics, Rectangle, Color> drawIcon, bool showLiveDot = false)
+    {
+        var bg = active ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground);
+        var border = active || hovered ? Color.FromArgb(active ? 140 : 95, accent) : Palette.Border;
+        UiPaintCache.DrawRounded(g, rect, bg, border, ScalePx(8), Math.Max(1f, Dpi / 96f));
+        var iconC = active || hovered ? accent : Palette.TextSecondary;
+        drawIcon(g, rect, iconC);
+        if (showLiveDot)
+        {
+            var d = ScalePx(5);
+            g.FillEllipse(UiPaintCache.Brush(Palette.HealthyDot), rect.Right - d - ScalePx(2), rect.Top + ScalePx(2), d, d);
+        }
+    }
+
     private void DrawSegmentedTabBar(Graphics g)
     {
         var track = Palette.GetTrackBackground();
@@ -437,162 +533,248 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         var running = _instances.Count(i => i.IsRunning);
         DrawTabPill(g, _tabCodexRect, "Codex", _activeTab == FlyoutSectionTab.Codex, _hoverZone == HoverZone.TabCodex, Palette.AccentAccount, _codexStatus?.IsCurrentModeHealthy ?? true, track);
         DrawTabPill(g, _tabAgRect, "反重力", _activeTab == FlyoutSectionTab.Antigravity, _hoverZone == HoverZone.TabAntigravity, Palette.AccentAntigravity, _agStatus?.IsHealthy ?? false, track);
-        DrawTabPill(g, _tabMultiRect, running > 0 ? $"应用多开 ({running})" : "应用多开", _activeTab == FlyoutSectionTab.MultiInstance, _hoverZone == HoverZone.TabMultiInstance, Palette.AccentGateway, running > 0, track);
+        DrawTabPill(g, _tabMultiRect, running > 0 ? $"多开 ({running})" : "多开", _activeTab == FlyoutSectionTab.MultiInstance, _hoverZone == HoverZone.TabMultiInstance, Palette.AccentGateway, running > 0, track);
     }
 
     private void DrawTabPill(Graphics g, Rectangle rect, string label, bool active, bool hovered, Color accent, bool healthy, Color trackBg)
     {
         var bg = active ? accent : (hovered ? Palette.CardHover : trackBg);
         if (active || hovered) UiPaintCache.DrawRounded(g, rect, bg, Color.Transparent, ScalePx(7));
-        var font = F(12, active);
-        var dotSz = ScalePx(6);
+        var font = F(11.5, active);
+        var dotSz = ScalePx(5);
         var textSz = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-        var sx = rect.Left + Math.Max(ScalePx(6), (rect.Width - (dotSz + ScalePx(6) + textSz.Width)) / 2);
+        var sx = rect.Left + Math.Max(ScalePx(5), (rect.Width - (dotSz + ScalePx(5) + textSz.Width)) / 2);
         g.FillEllipse(UiPaintCache.Brush(active ? Color.White : (healthy ? accent : Palette.WarningDot)), sx, rect.Top + (rect.Height - dotSz) / 2, dotSz, dotSz);
-        var tb = new Rectangle(sx + dotSz + ScalePx(6), rect.Top, Math.Max(10, rect.Right - (sx + dotSz + ScalePx(6)) - ScalePx(2)), rect.Height);
+        var tb = new Rectangle(sx + dotSz + ScalePx(5), rect.Top, Math.Max(10, rect.Right - (sx + dotSz + ScalePx(5)) - ScalePx(2)), rect.Height);
         UiTypography.DrawCrispText(g, label, font, tb, active ? Color.White : Palette.TextSecondary, bg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
-    private void PaintStatusBox(Graphics g, string line1, string line2, bool healthy)
+    // ==================== Hero Circular Quota Ring Card ====================
+
+    private void PaintHeroRingCardChrome(Graphics g, Color accent, bool healthy, string title, string? pillTag, string actionText)
     {
-        UiPaintCache.DrawRounded(g, _statusBoxRect, Palette.CardBackground, Palette.Border, ScalePx(10), Math.Max(1f, Dpi / 96f));
+        var hoverCard = _hoverZone == HoverZone.Card1;
+        var bg = Palette.CardBackground;
+        var border = hoverCard ? SwitcherPalette.BlendColor(Palette.Border, accent, 0.65) : Palette.Border;
+        UiPaintCache.DrawRounded(g, _card1Rect, bg, border, CardR, Math.Max(1f, Dpi / 96f));
+
+        // Top mini account strip inside the hero card
         var dot = healthy ? Palette.HealthyDot : Palette.WarningDot;
-        UiPaintCache.DrawRounded(g, new Rectangle(_statusBoxRect.Left + ScalePx(5), _statusBoxRect.Top + ScalePx(10), ScalePx(3), _statusBoxRect.Height - ScalePx(20)), dot, Color.Transparent, ScalePx(2));
-        int dSz = ScalePx(8), dx = _statusBoxRect.Left + ScalePx(17), dy = _statusBoxRect.Top + ScalePx(14), halo = ScalePx(3);
-        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(44, dot)), dx - halo, dy - halo, dSz + halo * 2, dSz + halo * 2);
+        int dSz = ScalePx(7), dx = _card1Rect.Left + ScalePx(11), dy = _card1Rect.Top + ScalePx(15);
+        g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(46, dot)), dx - ScalePx(2), dy - ScalePx(2), dSz + ScalePx(4), dSz + ScalePx(4));
         g.FillEllipse(UiPaintCache.Brush(dot), dx, dy, dSz, dSz);
-        UiTypography.DrawCrispText(g, line1, F(13.5, true), new Rectangle(_statusBoxRect.Left + ScalePx(33), _statusBoxRect.Top + ScalePx(7), _statusBoxRect.Width - ScalePx(44), ScalePx(23)),
-            Palette.TextPrimary, Palette.CardBackground, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-        UiTypography.DrawCrispText(g, line2, F(12), new Rectangle(_statusBoxRect.Left + ScalePx(17), _statusBoxRect.Top + ScalePx(32), _statusBoxRect.Width - ScalePx(28), ScalePx(20)),
-            _bannerFeedback is not null ? Palette.AccentGateway : Palette.TextSecondary, Palette.CardBackground, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+        // Action pill button ("切换 ▾")
+        var actHover = _hoverZone == HoverZone.Card1Action;
+        var actBg = actHover ? Palette.GetSoftTint(accent) : Palette.GetTrackBackground();
+        UiPaintCache.DrawRounded(g, _card1ActionRect, actBg, actHover ? accent : Palette.Border, ScalePx(7));
+        UiTypography.DrawCrispText(g, actionText, F(11, true), _card1ActionRect, actHover ? accent : Palette.TextPrimary, actBg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        int rightLim = _card1ActionRect.Left - ScalePx(6);
+        if (!string.IsNullOrWhiteSpace(pillTag))
+        {
+            var tf = F(10, true);
+            var tw = TextRenderer.MeasureText(pillTag, tf, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10);
+            var tagRect = new Rectangle(rightLim - tw, _card1Rect.Top + ScalePx(9), tw, ScalePx(18));
+            var tagBg = Palette.GetSoftTint(accent);
+            UiPaintCache.DrawRounded(g, tagRect, tagBg, Color.FromArgb(70, accent), ScalePx(6));
+            UiTypography.DrawCrispText(g, pillTag, tf, tagRect, accent, tagBg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            rightLim = tagRect.Left - ScalePx(5);
+        }
+
+        var displayTitle = _bannerFeedback ?? title;
+        UiTypography.DrawCrispText(g, displayTitle, F(12, true),
+            new Rectangle(dx + dSz + ScalePx(7), _card1Rect.Top + ScalePx(7), Math.Max(30, rightLim - (dx + dSz + ScalePx(7))), ScalePx(22)),
+            _bannerFeedback is not null ? Palette.AccentGateway : Palette.TextPrimary, bg,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+        // Subtle hair divider
+        g.DrawLine(UiPaintCache.Pen(Color.FromArgb(Palette.IsDark ? 55 : 42, Palette.Border)),
+            _card1Rect.Left + ScalePx(10), _card1Rect.Top + ScalePx(34), _card1Rect.Right - ScalePx(10), _card1Rect.Top + ScalePx(34));
     }
 
-    private void PaintCodexSection(Graphics g, Rectangle clip)
+    private void PaintRingsRow(Graphics g, IReadOnlyList<(double? Pct, string Center, string Title, string? Sub, Color Accent)> rings)
     {
-        if (clip.IntersectsWith(_statusBoxRect))
-            PaintStatusBox(g, BuildCodexPrimaryStatusLine(), _bannerFeedback ?? BuildCodexSecondaryDiagnosticLine(), _codexStatus?.IsCurrentModeHealthy ?? false);
+        if (rings.Count == 0) return;
+        var track = Palette.IsDark ? Color.FromArgb(44, 52, 70) : Color.FromArgb(228, 235, 244);
+        int areaTop = _card1Rect.Top + ScalePx(40);
+        int count = rings.Count;
+        float dia = ScalePx(count >= 3 ? 62 : 66);
+        float stroke = Math.Max(4.6f, (count >= 3 ? 5.2f : 5.6f) * Dpi / 96f);
+        float slotW = (_card1Rect.Width - ScalePx(16)) / (float)count;
+        float startX = _card1Rect.Left + ScalePx(8);
 
-        if (clip.IntersectsWith(_card1Rect))
+        for (var i = 0; i < count; i++)
         {
-            var accActive = _codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount;
-            var pct = (_codexStatus?.ActiveQuota ?? CodexQuotaService.GetCachedQuota(_codexStatus?.Account.SelectedAccountKey))?.EffectiveFiveHourRemainingPercent;
-            DrawModeCard(g, _card1Rect, "ChatGPT 登录账号", BuildCodexAccountCardSubtitle(), accActive ? "当前使用" : "点击切换",
-                accActive, _hoverZone == HoverZone.Card1, Palette.AccentAccount, _card1ActionRect.Width + ScalePx(8), pct);
-            DrawPillButton(g, _card1ActionRect, "切换账号 ▾", F(12), _hoverZone == HoverZone.Card1Action, false);
+            var r = rings[i];
+            var rx = startX + i * slotW + (slotW - dia) / 2f;
+            var ringColor = UiRings.QuotaToneColor(r.Pct, r.Accent, Palette);
+            UiRings.DrawQuotaRing(g, new RectangleF(rx, areaTop, dia, dia), r.Pct, ringColor, track, Palette.CardBackground, r.Center, r.Title, r.Sub, Palette, Dpi, stroke);
         }
-
-        if (clip.IntersectsWith(_card2Rect))
-        {
-            var gw = GetSelectedGateway();
-            var gwActive = _codexStatus?.Config.ActiveMode == CodexModeKind.CustomGateway && (_selectedGatewayId is null || string.Equals(_codexStatus.Config.ActiveProviderId, _selectedGatewayId, StringComparison.OrdinalIgnoreCase));
-            DrawModeCard(g, _card2Rect,
-                gw is not null ? $"自定义网关 · {gw.DisplayName} ({gw.ProviderId})" : "自定义 API 网关 (未配置)",
-                gw is not null ? $"{gw.BaseUrl ?? "默认地址"} · {gw.StatusText}" : "请在 ~/.codex/config.toml 中配置 [model_providers.<id>]",
-                gwActive ? "当前使用" : (gw is not null ? "点击切换" : "不可用"),
-                gwActive, _hoverZone == HoverZone.Card2, Palette.AccentGateway, _card2ActionRect.IsEmpty ? 0 : _card2ActionRect.Width + ScalePx(8));
-            if (!_card2ActionRect.IsEmpty) DrawPillButton(g, _card2ActionRect, "换网关 ↻", F(12), _hoverZone == HoverZone.Card2Action, false);
-        }
-
-        if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _codexUsage, Palette.AccentAccount);
-        if (clip.IntersectsWith(_check1Rect)) DrawCheckboxRow(g, _check1Rect, "切换后自动重启运行中的 Codex 桌面端", _codexAutoRestartChecked);
-        if (clip.IntersectsWith(_check2Rect)) DrawCheckboxRow(g, _check2Rect, "5小时额度为 0 时自动切换可用账号或网关", _codexAutoFailoverChecked);
-
-        var hiLogin = _codexStatus is { Account.HasVaultBackup: false, Account.IsLoggedIn: false } or { Account.IsExpired: true } or { Account.HasRefreshToken: false };
-        if (clip.IntersectsWith(_footerLeftRect)) DrawPillButton(g, _footerLeftRect, "浏览器登录账号", F(12.5), _hoverZone == HoverZone.FooterLeft, hiLogin);
-        if (clip.IntersectsWith(_footerRightRect)) DrawPillButton(g, _footerRightRect, _codexStatus?.IsDesktopRunning == true ? "重启 Codex 桌面端" : "启动 Codex 桌面端", F(12.5), _hoverZone == HoverZone.FooterRight, false);
     }
+
+    // ==================== Sections ====================
 
     private void PaintAntigravitySection(Graphics g, Rectangle clip)
     {
         var active = _agStatus?.ActiveAccount;
-        var hint = _agStatus switch
-        {
-            { CanSwitchToSavedAccount: true } => "已保存授权凭据，点击账号卡片切换到本机客户端",
-            { HasSavedRefreshToken: true } => "访问令牌待刷新，若来自 Cockpit Tools，请刷新后重新导入",
-            _ => "点击待授权打开 Google OAuth 授权，完成后自动写入凭据"
-        };
-
-        if (clip.IntersectsWith(_statusBoxRect))
-        {
-            var l1 = active is null ? "反重力尚未导入账号" : $"所选账号：{active.Email}" + (string.IsNullOrWhiteSpace(active.SubscriptionTier) ? "" : $" · {active.SubscriptionTier}");
-            var l2 = active is not null && _agStatus?.HasUsableLocalCredential != true ? hint
-                : _agStatus?.IsDesktopRunning == true ? $"{_agStatus.ClientLabel} 运行中 · 共 {_agStatus.SavedAccounts.Count} 个已存账号"
-                : $"{_agStatus?.ClientLabel ?? "反重力客户端"} 未启动 · 共 {_agStatus?.SavedAccounts.Count ?? 0} 个已存账号";
-            PaintStatusBox(g, l1, _bannerFeedback ?? l2, _agStatus?.IsHealthy ?? false);
-        }
+        var hasUsable = _agStatus?.HasUsableLocalCredential == true;
+        var accent = Palette.AccentAntigravity;
 
         if (clip.IntersectsWith(_card1Rect))
         {
-            var sub = active is null ? "点击下方「添加 / 导入账号」支持 Google OAuth 或 Token / JSON 批量导入"
-                : _agStatus?.HasUsableLocalCredential != true ? hint
-                : _agStatus.ActiveQuota is { } q ? $"{active.Email} · {q.FormatDetailedSummary()}" : $"{active.Email} · 已登录并同步本机凭据";
-            DrawModeCard(g, _card1Rect, "Antigravity 登录账号", sub, _agStatus?.HasUsableLocalCredential == true ? "当前使用" : _agStatus?.SavedCredentialLabel ?? "待授权",
-                _agStatus?.HasUsableLocalCredential == true, _hoverZone == HoverZone.Card1, Palette.AccentAntigravity, _card1ActionRect.Width + ScalePx(8),
-                _agStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent);
-            DrawPillButton(g, _card1ActionRect, "切换账号 ▾", F(12), _hoverZone == HoverZone.Card1Action, false);
+            var count = _agStatus?.SavedAccounts.Count ?? 0;
+            var title = active is null ? "尚未导入反重力账号" : active.Email;
+            var tier = active is null ? null : (!string.IsNullOrWhiteSpace(active.SubscriptionTier) ? $"{active.SubscriptionTier}·{count}号" : $"{count}号");
+            PaintHeroRingCardChrome(g, accent, _agStatus?.IsHealthy ?? false, title, tier, "切换 ▾");
+
+            var q = _agStatus?.ActiveQuota ?? (active is not null ? AntigravityQuotaService.GetCachedQuota(active.AccountKey) ?? active.PersistedQuota : null);
+            if (active is not null && hasUsable && q is not null && !q.IsForbidden)
+            {
+                var fh = q.EffectiveFiveHourRemainingPercent;
+                var fhSub = q.FiveHourResetsAtUnix is { } fr && fr > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                    ? $"{DateTimeOffset.FromUnixTimeSeconds(fr).ToLocalTime():HH:mm}重置" : "5小时";
+                var gw = q.GetGeminiWeeklyBucket();
+                var cw = q.GetClaudeWeeklyBucket();
+
+                if (gw is not null && cw is not null && Math.Round(AntigravityQuotaSnapshot.GetEffectiveBucketPercent(gw)) != Math.Round(AntigravityQuotaSnapshot.GetEffectiveBucketPercent(cw)))
+                {
+                    var gp = AntigravityQuotaSnapshot.GetEffectiveBucketPercent(gw);
+                    var cp = AntigravityQuotaSnapshot.GetEffectiveBucketPercent(cw);
+                    PaintRingsRow(g,
+                    [
+                        (fh, FmtRingPct(fh), "5h 额度", fhSub, accent),
+                        (gp, FmtRingPct(gp), "Gemini 周", "周额度", Palette.AccentAccount),
+                        (cp, FmtRingPct(cp), "Claude 周", "周额度", Palette.AccentGateway)
+                    ]);
+                }
+                else
+                {
+                    var wk = q.EffectiveWeeklyRemainingPercent
+                        ?? (gw is not null ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(gw) : cw is not null ? AntigravityQuotaSnapshot.GetEffectiveBucketPercent(cw) : null);
+                    var wkSub = q.WeeklyResetsAtUnix is { } wr && wr > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                        ? AntigravityQuotaSnapshot.FormatResetCountdown(wr) : "周重置";
+                    PaintRingsRow(g,
+                    [
+                        (fh, FmtRingPct(fh), "5h 额度", fhSub, accent),
+                        (wk, FmtRingPct(wk), "周额度", wkSub, Palette.AccentAccount)
+                    ]);
+                }
+            }
+            else
+            {
+                var statusLabel = active is null ? "去导入" : q?.IsForbidden == true ? "受限" : _agStatus?.SavedCredentialLabel ?? "待授权";
+                var sub = active is null ? "点击添加账号" : _agStatus?.CanSwitchToSavedAccount == true ? "点此切换" : "点击授权";
+                PaintRingsRow(g, [(null, statusLabel, _agStatus?.IsDesktopRunning == true ? $"{_agStatus.ClientLabel} 运行中" : "反重力未启动", sub, Palette.WarningDot)]);
+            }
         }
 
-        if (clip.IntersectsWith(_card2Rect))
-            DrawModeCard(g, _card2Rect, "Gemini 接力", "准备当前会话和项目变更，交给 Gemini 继续", "打开接力", false, _hoverZone == HoverZone.Card2, Palette.AccentGateway);
+        // 4 Compact Action Buttons
+        if (clip.IntersectsWith(_accountManagerRect)) DrawActionTile(g, _accountManagerRect, "账号管理", _hoverZone == HoverZone.AccountManager, false, accent, UiIcons.Users);
+        if (clip.IntersectsWith(_card2Rect)) DrawActionTile(g, _card2Rect, "Gemini接力", _hoverZone == HoverZone.Card2, false, Palette.AccentGateway, UiIcons.Bolt);
+        if (clip.IntersectsWith(_footerLeftRect)) DrawActionTile(g, _footerLeftRect, "添加账号", _hoverZone == HoverZone.FooterLeft, active is null, accent, UiIcons.Plus);
+        if (clip.IntersectsWith(_footerRightRect)) DrawActionTile(g, _footerRightRect, _agStatus?.IsDesktopRunning == true ? "重启反重力" : "启动反重力", _hoverZone == HoverZone.FooterRight, false, accent, UiIcons.Refresh);
 
-        if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _agUsage, Palette.AccentAntigravity);
-        if (clip.IntersectsWith(_check1Rect)) DrawCheckboxRow(g, _check1Rect, "切换后自动重启运行中的反重力客户端（推荐）", _agAutoRestartChecked);
-        if (clip.IntersectsWith(_check2Rect)) DrawCheckboxRow(g, _check2Rect, "额度 0% 自动切备用号，无号可切时唤起 Gemini 接力", _agAutoFailoverChecked);
-        if (clip.IntersectsWith(_footerLeftRect)) DrawPillButton(g, _footerLeftRect, "添加 / 导入账号", F(12.5), _hoverZone == HoverZone.FooterLeft, active is null);
-        if (clip.IntersectsWith(_footerRightRect)) DrawPillButton(g, _footerRightRect, _agStatus?.IsDesktopRunning == true ? "重启反重力客户端" : "启动反重力客户端", F(12.5), _hoverZone == HoverZone.FooterRight, false);
+        if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _agUsage, accent);
+        if (clip.IntersectsWith(_check1Rect)) DrawCompactToggleChip(g, _check1Rect, "自动重启", _agAutoRestartChecked, _hoverZone == HoverZone.CheckRow1, accent);
+        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, "0%自动切号", _agAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
+    }
+
+    private void PaintCodexSection(Graphics g, Rectangle clip)
+    {
+        var accent = Palette.AccentAccount;
+        var isGw = _codexStatus?.Config.ActiveMode == CodexModeKind.CustomGateway;
+
+        if (clip.IntersectsWith(_card1Rect))
+        {
+            var title = isGw ? $"网关 · {_codexStatus?.Config.ActiveProviderId}" : (_codexStatus?.Account.Email ?? "ChatGPT 账号");
+            var tag = !string.IsNullOrWhiteSpace(_codexStatus?.Config.ActiveModel) ? ShortModelTag(_codexStatus!.Config.ActiveModel!) : (isGw ? "API" : "账号");
+            PaintHeroRingCardChrome(g, isGw ? Palette.AccentGateway : accent, _codexStatus?.IsCurrentModeHealthy ?? false, title, tag, "切换 ▾");
+
+            var q = _codexStatus?.ActiveQuota ?? CodexQuotaService.GetCachedQuota(_codexStatus?.Account.SelectedAccountKey);
+            var fh = q?.EffectiveFiveHourRemainingPercent;
+            var wk = q?.EffectiveWeeklyRemainingPercent;
+            var fhSub = q?.FiveHourResetsAtUnix is { } fr && fr > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                ? $"{DateTimeOffset.FromUnixTimeSeconds(fr).ToLocalTime():HH:mm}重置" : "5小时";
+
+            if (isGw)
+            {
+                var gwOk = _codexStatus?.IsCurrentModeHealthy ?? false;
+                PaintRingsRow(g,
+                [
+                    (gwOk ? 100.0 : 20.0, gwOk ? "就绪" : "异常", "自定义网关", _codexStatus?.Config.ActiveProviderId ?? "API", Palette.AccentGateway),
+                    (fh, FmtRingPct(fh), "账号 5h", "备用额度", accent)
+                ]);
+            }
+            else
+            {
+                PaintRingsRow(g,
+                [
+                    (fh, FmtRingPct(fh), "5h 额度", fhSub, accent),
+                    (wk, FmtRingPct(wk), "周额度", "7天窗口", Palette.AccentGateway)
+                ]);
+            }
+        }
+
+        var gw = GetSelectedGateway();
+        if (clip.IntersectsWith(_accountManagerRect)) DrawActionTile(g, _accountManagerRect, "账号管理", _hoverZone == HoverZone.AccountManager, false, accent, UiIcons.Users);
+        if (clip.IntersectsWith(_card2Rect))
+        {
+            DrawActionTile(g, _card2Rect, isGw ? "当前网关" : (gw is not null ? "切网关" : "未配网关"), _hoverZone == HoverZone.Card2, isGw, Palette.AccentGateway, UiIcons.Globe);
+            if (!_card2ActionRect.IsEmpty)
+            {
+                var h = _hoverZone == HoverZone.Card2Action;
+                UiPaintCache.DrawRounded(g, _card2ActionRect, h ? Palette.AccentGateway : Palette.GetTrackBackground(), Palette.Border, ScalePx(5));
+                UiTypography.DrawCrispText(g, "↻", F(10, true), _card2ActionRect, h ? Color.White : Palette.TextSecondary, h ? Palette.AccentGateway : Palette.GetTrackBackground(),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
+        }
+        var hiLogin = _codexStatus is { Account.HasVaultBackup: false, Account.IsLoggedIn: false } or { Account.IsExpired: true } or { Account.HasRefreshToken: false };
+        if (clip.IntersectsWith(_footerLeftRect)) DrawActionTile(g, _footerLeftRect, "浏览器登录", _hoverZone == HoverZone.FooterLeft, hiLogin, accent, UiIcons.KeyIcon);
+        if (clip.IntersectsWith(_footerRightRect)) DrawActionTile(g, _footerRightRect, _codexStatus?.IsDesktopRunning == true ? "重启Codex" : "启动Codex", _hoverZone == HoverZone.FooterRight, false, accent, UiIcons.Refresh);
+
+        if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _codexUsage, accent);
+        if (clip.IntersectsWith(_check1Rect)) DrawCompactToggleChip(g, _check1Rect, "自动重启", _codexAutoRestartChecked, _hoverZone == HoverZone.CheckRow1, accent);
+        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, "0%自动切号", _codexAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
     }
 
     private void PaintMultiInstanceSection(Graphics g, Rectangle clip)
     {
-        int running = _instances.Count(i => i.IsRunning), agRun = _instances.Count(i => i.IsRunning && i.Profile.AppKind == MultiInstanceAppKind.Antigravity), cxRun = _instances.Count(i => i.IsRunning && i.Profile.AppKind == MultiInstanceAppKind.Codex);
-        if (clip.IntersectsWith(_statusBoxRect))
-            PaintStatusBox(g, $"应用多开 · 运行中 {running} 个 / 已配置 {_instances.Count} 个独立实例", _bannerFeedback ?? "每个实例独立 user-data-dir 与隔离凭据，多账号并排运行互不串号", running > 0 || _instances.Count > 0);
+        int running = _instances.Count(i => i.IsRunning);
+        int agRun = _instances.Count(i => i.IsRunning && i.Profile.AppKind == MultiInstanceAppKind.Antigravity);
+        int cxRun = _instances.Count(i => i.IsRunning && i.Profile.AppKind == MultiInstanceAppKind.Codex);
+
         if (clip.IntersectsWith(_card1Rect))
         {
-            DrawModeCard(g, _card1Rect, "多开反重力 (Antigravity)", agRun > 0 ? $"当前已多开 {agRun} 个独立窗口 · 独立 user-data 与 GEMINI_HOME" : "为不同 Google 账号创建独立反重力窗口，同时使用互不冲突",
-                "立即多开", agRun > 0, _hoverZone == HoverZone.Card1, Palette.AccentAntigravity, _card1ActionRect.Width + ScalePx(8));
-            DrawPillButton(g, _card1ActionRect, "选账号 ▾", F(12), _hoverZone == HoverZone.Card1Action, false);
+            PaintHeroRingCardChrome(g, Palette.AccentGateway, running > 0 || _instances.Count > 0, $"独立多开 · 运行 {running} / {_instances.Count}", "隔离环境", "选号 ▾");
+            PaintRingsRow(g,
+            [
+                (agRun > 0 ? 100.0 : 0.0, $"{agRun} 开", "多开反重力", "点击启动", Palette.AccentAntigravity),
+                (cxRun > 0 ? 100.0 : 0.0, $"{cxRun} 开", "多开Codex", "下方启动", Palette.AccentAccount)
+            ]);
         }
-        if (clip.IntersectsWith(_card2Rect))
-        {
-            DrawModeCard(g, _card2Rect, "多开 Codex 桌面端", cxRun > 0 ? $"当前已多开 {cxRun} 个独立窗口 · 独立 CODEX_HOME 隔离" : "支持账号模式与 API 网关模式独立窗口同时并行运行",
-                "立即多开", cxRun > 0, _hoverZone == HoverZone.Card2, Palette.AccentAccount, _card2ActionRect.Width + ScalePx(8));
-            DrawPillButton(g, _card2ActionRect, "选账号 ▾", F(12), _hoverZone == HoverZone.Card2Action, false);
-        }
-        if (clip.IntersectsWith(_footerLeftRect)) DrawPillButton(g, _footerLeftRect, "管理全部多开实例…", F(12.5), _hoverZone == HoverZone.FooterLeft, false);
-        if (clip.IntersectsWith(_footerRightRect)) DrawPillButton(g, _footerRightRect, "添加自定义应用 (.exe)", F(12.5), _hoverZone == HoverZone.FooterRight, false);
+
+        if (clip.IntersectsWith(_accountManagerRect)) DrawActionTile(g, _accountManagerRect, "账号管理", _hoverZone == HoverZone.AccountManager, false, Palette.AccentAntigravity, UiIcons.Users);
+        if (clip.IntersectsWith(_card2Rect)) DrawActionTile(g, _card2Rect, "多开Codex", _hoverZone == HoverZone.Card2, cxRun > 0, Palette.AccentAccount, UiIcons.Layers);
+        if (clip.IntersectsWith(_footerLeftRect)) DrawActionTile(g, _footerLeftRect, "多开管理", _hoverZone == HoverZone.FooterLeft, false, Palette.AccentGateway, UiIcons.ExternalLink);
+        if (clip.IntersectsWith(_footerRightRect)) DrawActionTile(g, _footerRightRect, "自定义应用", _hoverZone == HoverZone.FooterRight, false, Palette.AccentGateway, UiIcons.Plus);
     }
 
-    private void DrawModeCard(Graphics g, Rectangle rect, string title, string subtitle, string badge, bool active, bool hovered, Color accent, int reserveRight = 0, double? quotaPct = null)
+    // ==================== Compact Controls ====================
+
+    private void DrawActionTile(Graphics g, Rectangle rect, string label, bool hovered, bool highlighted, Color accent, Action<Graphics, Rectangle, Color> drawIcon)
     {
-        var bg = active ? Palette.GetActiveCardBackground(accent) : hovered ? Palette.CardHover : Palette.CardBackground;
-        var stroke = active ? accent : hovered ? SwitcherPalette.BlendColor(Palette.Border, accent, 0.55) : Palette.Border;
-        UiPaintCache.DrawRounded(g, rect, bg, stroke, ScalePx(10), (active ? 1.5f : 1f) * Math.Max(1f, Dpi / 96f));
+        var bg = highlighted ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground);
+        var border = highlighted || hovered ? Color.FromArgb(highlighted ? 165 : 115, accent) : Palette.Border;
+        UiPaintCache.DrawRounded(g, rect, bg, border, BtnR, Math.Max(1f, Dpi / 96f));
 
-        var bRect = new Rectangle(rect.Right - ScalePx(12) - ScalePx(68) - reserveRight, rect.Top + ScalePx(11), ScalePx(68), ScalePx(26));
-        var bBg = active ? accent : Palette.Surface;
-        UiPaintCache.DrawRounded(g, bRect, bBg, active ? Color.Transparent : Palette.Border, ScalePx(7));
-        UiTypography.DrawCrispText(g, badge, F(12, active), bRect, active ? Color.White : Palette.TextSecondary, bBg,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        var iconRect = new Rectangle(rect.Left + (rect.Width - ScalePx(18)) / 2, rect.Top + ScalePx(7), ScalePx(18), ScalePx(18));
+        drawIcon(g, iconRect, highlighted || hovered ? accent : Palette.TextPrimary);
 
-        UiTypography.DrawCrispText(g, title, F(13.5, true), new Rectangle(rect.Left + ScalePx(14), rect.Top + ScalePx(11), Math.Max(40, bRect.Left - rect.Left - ScalePx(20)), ScalePx(26)),
-            Palette.TextPrimary, bg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-        UiTypography.DrawCrispText(g, subtitle, F(12), new Rectangle(rect.Left + ScalePx(14), rect.Top + ScalePx(42), rect.Width - ScalePx(28), ScalePx(22)),
-            Palette.TextSecondary, bg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-
-        if (quotaPct.HasValue)
-        {
-            var pct = Math.Clamp(quotaPct.Value, 0, 100);
-            var barH = Math.Max(3, ScalePx(3));
-            var bar = new Rectangle(rect.Left + ScalePx(14), rect.Bottom - ScalePx(8), rect.Width - ScalePx(28), barH);
-            UiPaintCache.DrawRounded(g, bar, Palette.IsDark ? Color.FromArgb(45, 52, 68) : Color.FromArgb(226, 232, 240), Color.Transparent, barH / 2);
-            var fillW = (int)Math.Round(bar.Width * pct / 100.0);
-            if (fillW > 0)
-            {
-                var c = pct <= 10 ? Color.FromArgb(239, 68, 68) : pct < 30 ? Palette.WarningDot : accent;
-                UiPaintCache.DrawRounded(g, new Rectangle(bar.Left, bar.Top, Math.Max(barH, fillW), barH), c, Color.Transparent, barH / 2);
-            }
-        }
+        var textRect = new Rectangle(rect.Left + ScalePx(2), rect.Top + ScalePx(27), rect.Width - ScalePx(4), ScalePx(17));
+        UiTypography.DrawCrispText(g, label, F(10.5, highlighted || hovered), textRect, highlighted || hovered ? accent : Palette.TextPrimary, bg,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
     private void PaintUsageSummaryStrip(Graphics g, TokenUsageSummaryReport? report, Color accent)
@@ -600,8 +782,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         if (_usageStripRect.IsEmpty) return;
         var cardHover = _hoverZone == HoverZone.UsageStrip;
         var bg = cardHover ? Palette.CardHover : Palette.CardBackground;
-        UiPaintCache.DrawRounded(g, _usageStripRect, bg, cardHover || _hoverZone == HoverZone.UsageRangePill ? SwitcherPalette.BlendColor(Palette.Border, accent, 0.55) : Palette.Border, ScalePx(9));
-        UiPaintCache.DrawRounded(g, new Rectangle(_usageStripRect.Left + ScalePx(5), _usageStripRect.Top + ScalePx(8), ScalePx(3), _usageStripRect.Height - ScalePx(16)), accent, Color.Transparent, ScalePx(2));
+        UiPaintCache.DrawRounded(g, _usageStripRect, bg, cardHover || _hoverZone == HoverZone.UsageRangePill ? SwitcherPalette.BlendColor(Palette.Border, accent, 0.55) : Palette.Border, BtnR);
 
         for (var i = 0; i < _usageRangePills.Length; i++)
         {
@@ -609,27 +790,27 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
             if (p.Rect.IsEmpty) continue;
             var active = p.Value == _usageRange;
             var hover = _hoverZone == HoverZone.UsageRangePill && _hoveredUsageRangeIndex == i;
-            var pBg = active ? accent : hover ? SwitcherPalette.BlendColor(bg, accent, 0.16) : Palette.GetTrackBackground();
-            UiPaintCache.DrawRounded(g, p.Rect, pBg, active ? Color.Transparent : (hover ? SwitcherPalette.BlendColor(Palette.Border, accent, 0.5) : Color.FromArgb(90, Palette.Border)), ScalePx(6));
-            UiTypography.DrawCrispText(g, p.Label, F(10.5, active), p.Rect, active ? Color.White : hover ? Palette.TextPrimary : Palette.TextSecondary, pBg,
+            var pBg = active ? accent : hover ? SwitcherPalette.BlendColor(bg, accent, 0.18) : Palette.GetTrackBackground();
+            UiPaintCache.DrawRounded(g, p.Rect, pBg, active ? Color.Transparent : Color.FromArgb(75, Palette.Border), ScalePx(6));
+            UiTypography.DrawCrispText(g, p.Label, F(9.8, active), p.Rect, active ? Color.White : hover ? Palette.TextPrimary : Palette.TextSecondary, pBg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
 
-        UiTypography.DrawCrispText(g, "趋势详情 ▸", F(12, true), _usageDetailLinkRect, accent, bg, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        UiTypography.DrawCrispText(g, "趋势 ▸", F(10.8, true), _usageDetailLinkRect, accent, bg, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         var matched = report?.Range == _usageRange ? report : null;
-        int by = _usageStripRect.Top + ScalePx(31), bh = Math.Max(ScalePx(20), _usageStripRect.Bottom - by - ScalePx(5)), sparkW = 0;
+        int by = _usageStripRect.Top + ScalePx(25), bh = Math.Max(ScalePx(18), _usageStripRect.Bottom - by - ScalePx(4)), sparkW = 0;
         if (matched is { Series.Count: > 0 } && matched.Totals.TotalTokens > 0)
         {
-            sparkW = ScalePx(76);
-            var sr = new Rectangle(_usageStripRect.Right - sparkW - ScalePx(10), by + ScalePx(2), sparkW, Math.Max(ScalePx(12), bh - ScalePx(5)));
+            sparkW = ScalePx(58);
+            var sr = new Rectangle(_usageStripRect.Right - sparkW - ScalePx(9), by + ScalePx(2), sparkW, Math.Max(ScalePx(11), bh - ScalePx(4)));
             g.DrawLine(UiPaintCache.Pen(Color.FromArgb(Palette.IsDark ? 55 : 42, Palette.Border)), sr.Left, sr.Bottom, sr.Right, sr.Bottom);
             var maxTok = matched.Series.Max(s => s.Tokens.TotalTokens);
             if (maxTok > 0)
             {
                 var step = (float)sr.Width / matched.Series.Count;
-                var bw = Math.Max(1.4f, Math.Min(ScalePx(7), step - 0.8f));
-                var br = UiPaintCache.Brush(Color.FromArgb(Palette.IsDark ? 185 : 155, accent));
+                var bw = Math.Max(1.4f, Math.Min(ScalePx(5), step - 0.8f));
+                var br = UiPaintCache.Brush(Color.FromArgb(Palette.IsDark ? 190 : 165, accent));
                 for (var i = 0; i < matched.Series.Count; i++)
                 {
                     var v = matched.Series[i].Tokens.TotalTokens;
@@ -641,59 +822,68 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
         }
 
         var rl = TokenUsageService.FormatRangeLabel(_usageRange);
-        var text = matched is null ? $"{rl} Token：正在统计…"
-            : matched.Totals.TotalTokens == 0 ? $"{rl} Token：0 · 暂无记录"
-            : matched.Totals.CacheHitRatePercent is { } hit ? $"{rl} Token：{TokenUsageService.FormatCompactTokens(matched.Totals.TotalTokens, 1)} · 命中 {hit:F0}% · {matched.TotalTurns}轮"
-            : $"{rl} Token：{TokenUsageService.FormatCompactTokens(matched.Totals.TotalTokens, 1)} · {matched.TotalTurns} 轮";
-        var rightLim = _usageStripRect.Right - ScalePx(10) - (sparkW > 0 ? sparkW + ScalePx(10) : 0);
-        UiTypography.DrawCrispText(g, text, F(12), new Rectangle(_usageStripRect.Left + ScalePx(13), by, Math.Max(60, rightLim - (_usageStripRect.Left + ScalePx(13))), bh),
+        var text = matched is null ? $"{rl} Token：统计中…"
+            : matched.Totals.TotalTokens == 0 ? $"{rl} Token：0"
+            : matched.Totals.CacheHitRatePercent is { } hit ? $"{rl} {TokenUsageService.FormatCompactTokens(matched.Totals.TotalTokens, 1)} · 命中{hit:F0}% · {matched.TotalTurns}轮"
+            : $"{rl} {TokenUsageService.FormatCompactTokens(matched.Totals.TotalTokens, 1)} · {matched.TotalTurns}轮";
+        var rightLim = _usageStripRect.Right - ScalePx(9) - (sparkW > 0 ? sparkW + ScalePx(8) : 0);
+        UiTypography.DrawCrispText(g, text, F(11), new Rectangle(_usageStripRect.Left + ScalePx(10), by, Math.Max(50, rightLim - (_usageStripRect.Left + ScalePx(10))), bh),
             Palette.TextPrimary, bg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
-    private void DrawCheckboxRow(Graphics g, Rectangle rect, string text, bool isChecked)
+    private void DrawCompactToggleChip(Graphics g, Rectangle rect, string text, bool isChecked, bool hovered, Color accent)
     {
-        var sz = ScalePx(17);
-        var box = new Rectangle(rect.Left + ScalePx(2), rect.Top + (rect.Height - sz) / 2, sz, sz);
-        UiPaintCache.DrawRounded(g, box, isChecked ? Palette.AccentGateway : Palette.CardBackground, isChecked ? Color.Transparent : Palette.Border, ScalePx(5), Math.Max(1f, Dpi / 96f));
+        var bg = isChecked ? Palette.GetSoftTint(accent) : (hovered ? Palette.CardHover : Palette.CardBackground);
+        var border = isChecked ? Color.FromArgb(120, accent) : Palette.Border;
+        UiPaintCache.DrawRounded(g, rect, bg, border, ScalePx(8));
+        var boxSz = ScalePx(13);
+        var box = new Rectangle(rect.Left + ScalePx(8), rect.Top + (rect.Height - boxSz) / 2, boxSz, boxSz);
+        UiPaintCache.DrawRounded(g, box, isChecked ? accent : Palette.Surface, isChecked ? Color.Transparent : Palette.Border, ScalePx(4));
         if (isChecked) UiIcons.Check(g, box, Color.White);
-        UiTypography.DrawCrispText(g, text, F(12.5), new Rectangle(box.Right + ScalePx(9), rect.Top, rect.Width - sz - ScalePx(13), rect.Height),
-            Palette.TextPrimary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-    }
-
-    private void DrawPillButton(Graphics g, Rectangle rect, string text, Font font, bool hovered, bool accentOutline)
-    {
-        var bg = accentOutline ? (hovered ? SwitcherPalette.BlendColor(Palette.CardHover, Palette.AccentAntigravity, 0.16) : Palette.GetSoftTint(Palette.AccentAntigravity))
-            : (hovered ? Palette.CardHover : Palette.CardBackground);
-        var border = accentOutline ? Palette.AccentAntigravity : (hovered ? SwitcherPalette.BlendColor(Palette.Border, Palette.TextSecondary, 0.35) : Palette.Border);
-        UiPaintCache.DrawRounded(g, rect, bg, border, ScalePx(8), Math.Max(1f, Dpi / 96f));
-        UiTypography.DrawCrispText(g, text, accentOutline ? F(12, true) : font, rect, accentOutline ? Palette.AccentAntigravity : Palette.TextPrimary, bg,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        UiTypography.DrawCrispText(g, text, F(11, isChecked), new Rectangle(box.Right + ScalePx(6), rect.Top, rect.Width - boxSz - ScalePx(18), rect.Height),
+            isChecked ? Palette.TextPrimary : Palette.TextSecondary, bg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
     private GatewayHealthSummary? GetSelectedGateway() => _codexStatus is null || _codexStatus.Gateways.Count == 0 ? null
         : _codexStatus.Gateways.FirstOrDefault(x => x.ProviderId.Equals(_selectedGatewayId, StringComparison.OrdinalIgnoreCase)) ?? _codexStatus.Gateways[0];
 
-    private string BuildCodexPrimaryStatusLine()
+    private static string FmtRingPct(double? p) => p is null ? "--" : p is > 0 and < 1 ? "<1%" : $"{p:0}%";
+
+    private static string ShortModelTag(string model)
     {
-        if (_codexStatus is null) return "正在检测当前 Codex 配置…";
-        var mode = _codexStatus.Config.ActiveMode == CodexModeKind.CustomGateway ? $"自定义网关 ({_codexStatus.Config.ActiveProviderId})" : "ChatGPT 官方账号";
-        return $"当前：{mode}" + (string.IsNullOrWhiteSpace(_codexStatus.Config.ActiveModel) ? "" : $" · {_codexStatus.Config.ActiveModel}");
+        var m = model.Trim();
+        return m.Length <= 11 ? m : m[..11];
     }
 
-    private string BuildCodexSecondaryDiagnosticLine()
+    internal static (string Text, double Percent)? BuildAntigravityWeeklyQuotaBadge(AntigravityQuotaSnapshot? q)
     {
-        if (_codexStatus is null) return "请稍候…";
-        var dt = _codexStatus.IsDesktopRunning ? "桌面端运行中" : "桌面端未启动";
-        return _codexStatus.Config.ActiveMode == CodexModeKind.CustomGateway
-            ? (_codexStatus.ActiveGatewayHealth is { } gw ? $"{dt} · {gw.StatusText}" : $"{dt} · 未找到网关定义")
-            : $"{dt} · 已彻底隔离网关配置";
+        if (q is null || q.IsForbidden) return null;
+        var gw = q.GetGeminiWeeklyBucket();
+        var cw = q.GetClaudeWeeklyBucket();
+        if (gw is not null && cw is not null)
+        {
+            var gp = AntigravityQuotaSnapshot.GetEffectiveBucketPercent(gw);
+            var cp = AntigravityQuotaSnapshot.GetEffectiveBucketPercent(cw);
+            var minP = Math.Min(gp, cp);
+            if (Math.Round(gp) != Math.Round(cp))
+                return ($"周额度 G{FmtPct(gp)} · C{FmtPct(cp)}", minP);
+            return ($"周额度 {FmtPct(minP)}", minP);
+        }
+        if (gw is not null || cw is not null)
+        {
+            var p = AntigravityQuotaSnapshot.GetEffectiveBucketPercent((gw ?? cw)!);
+            return ($"周额度 {FmtPct(p)}", p);
+        }
+        if (q.EffectiveWeeklyRemainingPercent is { } wk)
+            return ($"周额度 {FmtPct(wk)}", wk);
+        return null;
+
+        static string FmtPct(double p) => p is > 0 and < 1 ? "<1%" : $"{p:0}%";
     }
 
-    private string BuildCodexAccountCardSubtitle()
+    protected override void Dispose(bool disposing)
     {
-        if (_codexStatus is null) return "正在读取登录状态…";
-        var q = _codexStatus.ActiveQuota ?? CodexQuotaService.GetCachedQuota(_codexStatus.Account.SelectedAccountKey);
-        if (q is null) return _codexStatus.Account.StatusText;
-        return $"{(!string.IsNullOrWhiteSpace(_codexStatus.Account.Email) ? _codexStatus.Account.Email : "已登录")} · {q.FormatDetailedSummary()}";
+        if (disposing) _toolTip.Dispose();
+        base.Dispose(disposing);
     }
 }

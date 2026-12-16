@@ -6,6 +6,8 @@ using Microsoft.Win32;
 
 namespace FtcSwitcher;
 
+internal sealed record ThemePresetOption(string Id, string DisplayName, string Tagline, SwitcherPalette Palette);
+
 internal sealed record SwitcherPalette(
     bool IsDark,
     Color Surface,
@@ -34,9 +36,56 @@ internal sealed record SwitcherPalette(
         Color.FromArgb(15, 23, 42), Color.FromArgb(100, 116, 139), Color.FromArgb(37, 99, 235),
         Color.FromArgb(5, 150, 105), Color.FromArgb(2, 132, 199), Color.FromArgb(16, 185, 129), Color.FromArgb(217, 119, 6));
 
-    public Color GetTrackBackground() => IsDark ? Color.FromArgb(25, 29, 40) : Color.FromArgb(238, 242, 247);
+    public static SwitcherPalette CloudCream { get; } = new(
+        false, Color.FromArgb(247, 249, 253), Color.FromArgb(239, 244, 252), Color.FromArgb(255, 255, 255),
+        Color.FromArgb(243, 247, 254), Color.FromArgb(235, 244, 255), Color.FromArgb(223, 231, 243),
+        Color.FromArgb(22, 31, 51), Color.FromArgb(107, 120, 146), Color.FromArgb(79, 124, 255),
+        Color.FromArgb(16, 178, 132), Color.FromArgb(38, 154, 243), Color.FromArgb(22, 190, 138), Color.FromArgb(245, 158, 11));
+
+    public static SwitcherPalette SakuraMochi { get; } = new(
+        false, Color.FromArgb(254, 246, 249), Color.FromArgb(252, 236, 243), Color.FromArgb(255, 255, 255),
+        Color.FromArgb(253, 242, 247), Color.FromArgb(254, 234, 243), Color.FromArgb(244, 217, 229),
+        Color.FromArgb(58, 28, 44), Color.FromArgb(148, 104, 124), Color.FromArgb(168, 85, 247),
+        Color.FromArgb(244, 114, 182), Color.FromArgb(236, 72, 153), Color.FromArgb(16, 185, 129), Color.FromArgb(245, 158, 11));
+
+    public static SwitcherPalette TaroMist { get; } = new(
+        false, Color.FromArgb(247, 245, 254), Color.FromArgb(239, 235, 252), Color.FromArgb(255, 255, 255),
+        Color.FromArgb(244, 240, 254), Color.FromArgb(237, 232, 255), Color.FromArgb(225, 217, 246),
+        Color.FromArgb(35, 28, 62), Color.FromArgb(116, 107, 148), Color.FromArgb(124, 58, 237),
+        Color.FromArgb(99, 102, 241), Color.FromArgb(139, 92, 246), Color.FromArgb(16, 185, 129), Color.FromArgb(245, 158, 11));
+
+    public static SwitcherPalette MatchaLatte { get; } = new(
+        false, Color.FromArgb(246, 249, 245), Color.FromArgb(236, 243, 235), Color.FromArgb(255, 255, 255),
+        Color.FromArgb(242, 248, 241), Color.FromArgb(232, 246, 237), Color.FromArgb(215, 230, 217),
+        Color.FromArgb(24, 44, 34), Color.FromArgb(96, 124, 108), Color.FromArgb(13, 148, 136),
+        Color.FromArgb(16, 163, 109), Color.FromArgb(22, 163, 74), Color.FromArgb(22, 163, 74), Color.FromArgb(217, 119, 6));
+
+    public static SwitcherPalette MidnightBerry { get; } = new(
+        true, Color.FromArgb(19, 22, 37), Color.FromArgb(29, 34, 56), Color.FromArgb(26, 31, 52),
+        Color.FromArgb(35, 42, 69), Color.FromArgb(34, 38, 72), Color.FromArgb(52, 60, 94),
+        Color.FromArgb(243, 244, 255), Color.FromArgb(156, 163, 196), Color.FromArgb(129, 140, 248),
+        Color.FromArgb(52, 211, 153), Color.FromArgb(167, 139, 250), Color.FromArgb(52, 211, 153), Color.FromArgb(251, 191, 36));
+
+    public static SwitcherPalette ObsidianAurora { get; } = new(
+        true, Color.FromArgb(17, 20, 26), Color.FromArgb(27, 32, 42), Color.FromArgb(24, 29, 38),
+        Color.FromArgb(33, 40, 53), Color.FromArgb(20, 44, 58), Color.FromArgb(46, 54, 70),
+        Color.FromArgb(241, 245, 249), Color.FromArgb(148, 163, 184), Color.FromArgb(56, 189, 248),
+        Color.FromArgb(16, 185, 129), Color.FromArgb(14, 165, 233), Color.FromArgb(34, 197, 94), Color.FromArgb(245, 158, 11));
+
+    public static IReadOnlyList<ThemePresetOption> Presets { get; } =
+    [
+        new("cloud_cream", "奶霜晴空", "清透奶油白 · 天空蓝", CloudCream),
+        new("sakura_mochi", "樱花布丁", "温柔粉白 · 少女甜感", SakuraMochi),
+        new("taro_mist", "香芋星雾", "淡紫云雾 · 高级氛围", TaroMist),
+        new("matcha_latte", "抹茶拿铁", "燕麦奶绿 · 护眼治愈", MatchaLatte),
+        new("midnight_berry", "星夜蓝莓", "微醺深靛 · 霓虹紫光", MidnightBerry),
+        new("obsidian_aurora", "曜石极光", "深邃暗黑 · 冰蓝极光", ObsidianAurora),
+        new("auto", "跟随系统", "自动匹配 Windows 浅/深", Light)
+    ];
+
+    public Color GetTrackBackground() => IsDark ? BlendColor(Surface, Border, 0.28) : BlendColor(Surface, Border, 0.34);
     public Color GetActiveCardBackground(Color accent) => BlendColor(CardBackground, accent, IsDark ? 0.16 : 0.08);
-    public Color GetSoftTint(Color accent) => BlendColor(CardBackground, accent, IsDark ? 0.22 : 0.12);
+    public Color GetSoftTint(Color accent) => BlendColor(CardBackground, accent, IsDark ? 0.22 : 0.13);
 
     public static Color BlendColor(Color baseColor, Color tintColor, double amount)
     {
@@ -45,6 +94,50 @@ internal sealed record SwitcherPalette(
             Math.Clamp((int)Math.Round(baseColor.R + (tintColor.R - baseColor.R) * t), 0, 255),
             Math.Clamp((int)Math.Round(baseColor.G + (tintColor.G - baseColor.G) * t), 0, 255),
             Math.Clamp((int)Math.Round(baseColor.B + (tintColor.B - baseColor.B) * t), 0, 255));
+    }
+
+    public static bool TryParseHexColor(string? raw, out Color color)
+    {
+        color = Color.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var s = raw.Trim().TrimStart('#');
+        if (s.Length != 6) return false;
+        if (!int.TryParse(s, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var rgb)) return false;
+        color = Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        return true;
+    }
+
+    public static string ToHexColor(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
+
+    public SwitcherPalette WithCustomAccent(Color accent)
+    {
+        var alt = BlendColor(accent, IsDark ? Color.White : Color.FromArgb(16, 185, 129), 0.22);
+        return this with
+        {
+            AccentAntigravity = accent,
+            AccentGateway = accent,
+            AccentAccount = alt,
+            CardActiveBackground = BlendColor(CardBackground, accent, IsDark ? 0.18 : 0.10)
+        };
+    }
+
+    public static SwitcherPalette FromSettings(SwitcherSettings? settings)
+    {
+        var preset = (settings?.UiThemePreset ?? "cloud_cream").Trim().ToLowerInvariant();
+        var pal = preset switch
+        {
+            "auto" => Current(),
+            "sakura_mochi" => SakuraMochi,
+            "taro_mist" => TaroMist,
+            "matcha_latte" => MatchaLatte,
+            "midnight_berry" => MidnightBerry,
+            "obsidian_aurora" => ObsidianAurora,
+            "cloud_cream" => CloudCream,
+            _ => Current()
+        };
+        if (TryParseHexColor(settings?.UiCustomAccentHex, out var custom))
+            pal = pal.WithCustomAccent(custom);
+        return pal;
     }
 
     public static SwitcherPalette Current()
@@ -56,6 +149,97 @@ internal sealed record SwitcherPalette(
         }
         catch { }
         return Dark;
+    }
+}
+
+internal static class UiStyleMetrics
+{
+    public static int CardRadius(UiCornerStyle style) => style switch
+    {
+        UiCornerStyle.CuteRound => 16,
+        UiCornerStyle.Crisp => 8,
+        _ => 12
+    };
+
+    public static int ButtonRadius(UiCornerStyle style) => style switch
+    {
+        UiCornerStyle.CuteRound => 11,
+        UiCornerStyle.Crisp => 6,
+        _ => 8
+    };
+}
+
+internal static class UiRings
+{
+    public static Color QuotaToneColor(double? pct, Color normalAccent, SwitcherPalette palette)
+    {
+        if (!pct.HasValue) return palette.TextSecondary;
+        if (pct.Value <= 10.0) return Color.FromArgb(239, 68, 68);
+        if (pct.Value < 30.0) return palette.WarningDot;
+        return normalAccent;
+    }
+
+    public static void DrawQuotaRing(
+        Graphics g,
+        RectangleF bounds,
+        double? percent,
+        Color ringColor,
+        Color trackColor,
+        Color bgColor,
+        string centerText,
+        string topTitle,
+        string? bottomSub,
+        SwitcherPalette palette,
+        double dpi,
+        float strokeWidth)
+    {
+        if (bounds.Width <= 10 || bounds.Height <= 10) return;
+        var pad = strokeWidth * 0.65f;
+        var arcRect = new RectangleF(bounds.X + pad, bounds.Y + pad, bounds.Width - pad * 2, bounds.Height - pad * 2);
+
+        // Soft ambient ring track
+        g.DrawEllipse(UiPaintCache.Pen(trackColor, strokeWidth), arcRect);
+
+        // Active rounded progress arc (starts at 12 o'clock = -90 deg)
+        if (percent.HasValue)
+        {
+            var clamped = Math.Clamp(percent.Value, 0.0, 100.0);
+            if (clamped > 0.2)
+            {
+                var sweep = (float)(360.0 * clamped / 100.0);
+                // Soft outer halo for luxury glow
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(palette.IsDark ? 48 : 34, ringColor), strokeWidth + 3.2f, roundCap: true), arcRect, -90f, sweep);
+                g.DrawArc(UiPaintCache.Pen(ringColor, strokeWidth, roundCap: true), arcRect, -90f, sweep);
+            }
+        }
+
+        // Soft subtle inner tinted disc for premium depth
+        var innerInset = strokeWidth * 0.85f;
+        var discRect = RectangleF.Inflate(arcRect, -innerInset, -innerInset);
+        g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(bgColor, ringColor, palette.IsDark ? 0.08 : 0.04)), discRect);
+        var discColor = SwitcherPalette.BlendColor(bgColor, ringColor, palette.IsDark ? 0.08 : 0.04);
+
+        var safePad = (int)Math.Ceiling(strokeWidth + 4f);
+        var safeInner = Rectangle.Inflate(Rectangle.Round(arcRect), -safePad, -safePad);
+        var centerFont = UiPaintCache.PixelFont(bounds.Width >= 70 ? 15.5 : 14.0, true, dpi);
+        UiTypography.DrawCrispText(g, centerText, centerFont, safeInner,
+            palette.TextPrimary, discColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        if (!string.IsNullOrWhiteSpace(topTitle))
+        {
+            var titleY = (int)bounds.Bottom + 3;
+            var titleH = (int)Math.Round(15 * dpi / 96.0);
+            var titleRect = new Rectangle((int)bounds.X - 10, titleY, (int)bounds.Width + 20, titleH);
+            UiTypography.DrawCrispText(g, topTitle, UiPaintCache.PixelFont(10.8, true, dpi), titleRect, palette.TextPrimary, bgColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+            if (!string.IsNullOrWhiteSpace(bottomSub))
+            {
+                var subRect = new Rectangle((int)bounds.X - 10, titleY + titleH - 1, (int)bounds.Width + 20, (int)Math.Round(13 * dpi / 96.0));
+                UiTypography.DrawCrispText(g, bottomSub, UiPaintCache.PixelFont(9.5, false, dpi), subRect, palette.TextSecondary, bgColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            }
+        }
     }
 }
 
@@ -231,16 +415,111 @@ internal static class UiIcons
         var p = UiPaintCache.Pen(c, 1.6f, roundCap: true);
         g.DrawLines(p, [new PointF(cx - 4.2f, cy + 0.2f), new PointF(cx - 1.2f, cy + 3.4f), new PointF(cx + 4.6f, cy - 3.2f)]);
     }
+
+    public static void Orb(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawEllipse(p, cx - 5.2f, cy - 4.6f, 10.4f, 10.4f);
+        // Cute mini cat ears on the orb icon
+        g.DrawLines(p, [new PointF(cx - 4.4f, cy - 2.6f), new PointF(cx - 3.6f, cy - 6.0f), new PointF(cx - 1.2f, cy - 4.4f)]);
+        g.DrawLines(p, [new PointF(cx + 4.4f, cy - 2.6f), new PointF(cx + 3.6f, cy - 6.0f), new PointF(cx + 1.2f, cy - 4.4f)]);
+        g.FillEllipse(UiPaintCache.Brush(c), cx - 2.5f, cy - 0.8f, 1.8f, 1.8f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx + 0.7f, cy - 0.8f, 1.8f, 1.8f);
+    }
+
+    public static void Pill(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var box = new Rectangle((int)(cx - 6.5f), (int)(cy - 3.5f), 13, 7);
+        UiPaintCache.DrawRounded(g, box, Color.Transparent, c, 3, 1.45f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx - 4.2f, cy - 1.2f, 2.6f, 2.6f);
+    }
+
+    public static void PaletteBrush(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.4f, roundCap: true);
+        g.DrawArc(p, cx - 5.4f, cy - 5.4f, 10.8f, 10.8f, 40f, 290f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx - 2.9f, cy - 2.8f, 2.0f, 2.0f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx + 0.8f, cy - 3.1f, 2.0f, 2.0f);
+        g.FillEllipse(UiPaintCache.Brush(c), cx - 3.3f, cy + 0.8f, 2.0f, 2.0f);
+    }
+
+    public static void MobilePhone(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        UiPaintCache.DrawRounded(g, new Rectangle((int)(cx - 3.8f), (int)(cy - 5.8f), 8, 12), Color.Transparent, c, 2, 1.35f);
+        g.DrawLine(UiPaintCache.Pen(c, 1.3f, roundCap: true), cx - 1.2f, cy + 3.8f, cx + 1.4f, cy + 3.8f);
+    }
+
+    public static void Users(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawEllipse(p, cx - 2.6f, cy - 5.2f, 5.2f, 5.2f);
+        g.DrawArc(p, cx - 5.8f, cy + 0.6f, 11.6f, 7.6f, 195f, 150f);
+    }
+
+    public static void Bolt(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        g.FillPolygon(UiPaintCache.Brush(c), [
+            new PointF(cx + 0.8f, cy - 6.0f),
+            new PointF(cx - 4.4f, cy + 0.8f),
+            new PointF(cx - 0.4f, cy + 0.8f),
+            new PointF(cx - 1.4f, cy + 6.0f),
+            new PointF(cx + 4.6f, cy - 1.0f),
+            new PointF(cx + 0.4f, cy - 1.0f)
+        ]);
+    }
+
+    public static void Globe(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.35f);
+        g.DrawEllipse(p, cx - 5.4f, cy - 5.4f, 10.8f, 10.8f);
+        g.DrawEllipse(p, cx - 2.6f, cy - 5.4f, 5.2f, 10.8f);
+        g.DrawLine(p, cx - 5.2f, cy, cx + 5.2f, cy);
+    }
+
+    public static void KeyIcon(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.45f, roundCap: true);
+        g.DrawEllipse(p, cx - 5.6f, cy - 2.8f, 5.6f, 5.6f);
+        g.DrawLine(p, cx, cy, cx + 5.6f, cy);
+        g.DrawLine(p, cx + 3.4f, cy, cx + 3.4f, cy + 2.5f);
+        g.DrawLine(p, cx + 5.4f, cy, cx + 5.4f, cy + 2.0f);
+    }
+
+    public static void Layers(Graphics g, Rectangle r, Color c)
+    {
+        var (cx, cy) = (r.Left + r.Width / 2f, r.Top + r.Height / 2f);
+        var p = UiPaintCache.Pen(c, 1.4f, roundCap: true);
+        g.DrawPolygon(p, [new PointF(cx, cy - 5.5f), new PointF(cx + 5.8f, cy - 2.2f), new PointF(cx, cy + 1.1f), new PointF(cx - 5.8f, cy - 2.2f)]);
+        g.DrawLines(p, [new PointF(cx - 5.4f, cy + 1.2f), new PointF(cx, cy + 4.4f), new PointF(cx + 5.4f, cy + 1.2f)]);
+    }
 }
 
 /// <summary>
 /// Unified Win11 borderless rounded Form base shared by dialogs and workbenches.
+/// Includes universal native Win32 window dragging across headers and non-interactive surfaces.
 /// </summary>
 internal abstract class ModernFormBase : Form
 {
     private const int CsDropShadow = 0x00020000;
     private const int WmNcHitTest = 0x0084;
+    private const int WmNcLButtonDown = 0x00A1;
     private const int HtCaption = 2;
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private readonly HashSet<Control> _dragWiredControls = [];
 
     protected SwitcherPalette Palette;
     protected bool DwmRoundedApplied;
@@ -264,6 +543,66 @@ internal abstract class ModernFormBase : Form
 
     protected int ScalePx(double dip) => (int)Math.Round(dip * (DeviceDpi > 0 ? DeviceDpi : 96) / 96.0, MidpointRounding.AwayFromZero);
 
+    protected void BeginWindowDrag()
+    {
+        if (!IsHandleCreated || WindowState == FormWindowState.Maximized) return;
+        ReleaseCapture();
+        SendMessage(Handle, WmNcLButtonDown, (IntPtr)HtCaption, IntPtr.Zero);
+    }
+
+    protected virtual bool ShouldEnableAutoDragForControl(Control c)
+    {
+        if (DragHeaderHeight <= 0) return false;
+        if (c.Cursor == Cursors.Hand) return false;
+        if (string.Equals(c.Tag as string, "nodrag", StringComparison.OrdinalIgnoreCase)) return false;
+        var t = c.GetType();
+        return t == typeof(Panel) || t == typeof(Label) || t == typeof(FlowLayoutPanel)
+            || t == typeof(TableLayoutPanel) || t == typeof(PictureBox);
+    }
+
+    protected void WireUniversalWindowDrag(Control root)
+    {
+        if (DragHeaderHeight <= 0) return;
+        foreach (Control child in root.Controls)
+        {
+            if (_dragWiredControls.Add(child))
+            {
+                if (ShouldEnableAutoDragForControl(child))
+                    child.MouseDown += OnChildDragSurfaceMouseDown;
+                child.ControlAdded += (_, args) => { if (args.Control is not null) WireUniversalWindowDrag(child); };
+            }
+            if (child.HasChildren) WireUniversalWindowDrag(child);
+        }
+    }
+
+    private void OnChildDragSurfaceMouseDown(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || DragHeaderHeight <= 0 || sender is not Control c) return;
+        if (!ShouldEnableAutoDragForControl(c)) return;
+        var formPt = PointToClient(c.PointToScreen(e.Location));
+        if (formPt.Y <= ScalePx(DragHeaderHeight) && formPt.X >= ClientSize.Width - ScalePx(44)) return;
+        BeginWindowDrag();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Left && DragHeaderHeight > 0 && !(e.Y <= ScalePx(DragHeaderHeight) && e.X >= ClientSize.Width - ScalePx(44)))
+            BeginWindowDrag();
+    }
+
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        if (DragHeaderHeight > 0) WireUniversalWindowDrag(this);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (DragHeaderHeight > 0) WireUniversalWindowDrag(this);
+    }
+
     protected override CreateParams CreateParams
     {
         get { var cp = base.CreateParams; cp.ClassStyle |= CsDropShadow; return cp; }
@@ -274,6 +613,7 @@ internal abstract class ModernFormBase : Form
         base.OnHandleCreated(e);
         DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         if (DwmRoundedApplied && Region is not null) { Region.Dispose(); Region = null; }
+        if (DragHeaderHeight > 0) WireUniversalWindowDrag(this);
     }
 
     protected override void OnSizeChanged(EventArgs e)

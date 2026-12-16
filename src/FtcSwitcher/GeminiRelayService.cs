@@ -154,7 +154,20 @@ internal static class GeminiRelayService
         return null;
     }
 
-    public static string? ResolveCloudflaredExecutable() => FindInPath("cloudflared.exe");
+    public static string? ResolveCloudflaredExecutable()
+    {
+        var fromPath = FindInPath("cloudflared.exe");
+        if (!string.IsNullOrWhiteSpace(fromPath)) return fromPath;
+        var candidates = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "cloudflared", "cloudflared.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "cloudflared", "cloudflared.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links", "cloudflared.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop", "shims", "cloudflared.exe")
+        };
+        foreach (var c in candidates) if (File.Exists(c)) return c;
+        return null;
+    }
 
     public static GeminiRelayActionResult LaunchGeminiCliInteractiveRelay(string workspacePath, AntigravitySessionSummary? session, string? nextTaskInstruction, string approvalMode = "auto_edit", string? model = null)
     {

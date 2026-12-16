@@ -6,6 +6,9 @@ namespace FtcSwitcher;
 
 internal enum SwitcherAppTarget { Codex = 0, Antigravity = 1 }
 internal enum BadgeAnchorCorner { TitleBarRight = 0, TopLeft = 1, TopRight = 2, BottomRight = 3, BottomLeft = 4 }
+internal enum BadgeVisualMode { PillBar = 0, CuteOrb = 1 }
+internal enum OrbMascotKind { MochiCat = 0, StarBunny = 1, HoneyBear = 2, MinimalRing = 3 }
+internal enum UiCornerStyle { CuteRound = 0, Refined = 1, Crisp = 2 }
 
 internal sealed class SwitcherSettings
 {
@@ -46,8 +49,27 @@ internal sealed class SwitcherSettings
     public string GeminiRelayModel { get; set; } = string.Empty;
     public int GeminiMcpPort { get; set; } = 8787;
 
+    public int MobileRemotePort { get; set; } = MobileRemoteServer.DefaultPort;
+    public bool MobileRemoteAllowLan { get; set; } = true;
+    public bool MobileRemoteAutoStart { get; set; } = false;
+    public string MobileRemoteTunnelToken { get; set; } = string.Empty;
+    public string MobileRemotePublicBaseUrl { get; set; } = string.Empty;
+    public string MobileNotifyWebhookUrl { get; set; } = string.Empty;
+    public string MobileNotifyWebhookSecret { get; set; } = string.Empty;
+    public bool MobileNotifyOnAgentFinish { get; set; } = true;
+    public bool MobileNotifyOnQuotaZero { get; set; } = true;
+    public List<string> MobileRecentWorkspaces { get; set; } = [];
+
     public SwitcherAppTarget LastActiveAppTab { get; set; } = SwitcherAppTarget.Codex;
     public TokenUsageRangePreset TokenUsageRange { get; set; } = TokenUsageRangePreset.Days30;
+
+    // UI Appearance & Cute Orb Style Customization
+    public string UiThemePreset { get; set; } = "cloud_cream";
+    public string? UiCustomAccentHex { get; set; }
+    public BadgeVisualMode BadgeStyle { get; set; } = BadgeVisualMode.PillBar;
+    public OrbMascotKind OrbMascot { get; set; } = OrbMascotKind.MochiCat;
+    public UiCornerStyle CornerStyle { get; set; } = UiCornerStyle.CuteRound;
+    public int UiWindowOpacityPercent { get; set; } = 98;
 
     public static string GetAppDataRoot(string? overrideRoot = null)
     {
@@ -109,7 +131,11 @@ internal sealed class SwitcherSettings
             loaded.LastModelByMode = loaded.LastModelByMode is null
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, string>(loaded.LastModelByMode, StringComparer.OrdinalIgnoreCase);
+            loaded.MobileRecentWorkspaces ??= [];
+            if (loaded.MobileRemotePort <= 0) loaded.MobileRemotePort = MobileRemoteServer.DefaultPort;
             if (string.IsNullOrWhiteSpace(loaded.PreferredGatewayProviderId)) loaded.PreferredGatewayProviderId = "company-gw";
+            if (string.IsNullOrWhiteSpace(loaded.UiThemePreset)) loaded.UiThemePreset = "cloud_cream";
+            loaded.UiWindowOpacityPercent = Math.Clamp(loaded.UiWindowOpacityPercent <= 0 ? 98 : loaded.UiWindowOpacityPercent, 75, 100);
             if (loaded.Version < 3) { loaded.PreferHotSwitchAntigravity = false; loaded.Version = 3; }
             return loaded;
         }
