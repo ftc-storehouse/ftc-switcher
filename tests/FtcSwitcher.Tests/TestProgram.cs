@@ -135,6 +135,7 @@ internal static class TestProgram
         Run("手机 Agent 托管：Codex/Gemini/Claude/DeepSeek Harness 命令构造、JSONL 解析与 Git Worktree/Diff", MobileAgentSessionManagerFourClisAndWorktreeDiffTest);
         Run("手机远程网关：一次性配对鉴权、SSE 实时流、四引擎状态接口与设备撤销", MobileRemoteServerAuthSseAndAgentsApiTest);
         Run("外观样式工坊、可爱悬浮球、圆环迷你主面板与全窗口拖动校验", StyleStudioCuteOrbAndUniversalWindowDragTest);
+        Run("截图翻译与桌面贴图：原生 WinRT OCR、自动中英翻译、热键注册与贴图开关闭环", ScreenshotOcrTranslateAndPinTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -3770,6 +3771,85 @@ internal static class TestProgram
         studio.SelectMainTab(1);
         studio.SelectMainTab(0);
         Assert(ProcessMemoryTrimmer.TrimIdleMemory(force: true), "空闲内存回收器应执行成功");
+    }
+
+    private static void ScreenshotOcrTranslateAndPinTest()
+    {
+        // 1. Clean CJK OCR spacing helper + language direction detection
+        AssertEq("截图翻译测试 Hello World", ScreenshotOcrTranslateService.CleanOcrLineText("截 图 翻 译 测 试 Hello World"));
+        Assert(ScreenshotOcrTranslateService.IsMostlyCjk("这是一段中文测试文本"), "中文文本应识别为中文源");
+        Assert(!ScreenshotOcrTranslateService.IsMostlyCjk("Pin this screenshot on desktop"), "英文文本应识别为非中文源");
+
+        // 2. Direct in-process WinRT COM ABI OCR on high-contrast bilingual sample bitmap
+        using var sampleBmp = new Bitmap(520, 140);
+        using (var g = Graphics.FromImage(sampleBmp))
+        {
+            g.Clear(Color.White);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var f = new Font("Microsoft YaHei UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
+            g.DrawString("Pin this screenshot on desktop", f, Brushes.Black, 18, 22);
+            g.DrawString("FTC 截图翻译测试", f, Brushes.Black, 18, 76);
+        }
+
+        var ocrLines = ScreenshotOcrTranslateService.NativeWindowsOcr.Recognize(sampleBmp);
+        Assert(ocrLines.Count >= 2, $"原生 WinRT OCR 应至少识别出 2 行文字，实际：{ocrLines.Count}");
+        var joinedOcr = string.Join(" | ", ocrLines.Select(l => l.Text));
+        Assert(joinedOcr.Contains("screenshot", StringComparison.OrdinalIgnoreCase) || joinedOcr.Contains("desktop", StringComparison.OrdinalIgnoreCase),
+            $"OCR 英文识别异常：{joinedOcr}");
+        Assert(joinedOcr.Contains("截图", StringComparison.Ordinal) || joinedOcr.Contains("翻译", StringComparison.Ordinal),
+            $"OCR 中文识别异常：{joinedOcr}");
+        Assert(ocrLines.All(l => l.Bounds.Width > 10 && l.Bounds.Height > 8), "每行 OCR 边界框必须有效");
+
+        // 3. End-to-end live translation (English -> Simplified Chinese)
+        using var enBmp = new Bitmap(480, 90);
+        using (var g = Graphics.FromImage(enBmp))
+        {
+            g.Clear(Color.FromArgb(24, 28, 38));
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var f = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel);
+            g.DrawString("Pin this image on desktop", f, Brushes.White, 20, 26);
+        }
+        var trRes = ScreenshotOcrTranslateService.RecognizeAndTranslateAsync(enBmp).GetAwaiter().GetResult();
+        Assert(trRes.Success, $"截图翻译调用失败：{trRes.ErrorMessage}");
+        AssertEq("zh-CN", trRes.TargetLang);
+        Assert(trRes.Lines.Count >= 1 && ScreenshotOcrTranslateService.IsMostlyCjk(trRes.FullTranslatedText),
+            $"英译中结果应包含中文：{trRes.FullTranslatedText}");
+        // Dark screenshot sample should auto-sample dark bg & light fg for immersive overlay!
+        Assert(trRes.Lines[0].SampledBg.R < 100 && trRes.Lines[0].SampledFg.R > 200,
+            $"深色截图原位翻译应自适应深底浅字：Bg={trRes.Lines[0].SampledBg}, Fg={trRes.Lines[0].SampledFg}");
+
+        // 4. ScreenshotPinManager: default enabled, Shift+Win+X & · (VK_OEM_3) hotkey registration, pin render, and toggle ON/OFF
+        var cleanupCalls = 0;
+        using var mgr = new ScreenshotPinManager(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, () => cleanupCalls++, registerSystemHotkeys: true);
+        Assert(mgr.IsEnabled, "截图翻译功能默认必须开启");
+        Assert(mgr.IsToggleHotkeyRegistered, "· (VK_OEM_3) 开关快捷键应注册成功");
+        Assert(mgr.IsSnipHotkeyRegistered, "Shift+Win+X 截图快捷键应注册成功");
+
+        var pinBmp = (Bitmap)enBmp.Clone();
+        var pin = mgr.PinBitmap(pinBmp, new Point(-2000, -2000), autoTranslate: false);
+        AssertEq(1, mgr.ActivePinCount);
+        var pinTask = pin.RunTranslateAsync("zh-CN");
+        var waitUntil = Environment.TickCount64 + 15_000;
+        while (!pinTask.IsCompleted && Environment.TickCount64 < waitUntil)
+        {
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+        Assert(pinTask.IsCompleted, "贴图翻译任务超时未完成");
+        pinTask.GetAwaiter().GetResult();
+        Assert(pin.ShowingTranslationOverlay && pin.CurrentTranslation?.Success == true, "贴图窗口应成功渲染沉浸式原位译文层");
+        using (var shot = new Bitmap(pin.Width, pin.Height))
+            pin.DrawToBitmap(shot, new Rectangle(0, 0, pin.Width, pin.Height));
+
+        // Pressing `·` turns feature OFF: unregisters Shift+Win+X and hides active pins
+        mgr.ToggleFeature();
+        Assert(!mgr.IsEnabled && !mgr.IsSnipHotkeyRegistered && !pin.Visible, "按 · 关闭后应禁用截图热键并隐藏贴图");
+        // Pressing `·` again turns feature ON: re-registers Shift+Win+X and restores pins
+        mgr.ToggleFeature();
+        Assert(mgr.IsEnabled && mgr.IsSnipHotkeyRegistered && pin.Visible, "再次按 · 开启后应恢复截图热键与贴图");
+        mgr.CloseAllPins();
+        AssertEq(0, mgr.ActivePinCount);
+        Assert(cleanupCalls > 0, "关闭贴图后应触发空闲内存回收回调");
     }
 
     private static void RenderRedesignShowcase(string outPath)

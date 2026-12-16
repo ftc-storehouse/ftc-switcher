@@ -9,7 +9,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FtcSwitcher</AssemblyName>
     <RootNamespace>FtcSwitcher</RootNamespace>
-    <Version>2.5.1</Version>
+    <Version>2.6.0</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>

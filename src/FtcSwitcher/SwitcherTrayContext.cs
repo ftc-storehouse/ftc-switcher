@@ -32,6 +32,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private GeminiWebMcpServer? _geminiMcpServer;
     private MobileAgentSessionManager? _mobileAgents;
     private MobileRemoteServer? _mobileRemoteServer;
+    private ScreenshotPinManager? _screenshotPinManager;
     private bool _trimForceNext, _initialRefreshTrimmed;
     private GeminiRelayForm? _geminiRelayForm;
     private MobileRemoteForm? _mobileRemoteForm;
@@ -213,6 +214,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 srv.StartCloudflareTunnel();
         }
         ScheduleIdleMemoryTrim(showPanelOnStartup ? 8000 : 3200, force: true);
+        _screenshotPinManager = new ScreenshotPinManager(
+            () => _palette,
+            () => _settings.CornerStyle,
+            () => ScheduleIdleMemoryTrim(2200, force: true));
     }
 
     private GeminiWebMcpServer GetOrCreateGeminiMcpServer() => _geminiMcpServer ??= new GeminiWebMcpServer();
@@ -230,7 +235,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private bool HasOpenSecondaryDialog() =>
         _geminiRelayForm is { IsDisposed: false } || _mobileRemoteForm is { IsDisposed: false }
         || _styleStudioForm is { IsDisposed: false } || _tokenUsageForm is { IsDisposed: false }
-        || _accountManagerForm is { IsDisposed: false };
+        || _accountManagerForm is { IsDisposed: false }
+        || _screenshotPinManager?.IsSnipOverlayActive == true;
 
     private void ScheduleIdleMemoryTrim(int delayMs, bool force = false)
     {
@@ -1661,6 +1667,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _badgeForm.Dispose();
             foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm })
                 try { f?.Close(); f?.Dispose(); } catch { }
+            _screenshotPinManager?.Dispose();
+            _screenshotPinManager = null;
             _mobileRemoteServer?.Dispose();
             _mobileAgents?.Dispose();
             _geminiMcpServer?.Dispose();
