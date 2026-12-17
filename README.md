@@ -15,11 +15,29 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 
 <br/>
 
-<img src="docs/preview.png" alt="FTC Switcher 主面板预览" width="760" />
+<img src="docs/preview-main.png" alt="FTC Switcher v3.0 多主题主面板与悬浮球预览" width="860" />
+
+</div>
+
+---
+
+## 🖼️ 界面预览
+
+| ☁️ 云同步与「关于我的记忆」中心 | 📊 账号总览（4 桶配额视图） |
+| :---: | :---: |
+| <img src="docs/preview-cloud-sync.png" alt="云同步与关于我的记忆中心" width="430" /> | <img src="docs/preview-accounts.png" alt="账号总览 4 桶配额视图" width="430" /> |
+
+<div align="center">
+
+<img src="docs/preview-avatar-studio.png" alt="729 部件捏脸与外观样式工坊" width="760" />
+
+*捏脸与外观样式工坊：729 部件自由拼搭、24 款预设模板与样子码分享*
 
 <br/>
 
-<img src="docs/preview-add-account.png" alt="添加反重力账号弹窗预览" width="520" />
+<img src="docs/preview-clothesline.png" alt="桌面晾衣架收起与展开预览" width="760" />
+
+*桌面晾衣架：顶部可左右拖动收纳截图（支持灵动岛收起态与拍立得展开态）*
 
 </div>
 

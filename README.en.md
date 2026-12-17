@@ -15,11 +15,29 @@ OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failov
 
 <br/>
 
-<img src="docs/preview.png" alt="FTC Switcher Main Panel Preview" width="760" />
+<img src="docs/preview-main.png" alt="FTC Switcher v3.0 Multi-Theme Main Panel & Floating Orbs" width="860" />
+
+</div>
+
+---
+
+## 🖼️ Screenshots
+
+| ☁️ Cloud Sync & Personal Memory Center | 📊 Account Overview (4-Bucket Quotas) |
+| :---: | :---: |
+| <img src="docs/preview-cloud-sync.png" alt="Cloud Sync & Personal Memory Center" width="430" /> | <img src="docs/preview-accounts.png" alt="Account Overview 4-Bucket Quotas" width="430" /> |
+
+<div align="center">
+
+<img src="docs/preview-avatar-studio.png" alt="729-Part Avatar & Style Studio" width="760" />
+
+*Avatar & Style Studio: 729 vector parts, 24 curated presets, and shareable Look Codes*
 
 <br/>
 
-<img src="docs/preview-add-account.png" alt="Add Antigravity Account Dialog Preview" width="520" />
+<img src="docs/preview-clothesline.png" alt="Desktop Clothesline Collapsed and Expanded Preview" width="760" />
+
+*Desktop Clothesline: horizontally draggable top-edge drawer for screenshots & pinned clips*
 
 </div>
 
