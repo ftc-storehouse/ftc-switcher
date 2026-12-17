@@ -472,7 +472,7 @@ internal sealed class MobileRemoteServer : IDisposable
                         }
                         if (req.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
                         {
-                            await WriteJsonAsync(stream, 200, new { ok = true, version = "3.0.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
+                            await WriteJsonAsync(stream, 200, new { ok = true, version = "3.1.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
                             if (!keepAlive) return;
                             continue;
                         }
@@ -999,7 +999,7 @@ internal sealed class MobileRemoteServer : IDisposable
             timestampUtc = DateTime.UtcNow.ToString("O"),
             remoteInfo = new
             {
-                version = "3.0.0",
+                version = "3.1.0",
                 port = _port,
                 publicUrl = PublicTunnelUrl,
                 lanUrl = LanUrl,

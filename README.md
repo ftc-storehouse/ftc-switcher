@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.0
+# ⚡ FTC Switcher v3.1
 
 **面向 Windows 的全能 AI 编程工作台伴侣**  
 OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能防误切 · 谷歌云跨机全资产同步 · Orca 风格手机远程控制台 · 729 部件动漫捏脸工坊 · 原位 OCR 截图翻译贴图
 
-[![Version](https://img.shields.io/badge/Version-3.0.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.1.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)

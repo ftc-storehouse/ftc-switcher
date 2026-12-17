@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.0
+# ⚡ FTC Switcher v3.1
 
 **All-in-One Windows Companion for AI Coding Workflows**  
 OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failover (Excluding Claude Weekly) · Google Drive Cloud Sync (Skills / MCP / Memories / Saved Accounts) · Orca-Style Mobile Remote IDE · 729-Part Anime Avatar Studio · Native WinRT OCR Screen Translator
 
-[![Version](https://img.shields.io/badge/Version-3.0.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.1.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)

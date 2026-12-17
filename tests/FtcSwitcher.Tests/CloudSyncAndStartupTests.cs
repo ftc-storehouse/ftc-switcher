@@ -975,7 +975,7 @@ internal static class CloudSyncAndStartupTests
         var stateJson = http.GetStringAsync("/api/state").GetAwaiter().GetResult();
         using (var stDoc = JsonDocument.Parse(stateJson))
         {
-            AssertEq("3.0.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
+            AssertEq("3.1.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
             Assert(stDoc.RootElement.TryGetProperty("cloudSync", out _), "/api/state 应包含 cloudSync 状态段");
         }
 
