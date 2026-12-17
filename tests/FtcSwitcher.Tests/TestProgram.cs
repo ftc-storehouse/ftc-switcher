@@ -142,6 +142,7 @@ internal static class TestProgram
         Run("手机远程网关：一次性配对鉴权、SSE 实时流、四引擎状态接口与设备撤销", MobileRemoteServerAuthSseAndAgentsApiTest);
         Run("外观样式工坊、可爱悬浮球、圆环迷你主面板与全窗口拖动校验", StyleStudioCuteOrbAndUniversalWindowDragTest);
         Run("截图翻译与桌面贴图：原生 WinRT OCR、自动中英翻译、热键注册与贴图开关闭环", ScreenshotOcrTranslateAndPinTest);
+        Run("晾衣架：支持顶部左右移动、边界约束与水平位置持久化", ClotheslineHorizontalDragAndPersistenceTest);
         Run("云同步加密：DPAPI 本地凭据封装、PBKDF2+AES-256-GCM 端到端加密与主密码校验", CloudSyncAndStartupTests.RunCryptoAndDpapiTest);
         Run("云同步过滤：智能排除 node_modules/.venv/超大文件、确定性 Skill 打包、Zip-Slip 拦截与跨机路径归一化", CloudSyncAndStartupTests.RunFilterDeterministicZipAndPathNormalizationTest);
         Run("多 Agent 适配：Codex TOML / Claude JSON / DeepSeek Harness YAML 外科手术级无损 MCP 合并", CloudSyncAndStartupTests.RunMultiAgentSurgicalMergeTest);
@@ -3973,6 +3974,42 @@ internal static class TestProgram
         mgr.CloseAllPins();
         AssertEq(0, mgr.ActivePinCount);
         Assert(cleanupCalls > 0, "关闭贴图后应触发空闲内存回收回调");
+    }
+
+    private static void ClotheslineHorizontalDragAndPersistenceTest()
+    {
+        using var env = new TestEnv(null);
+        var primaryMon = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        using var rack = new ClotheslineForm(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, (_, _, _, _) => { }, () => { }, env.AppData, enableEdgeTimer: false);
+        Assert(MathF.Abs(rack.AnchorCenterXRatio - 0.5f) < 0.001f, "晾衣架默认应居中于屏幕顶部");
+
+        rack.SetExpanded(false);
+        var centerCollapsed = rack.GetCanvasBoundsForTest(fullCanvas: false);
+        rack.SetAnchorCenterXRatio(0f, persist: false);
+        var leftCollapsed = rack.GetCanvasBoundsForTest(fullCanvas: false);
+        rack.SetAnchorCenterXRatio(1f, persist: false);
+        var rightCollapsed = rack.GetCanvasBoundsForTest(fullCanvas: false);
+        int centerCx = centerCollapsed.X + centerCollapsed.Width / 2;
+        int leftCx = leftCollapsed.X + leftCollapsed.Width / 2;
+        int rightCx = rightCollapsed.X + rightCollapsed.Width / 2;
+        Assert(leftCx < centerCx && centerCx < rightCx, $"晾衣架收起态应支持左右移动：{leftCx} / {centerCx} / {rightCx}");
+        Assert(leftCx > primaryMon.Left && rightCx < primaryMon.Right, "晾衣架收起态锚点应保持在主屏范围内");
+
+        rack.SetExpanded(true);
+        rack.SetAnchorCenterXRatio(0f, persist: false);
+        var leftExpanded = rack.GetCanvasBoundsForTest(fullCanvas: true);
+        rack.SetAnchorCenterXRatio(1f, persist: false);
+        var rightExpanded = rack.GetCanvasBoundsForTest(fullCanvas: true);
+        Assert(leftExpanded.X + leftExpanded.Width / 2 <= rightExpanded.X + rightExpanded.Width / 2, "晾衣架展开态应跟随锚点左右移动");
+
+        rack.SetAnchorCenterXRatio(float.NaN, persist: false);
+        Assert(MathF.Abs(rack.AnchorCenterXRatio - 0.5f) < 0.001f, "非法比例应安全回退至居中 0.5");
+
+        rack.SetAnchorCenterXRatio(0.25f, persist: true);
+        rack.ClearAll();
+        using var reloaded = new ClotheslineForm(() => SwitcherPalette.CloudCream, () => UiCornerStyle.CuteRound, (_, _, _, _) => { }, () => { }, env.AppData, enableEdgeTimer: false);
+        AssertEq(0, reloaded.ItemCount);
+        Assert(MathF.Abs(reloaded.AnchorCenterXRatio - 0.25f) < 0.001f, $"晾衣架水平位置应在清空与重启后保留，实际：{reloaded.AnchorCenterXRatio}");
     }
 
     private static void RenderRedesignShowcase(string outPath)

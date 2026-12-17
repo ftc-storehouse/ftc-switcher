@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace FtcSwitcher;
 
@@ -39,6 +40,7 @@ internal sealed class ClotheslinePhotoItem : IDisposable
 internal sealed class ClotheslineForm : Form
 {
     private const int MaxPhotos = 24;
+    private const string LayoutFileName = "layout.json";
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
     private const int WsExLayered = 0x00080000;
@@ -203,6 +205,7 @@ internal sealed class ClotheslineForm : Form
     private bool _isFullCanvasMode;
     private bool _pillHovered;
     private bool _emptyAddHovered;
+    private bool _headerDragHovered;
 
     private float _expandT;
     private float _expandVel;
@@ -226,6 +229,14 @@ internal sealed class ClotheslineForm : Form
     private bool _cardMouseDown;
     private int _cardMouseDownIndex = -1;
     private Point _cardMouseDownPt;
+
+    private float _anchorCenterXRatio = 0.5f;
+    private bool _barDragPending;
+    private bool _barDragging;
+    private bool _barDragStartedExpanded;
+    private int _barDragStartCursorX;
+    private int _barDragStartCenterX;
+    private int _barDragLastCenterX;
 
     private Rectangle _btnPaste, _btnPickFile, _btnAutoCatch, _btnPinOpen, _btnClear, _btnCollapse;
     private Rectangle _emptyAddRect;
@@ -261,6 +272,7 @@ internal sealed class ClotheslineForm : Form
         _hoverWatchTimer.Tick += (_, _) => PollTopEdgeAndAutoHide();
         if (enableEdgeTimer) _hoverWatchTimer.Start();
 
+        LoadPersistedLayout();
         LoadPersistedPhotos();
         _displayExpandedWidth = TargetExpandedWidth;
         SyncInitialBoundsWithoutHandle();
@@ -270,6 +282,7 @@ internal sealed class ClotheslineForm : Form
     public bool IsExpanded => _expanded;
     public bool IsPinnedOpen => _pinnedOpen;
     public bool AutoCatchClipboard => _autoCatchClipboard;
+    internal float AnchorCenterXRatio => _anchorCenterXRatio;
 
     protected override bool ShowWithoutActivation => true;
 
@@ -290,6 +303,7 @@ internal sealed class ClotheslineForm : Form
 
     private Rectangle PrimaryMonitorBounds => Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
 
+    private int EdgeMarginX => S(12);
     private int ShadowPadX => S(24);
     private int ShadowPadBottom => S(24);
     private float BaseCollapsedWidth => _items.Count > 0 ? Sf(148) : Sf(100);
@@ -312,10 +326,30 @@ internal sealed class ClotheslineForm : Form
         }
     }
 
+    private int ComputeAnchoredCenterX(Rectangle mon)
+    {
+        int halfW = (int)MathF.Ceiling(BaseCollapsedWidth * 0.5f) + EdgeMarginX;
+        int minCx = mon.Left + halfW;
+        int maxCx = mon.Right - halfW;
+        if (minCx >= maxCx) return mon.Left + mon.Width / 2;
+        int rawCx = mon.Left + (int)MathF.Round(mon.Width * _anchorCenterXRatio);
+        return Math.Clamp(rawCx, minCx, maxCx);
+    }
+
+    private int ComputeExpandedCenterX(Rectangle mon, float expandedWidth, int anchorCenterX)
+    {
+        int halfW = (int)MathF.Ceiling(expandedWidth * 0.5f) + EdgeMarginX;
+        int minCx = mon.Left + halfW;
+        int maxCx = mon.Right - halfW;
+        if (minCx >= maxCx) return mon.Left + mon.Width / 2;
+        return Math.Clamp(anchorCenterX, minCx, maxCx);
+    }
+
     private (int ScreenX, int ScreenY, int CanvasW, int CanvasH) ComputeCanvasBounds(bool fullCanvas)
     {
         var mon = PrimaryMonitorBounds;
-        int monCenterX = mon.Left + mon.Width / 2;
+        int anchorCenterX = ComputeAnchoredCenterX(mon);
+        int centerX = anchorCenterX;
         int w, h;
         if (!fullCanvas)
         {
@@ -327,10 +361,47 @@ internal sealed class ClotheslineForm : Form
             float maxExpW = MathF.Max(_displayExpandedWidth, TargetExpandedWidth);
             w = ((int)MathF.Ceiling(maxExpW + ShadowPadX * 2)) & ~1;
             h = (int)MathF.Ceiling(ExpandedTop + ExpandedHeight + ShadowPadBottom);
+            int expCenterX = ComputeExpandedCenterX(mon, maxExpW, anchorCenterX);
+            float tW = UiMotion.EaseOutCubic(MathF.Min(1f, _expandT * 1.12f));
+            centerX = (int)MathF.Round(UiMotion.Lerp(anchorCenterX, expCenterX, tW));
         }
         w = Math.Max(120, w);
         h = Math.Max(48, h);
-        return (monCenterX - w / 2, mon.Top, w, h);
+        return (centerX - w / 2, mon.Top, w, h);
+    }
+
+    internal Rectangle GetCanvasBoundsForTest(bool fullCanvas)
+    {
+        var b = ComputeCanvasBounds(fullCanvas);
+        return new Rectangle(b.ScreenX, b.ScreenY, b.CanvasW, b.CanvasH);
+    }
+
+    internal void SetAnchorCenterXRatio(float ratio, bool persist = false)
+    {
+        _anchorCenterXRatio = float.IsFinite(ratio) ? Math.Clamp(ratio, 0f, 1f) : 0.5f;
+        ApplyCurrentHorizontalPosition();
+        if (persist) SavePersistedLayout();
+    }
+
+    private void ApplyCurrentHorizontalPosition()
+    {
+        if (IsDisposed) return;
+        if (!IsHandleCreated)
+        {
+            SyncInitialBoundsWithoutHandle();
+            return;
+        }
+        var (sx, sy, cw, ch) = ComputeCanvasBounds(_isFullCanvasMode);
+        if (_dibBitmap is not null && _dibW == cw && _dibH == ch)
+        {
+            _lastScreenX = sx;
+            _lastScreenY = sy;
+            DesktopWin32.MoveTopMostNoActivate(Handle, sx, sy);
+        }
+        else
+        {
+            PresentCurrentFrame();
+        }
     }
 
     private void SyncInitialBoundsWithoutHandle()
@@ -498,6 +569,7 @@ internal sealed class ClotheslineForm : Form
             _hoveredCardIndex = -1;
             _hoveredHeaderBtn = -1;
             _emptyAddHovered = false;
+            _headerDragHovered = false;
         }
 
         if (IsHandleCreated && Visible)
@@ -813,6 +885,35 @@ internal sealed class ClotheslineForm : Form
 
     // ==================== Persistence & Clipboard Auto-Catch ====================
 
+    private string LayoutFilePath => Path.Combine(_storeDir, LayoutFileName);
+
+    private void LoadPersistedLayout()
+    {
+        try
+        {
+            if (!File.Exists(LayoutFilePath)) return;
+            using var doc = JsonDocument.Parse(AtomicIo.ReadTextShared(LayoutFilePath));
+            if (doc.RootElement.TryGetProperty("anchorCenterXRatio", out var prop)
+                && prop.TryGetSingle(out var ratio)
+                && float.IsFinite(ratio))
+            {
+                _anchorCenterXRatio = Math.Clamp(ratio, 0f, 1f);
+            }
+        }
+        catch { }
+    }
+
+    private void SavePersistedLayout()
+    {
+        try
+        {
+            Directory.CreateDirectory(_storeDir);
+            var json = JsonSerializer.Serialize(new { anchorCenterXRatio = MathF.Round(_anchorCenterXRatio, 5) }, JsonRead.Indented);
+            AtomicIo.WriteText(LayoutFilePath, json);
+        }
+        catch { }
+    }
+
     private void LoadPersistedPhotos()
     {
         if (!Directory.Exists(_storeDir)) return;
@@ -924,7 +1025,7 @@ internal sealed class ClotheslineForm : Form
 
     private void PollTopEdgeAndAutoHide()
     {
-        if (IsDisposed || !Visible) return;
+        if (IsDisposed || !Visible || _barDragPending || _barDragging) return;
         var cur = Cursor.Position;
         var mon = PrimaryMonitorBounds;
 
@@ -942,9 +1043,9 @@ internal sealed class ClotheslineForm : Form
                 return;
             }
 
-            int monCenterX = mon.Left + mon.Width / 2;
+            int anchorCenterX = ComputeAnchoredCenterX(mon);
             int pillHalfW = (int)MathF.Ceiling(BaseCollapsedWidth * 0.5f) + S(12);
-            bool overPill = cur.X >= monCenterX - pillHalfW && cur.X <= monCenterX + pillHalfW
+            bool overPill = cur.X >= anchorCenterX - pillHalfW && cur.X <= anchorCenterX + pillHalfW
                 && cur.Y >= mon.Top && cur.Y <= mon.Top + (int)MathF.Ceiling(BaseCollapsedTop + BaseCollapsedHeight + Sf(6));
 
             if (overPill != _pillHovered)
@@ -955,7 +1056,7 @@ internal sealed class ClotheslineForm : Form
 
             int triggerHalfW = Math.Max(pillHalfW + S(48), S(120));
             bool atTopEdge = cur.Y <= mon.Top + 3 && cur.Y >= mon.Top - 2
-                && cur.X >= monCenterX - triggerHalfW && cur.X <= monCenterX + triggerHalfW;
+                && cur.X >= anchorCenterX - triggerHalfW && cur.X <= anchorCenterX + triggerHalfW;
 
             if (overPill || atTopEdge)
             {
@@ -1076,14 +1177,82 @@ internal sealed class ClotheslineForm : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        bool changed = _hoveredHeaderBtn != -1 || _hoveredCardIndex != -1 || _emptyAddHovered || _pillHovered;
+        if (_barDragPending || _barDragging) return;
+        bool changed = _hoveredHeaderBtn != -1 || _hoveredCardIndex != -1 || _emptyAddHovered || _pillHovered || _headerDragHovered;
         _hoveredHeaderBtn = -1;
         _hoveredCardIndex = -1;
         _hoveredCardBtn = -1;
         _emptyAddHovered = false;
         _pillHovered = false;
+        _headerDragHovered = false;
         Cursor = Cursors.Default;
         if (changed) RequestAnimation();
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (_barDragPending || _barDragging)
+            FinishBarDrag(allowExpandOnClick: false);
+    }
+
+    private void BeginBarDrag(bool startedExpanded)
+    {
+        var b = ComputeCanvasBounds(_isFullCanvasMode);
+        _barDragPending = true;
+        _barDragging = false;
+        _barDragStartedExpanded = startedExpanded;
+        _barDragStartCursorX = Cursor.Position.X;
+        _barDragStartCenterX = b.ScreenX + b.CanvasW / 2;
+        _barDragLastCenterX = _barDragStartCenterX;
+        _edgeEnterTick = 0;
+        _leaveStartTick = 0;
+        Capture = true;
+    }
+
+    private void UpdateBarDrag(int cursorScreenX)
+    {
+        var mon = PrimaryMonitorBounds;
+        int rawCenterX = _barDragStartCenterX + (cursorScreenX - _barDragStartCursorX);
+        int monCenterX = mon.Left + mon.Width / 2;
+        if (Math.Abs(rawCenterX - monCenterX) <= S(8))
+            rawCenterX = monCenterX;
+
+        int halfW = _barDragStartedExpanded
+            ? (int)MathF.Ceiling(MathF.Max(_displayExpandedWidth, TargetExpandedWidth) * 0.5f) + EdgeMarginX
+            : (int)MathF.Ceiling(BaseCollapsedWidth * 0.5f) + EdgeMarginX;
+        int minCx = mon.Left + halfW;
+        int maxCx = mon.Right - halfW;
+        int clamped = minCx >= maxCx ? monCenterX : Math.Clamp(rawCenterX, minCx, maxCx);
+        if (clamped == _barDragLastCenterX) return;
+
+        _barDragLastCenterX = clamped;
+        _anchorCenterXRatio = mon.Width > 0
+            ? Math.Clamp((clamped - mon.Left) / (float)mon.Width, 0f, 1f)
+            : 0.5f;
+        ApplyCurrentHorizontalPosition();
+    }
+
+    private void FinishBarDrag(bool allowExpandOnClick)
+    {
+        bool wasDragging = _barDragging;
+        bool wasExpanded = _barDragStartedExpanded;
+        _barDragPending = false;
+        _barDragging = false;
+        _barDragStartedExpanded = false;
+        if (Capture) Capture = false;
+        Cursor = _headerDragHovered ? Cursors.SizeWE : (_expanded ? Cursors.Default : Cursors.Hand);
+        _leaveStartTick = 0;
+
+        if (wasDragging)
+        {
+            SavePersistedLayout();
+            if (!_expanded) _edgeEnterTick = Environment.TickCount64 + 400;
+        }
+        else if (allowExpandOnClick && !wasExpanded && !_expanded)
+        {
+            SetExpanded(true);
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -1091,10 +1260,16 @@ internal sealed class ClotheslineForm : Form
         base.OnMouseDown(e);
         if (!_expanded)
         {
-            SetExpanded(true);
+            if (e.Button == MouseButtons.Left)
+                BeginBarDrag(startedExpanded: false);
             return;
         }
-        if (_expandT < 0.60f) return;
+        if (_expandT < 0.60f)
+        {
+            if (e.Button == MouseButtons.Left && _lastPanelRect.Contains(e.Location))
+                BeginBarDrag(startedExpanded: true);
+            return;
+        }
 
         if (e.Button == MouseButtons.Right)
         {
@@ -1147,11 +1322,26 @@ internal sealed class ClotheslineForm : Form
                 return;
             }
         }
+
+        // Empty panel / header area: drag horizontally along top edge
+        if (_lastPanelRect.Contains(e.Location))
+            BeginBarDrag(startedExpanded: true);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_barDragPending)
+        {
+            var curX = Cursor.Position.X;
+            if (!_barDragging && Math.Abs(curX - _barDragStartCursorX) >= 4)
+            {
+                _barDragging = true;
+                Cursor = Cursors.SizeWE;
+            }
+            if (_barDragging) UpdateBarDrag(curX);
+            return;
+        }
         if (!_expanded)
         {
             if (!_pillHovered)
@@ -1197,20 +1387,32 @@ internal sealed class ClotheslineForm : Form
             break;
         }
 
-        if (nextHeader != _hoveredHeaderBtn || nextCard != _hoveredCardIndex || nextCardBtn != _hoveredCardBtn || nextEmptyAdd != _emptyAddHovered)
+        bool nextHeaderDrag = nextHeader < 0 && nextCard < 0 && !nextEmptyAdd
+            && _lastPanelRect.Contains(e.Location) && e.Y <= _lastPanelRect.Y + Sf(38);
+
+        if (nextHeader != _hoveredHeaderBtn || nextCard != _hoveredCardIndex || nextCardBtn != _hoveredCardBtn || nextEmptyAdd != _emptyAddHovered || nextHeaderDrag != _headerDragHovered)
         {
+            bool visualChanged = nextHeader != _hoveredHeaderBtn || nextCard != _hoveredCardIndex || nextCardBtn != _hoveredCardBtn || nextEmptyAdd != _emptyAddHovered;
             _hoveredHeaderBtn = nextHeader;
             _hoveredCardIndex = nextCard;
             _hoveredCardBtn = nextCardBtn;
             _emptyAddHovered = nextEmptyAdd;
-            Cursor = (nextHeader >= 0 || nextCard >= 0 || nextEmptyAdd) ? Cursors.Hand : Cursors.Default;
-            RequestAnimation();
+            _headerDragHovered = nextHeaderDrag;
+            Cursor = (nextHeader >= 0 || nextCard >= 0 || nextEmptyAdd)
+                ? Cursors.Hand
+                : (nextHeaderDrag ? Cursors.SizeWE : Cursors.Default);
+            if (visualChanged) RequestAnimation();
         }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && _barDragPending)
+        {
+            FinishBarDrag(allowExpandOnClick: true);
+            return;
+        }
         if (e.Button == MouseButtons.Left && _cardMouseDown)
         {
             var idx = _cardMouseDownIndex;
