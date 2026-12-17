@@ -290,6 +290,16 @@ internal sealed class MobileAgentSessionManager : IDisposable
 
     // ==================== Session CRUD ====================
 
+    public bool HasAnyRunningSession()
+    {
+        lock (_sync)
+        {
+            foreach (var s in _sessions.Values)
+                if (s.Status == MobileAgentSessionStatus.Running) return true;
+            return false;
+        }
+    }
+
     public IReadOnlyList<object> ListSessionSummaries()
     {
         lock (_sync)

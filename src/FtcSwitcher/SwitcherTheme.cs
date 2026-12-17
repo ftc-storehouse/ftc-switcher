@@ -246,6 +246,7 @@ internal static class UiRings
 internal static class UiTypography
 {
     public static string PrimaryFamilyName { get; } = ResolveFont(["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"], "Microsoft YaHei UI");
+    public static string NumericFamilyName { get; } = ResolveFont(["Segoe UI", "Microsoft YaHei UI", "Arial"], "Segoe UI");
     public static string MonoFamilyName { get; } = ResolveFont(["Cascadia Mono", "Consolas", "Microsoft YaHei UI"], "Consolas");
 
     private static string ResolveFont(string[] candidates, string fallback)
@@ -273,45 +274,70 @@ internal static class UiTypography
     {
         if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
 
-        // GDI ClearType (TextRenderer.DrawText) produces severe RGB orange/purple fringing and soft edges
-        // when drawn with Color.Transparent / translucent backColor over gradients or double-buffered surfaces.
-        // Route transparent draws to crisp grid-fitted anti-aliased rendering automatically!
-        if (backColor == Color.Transparent || backColor.A < 255)
+        var effFlags = flags | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+        if (backColor != Color.Transparent && backColor.A == 255)
         {
-            var align = (flags & TextFormatFlags.HorizontalCenter) != 0
-                ? StringAlignment.Center
-                : (flags & TextFormatFlags.Right) != 0 ? StringAlignment.Far : StringAlignment.Near;
-            var lineAlign = (flags & TextFormatFlags.VerticalCenter) != 0
-                ? StringAlignment.Center
-                : (flags & TextFormatFlags.Bottom) != 0 ? StringAlignment.Far : StringAlignment.Near;
-            var ellipsis = (flags & TextFormatFlags.EndEllipsis) != 0;
-            DrawAntiAliasedText(g, text, font, bounds, foreColor, align, lineAlign, ellipsis);
+            TextRenderer.DrawText(g, text, font, bounds, foreColor, backColor, effFlags);
             return;
         }
 
-        TextRenderer.DrawText(g, text, font, bounds, foreColor, backColor, flags | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        // Native Win32 GDI ClearType with TRANSPARENT bkmode blends sharply against opaque painted surfaces,
+        // gradients, and rounded pills without GDI+ grayscale blur.
+        TextRenderer.DrawText(g, text, font, bounds, foreColor, effFlags);
     }
 
     /// <summary>
-    /// Smooth crisp grid-fitted anti-aliased text rendering for gradients or translucent surfaces where GDI ClearType cannot blend cleanly.
+    /// Crisp native ClearType text rendering over gradients and painted surfaces (opaque WinForms controls).
     /// </summary>
     public static void DrawAntiAliasedText(Graphics g, string text, Font font, Rectangle bounds, Color foreColor,
         StringAlignment align = StringAlignment.Center, StringAlignment lineAlign = StringAlignment.Center, bool ellipsis = true)
     {
         if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
+        var flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+        flags |= align switch
+        {
+            StringAlignment.Center => TextFormatFlags.HorizontalCenter,
+            StringAlignment.Far => TextFormatFlags.Right,
+            _ => TextFormatFlags.Left
+        };
+        flags |= lineAlign switch
+        {
+            StringAlignment.Center => TextFormatFlags.VerticalCenter,
+            StringAlignment.Far => TextFormatFlags.Bottom,
+            _ => TextFormatFlags.Top
+        };
+        if (ellipsis) flags |= TextFormatFlags.EndEllipsis;
+        TextRenderer.DrawText(g, text, font, bounds, foreColor, flags);
+    }
+
+    /// <summary>
+    /// High-contrast grid-fitted text specifically for alpha-channel Format32bppPArgb surfaces
+    /// (UpdateLayeredWindow desktop orb &amp; transparent PNG exports) where GDI TextRenderer cannot preserve alpha.
+    /// </summary>
+    public static void DrawLayeredAlphaText(Graphics g, string text, Font font, RectangleF bounds, Color foreColor, bool addContrastShadow = false)
+    {
+        if (string.IsNullOrEmpty(text) || bounds.Width <= 0f || bounds.Height <= 0f) return;
         var prevHint = g.TextRenderingHint;
+        var prevContrast = g.TextContrast;
         var prevComp = g.CompositingQuality;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.TextContrast = 0; // Maximum stroke sharpness (gamma 1.0 instead of washed-out default 4)
         g.CompositingQuality = CompositingQuality.HighQuality;
-        using var sf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.LineLimit)
+        var snapped = new RectangleF(MathF.Round(bounds.X), MathF.Round(bounds.Y), MathF.Round(bounds.Width), MathF.Round(bounds.Height));
+        using var sf = new StringFormat(StringFormatFlags.NoWrap)
         {
-            Alignment = align,
-            LineAlignment = lineAlign,
-            Trimming = ellipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None,
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
             HotkeyPrefix = HotkeyPrefix.None
         };
-        g.DrawString(text, font, UiPaintCache.Brush(foreColor), bounds, sf);
+        if (addContrastShadow)
+        {
+            var shRect = new RectangleF(snapped.X, snapped.Y + 1f, snapped.Width, snapped.Height);
+            g.DrawString(text, font, UiPaintCache.Brush(Color.FromArgb(135, 8, 12, 24)), shRect, sf);
+        }
+        g.DrawString(text, font, UiPaintCache.Brush(foreColor), snapped, sf);
         g.TextRenderingHint = prevHint;
+        g.TextContrast = prevContrast;
         g.CompositingQuality = prevComp;
     }
 }
@@ -324,7 +350,7 @@ internal static class UiPaintCache
 {
     private static readonly ConcurrentDictionary<int, SolidBrush> Brushes = new();
     private static readonly ConcurrentDictionary<(int Argb, int Width10, int Dash, bool RoundCap), Pen> Pens = new();
-    private static readonly ConcurrentDictionary<(int Px10, bool Bold, int Dpi, bool Mono), Font> Fonts = new();
+    private static readonly ConcurrentDictionary<(int Px10, bool Bold, int Dpi, int FamilyKind), Font> Fonts = new();
 
     public static SolidBrush Brush(Color color) => Brushes.GetOrAdd(color.ToArgb(), static argb => new SolidBrush(Color.FromArgb(argb)));
 
@@ -340,25 +366,37 @@ internal static class UiPaintCache
     {
         var effDpi = Math.Max(96, (int)Math.Round(dpi));
         var px10 = (int)Math.Round(pxAt96Dpi * 10.0);
-        return Fonts.GetOrAdd((px10, bold, effDpi, mono), static k =>
+        return Fonts.GetOrAdd((px10, bold, effDpi, mono ? 1 : 0), static k =>
         {
             var scaledPx = (float)Math.Max(12.0, Math.Round((k.Px10 / 10.0) * k.Dpi / 96.0, MidpointRounding.AwayFromZero));
-            return new Font(k.Mono ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, scaledPx, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font(k.FamilyKind == 1 ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, scaledPx, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         });
     }
 
     /// <summary>
-    /// Unclamped pixel font (min 8.5px) for compact badges, mini 1:1 orb chips, and micro captions
-    /// that must scale down cleanly without getting forced to 12px and overflowing small bounds.
+    /// Unclamped pixel font (min 9px) for compact badges, mini 1:1 orb chips, and micro captions
+    /// that must scale down cleanly without overflowing small bounds.
     /// </summary>
     public static Font ExactPixelFont(double pxAt96Dpi, bool bold, double dpi, bool mono = false)
     {
         var effDpi = Math.Max(96, (int)Math.Round(dpi));
-        var scaledPx = (float)Math.Max(8.5, Math.Round(pxAt96Dpi * effDpi / 96.0, MidpointRounding.AwayFromZero));
+        var scaledPx = (float)Math.Max(9.0, Math.Round(pxAt96Dpi * effDpi / 96.0, MidpointRounding.AwayFromZero));
         // Negative key space separates exact micro fonts from clamped body fonts cleanly
         var keyPx10 = -(int)Math.Round(scaledPx * 10.0);
-        return Fonts.GetOrAdd((keyPx10, bold, effDpi, mono), static k =>
-            new Font(k.Mono ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, (-k.Px10) / 10f, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel));
+        return Fonts.GetOrAdd((keyPx10, bold, effDpi, mono ? 1 : 0), static k =>
+            new Font(k.FamilyKind == 1 ? UiTypography.MonoFamilyName : UiTypography.PrimaryFamilyName, (-k.Px10) / 10f, k.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel));
+    }
+
+    /// <summary>
+    /// Ultra-sharp bold Segoe UI font for numeric quota chips (e.g. "86%") on desktop orbs and badges.
+    /// </summary>
+    public static Font NumericBadgeFont(double pxAt96Dpi, double dpi)
+    {
+        var effDpi = Math.Max(96, (int)Math.Round(dpi));
+        var scaledPx = (float)Math.Max(9.5, Math.Round(pxAt96Dpi * effDpi / 96.0, MidpointRounding.AwayFromZero));
+        var keyPx10 = -(int)Math.Round(scaledPx * 10.0);
+        return Fonts.GetOrAdd((keyPx10, true, effDpi, 2), static k =>
+            new Font(UiTypography.NumericFamilyName, (-k.Px10) / 10f, FontStyle.Bold, GraphicsUnit.Pixel));
     }
 
     public static void DrawRounded(Graphics g, Rectangle rect, Color fill, Color border, int radius, float borderWidth = 1f, DashStyle dash = DashStyle.Solid)

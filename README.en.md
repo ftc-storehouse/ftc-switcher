@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.1
+# ⚡ FTC Switcher v3.3
 
 **All-in-One Windows Companion for AI Coding Workflows**  
-OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failover (Excluding Claude Weekly) · Google Drive Cloud Sync (Skills / MCP / Memories / Saved Accounts) · Orca-Style Mobile Remote IDE · 734-Part Cartoon &amp; 56-Character 3D Anime Portrait Studio · Native WinRT OCR Screen Translator
+OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divine Halo Companion (300Hz+ / &lt;10 MB Idle RAM) · 6-Sector Frosted Radial Wheel · Universal Context Beam Handoff · OCR AI Quick-Diagnose · AI Coding Battle Cards · Style Studio Community Plaza
 
-[![Version](https://img.shields.io/badge/Version-3.2.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.3.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)
@@ -29,9 +29,21 @@ OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failov
 
 <div align="center">
 
-<img src="docs/preview-avatar-studio.png" alt="734-Part Cartoon & 3D Anime Portrait Style Studio" width="760" />
+<img src="docs/preview-avatar-studio.png" alt="734-Part Cartoon & Naked-Eye 3D Halo Style Studio" width="760" />
 
-*Avatar & 3D Anime Style Studio: 734 vector cartoon parts, 56 built-in 3D official anime portraits + live web search, and shareable Look Codes*
+*Style Studio: Cartoon Avatar / Naked-Eye 3D Halo Anime Portraits (56 built-in + web search) / Community Looks Plaza / UI Theme*
+
+<br/>
+
+| 🎯 6-Sector Radial Wheel &amp; Living AI Companion | 🏆 AI Coding Battle Card Generator |
+| :---: | :---: |
+| <img src="docs/preview-radial-companion.png" alt="6-Sector Frosted Radial Wheel and Living Companion Bubbles" width="430" /> | <img src="docs/preview-battle-card.png" alt="AI Coding Battle Card with GitHub Activity Heatmap" width="430" /> |
+
+<br/>
+
+<img src="docs/preview-community-plaza.png" alt="Style Studio Community Looks Plaza" width="760" />
+
+*Community Looks Plaza: 24 curated one-click complete desktop setups with zero-backend GitHub JSON sync*
 
 <br/>
 

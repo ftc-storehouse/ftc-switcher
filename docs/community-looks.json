@@ -1,0 +1,365 @@
+{
+  "Version": 1,
+  "Looks": [
+    {
+      "Id": "gojo-sky-halo",
+      "Title": "苍蓝六眼 · 晴空神环",
+      "Subtitle": "五条悟 · 奶霜晴空 · 裸眼3D",
+      "Author": "@FTC精选",
+      "Category": "naked_eye_halo",
+      "Tags": [
+        "裸眼3D",
+        "高对比晴空"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#0EA5E9",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLBcqUgEEX_5WbLQhGJssM8_AqrptT4NFED5dPKZKby76lufElldTl96W5o-I83GDSHcqVqDv2o0-bQSVlD4HqDSQSGD5hUYIjUbSyrh1EC3cLeOnPwOsFIgW7i4DTG9PcoLYu_xiqBZRs54TbD4KGunb0UEJh6wqxSVleEE-FjbZUjd2BXVpnNcwh0hKQLx-u60PYJAiujLZRVloqMzKmTSjrmndjZKku46vvdLzNqOrSxXF4VvN9fo3_JndLMnH95kloSdyH6SVUWKTH3A12RjcTZ3JXU-AaTJjzWn9Xfc9Af54jvGmfWbfu5c_X3nNXHPev8HZljlXU-s5cWJs8FpsjTGNXTk1FCN8Ps2zEI9NN9tQcY9Is_nv_029CuENjbX-ffe64S6Prd8bLsL29m9K8eAuHGPylXpaSfJOvmyPXFNYeWKc04_Ds7h3jSEA8UMv5K4RmmlJ9fgVo"
+    },
+    {
+      "Id": "sukuna-obsidian-crimson",
+      "Title": "诅咒之王 · 曜石绯红",
+      "Subtitle": "两面宿傩 · 曜石极光 · 暗黑神环",
+      "Author": "@暗黑工坊",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "曜石暗黑"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#EF4444",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VVLbrpswEPyX6asfwNgE_GZOzFcgVTiHhIgQLMA6Tav-e7Vr0qpP49nZiz3eX3jCoIvKSdXF-lTKLuqmabuoM1tD4LrBZALDCyYXGBLzK8O8wCgB_2Btnjh4HWGkgB85ON5S-VeCnmG5pi6BYb3BSCmwTTD41rbOnisIjBeiRaNs2RAdiZ5aqxypA6uyKazWEPBECR8cb9uqtB8QmJnaSlllqcmNee6kko75TtzZpsi469dbrwsaOvSpnW4qzl-uST9rp0rmXH_-kKUk7kPSs6aucuI8D_RGFlyrlFI0eIPJM_b13-nH4fTr8Ph1YDLNr_uROS_vmnlJOfP0NzKlLvN0VD96GK0FxsTHW8KF_owK_ASzr3EQuIzv0x5gsPjt_nnvn9_7uC5rD4G9_-8N-4U_OpAFPt4f-_1ptjjFJ-WGjddKq1p2sTxJWqjy7LpYypycDj-P-SHdN6RrhYI3KnzC1PL3HwRO"
+    },
+    {
+      "Id": "frieren-taro-arcane",
+      "Title": "星雾魔导 · 精灵神环",
+      "Subtitle": "芙莉莲 · 香芋星雾 · 优雅淡紫",
+      "Author": "@魔法使者",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "香芋治愈"
+      ],
+      "ThemePreset": "taro_mist",
+      "CustomAccentHex": "#8B5CF6",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:bZJBboMwEEXv8rv1AowhxjuTwCkiVZACRoRggVGaVr175TFpVakbvt_8mfHY-BM3KJw3yfP8vMlE0rfgYOhWqIihfUDFDG2gZiGZZijB0FzJm0YKdgaKMzSGgqYP5fcgNcnchS6WZOmh4gPDOkLhpapKfZJgMBePSSF0Vng0Hg-VFqV3W3J5keg0BUPj0euV4lUlM30Ew0SopdBC-yY9cVxywUti57nURRJR1_vTzxO_aVuHdmkhKX_ugn9KS5ERU_3pyDPuubHBj4pcxp5pP_gzkiGL9Fj5RLNCxRHd6-_qfb_px37HT613dXvmND9rpjnkTONPZAxdpnGvvtZQacpgAps-6Oz_mS9oRii3bC3DxTxXzkLB1cv8Og2rA4Or_0zvLtTD-sM323B1w011y9Au7Q0Mdg1vSWTH85ZHUXzeDpkU_74u-7GPYcPYNkxnE3pY9g0q51_fn24"
+    },
+    {
+      "Id": "nezha2-flame-obsidian",
+      "Title": "魔童闹海 · 烈焰暗金",
+      "Subtitle": "哪吒 · 曜石极光 · 国漫神环",
+      "Author": "@国漫顶流",
+      "Category": "guoman_xianxia",
+      "Tags": [
+        "裸眼3D",
+        "国漫燃系"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#F97316",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:fZLbjtsgEIbf5d9bLmwMPnAHG_spLFUm64TIcYxsoz1U--4Vg9OqqtQbfr45wQz8xAMKfZCi1XHNeR-yzFR9aIwUfah0K_vQyK7pQ3mqKjBcNqiMYfyEyhnGRHYlmRcowWDv5JsnMl4cFGewjozumtLfkwwkyyVV8STrFapi2CYovHRdq081GNw5YmGELk1EF7HqtGijdyQvN4WWEgw2YtQ72buuLvUrGGZCXQstdCxyJc5bLnhLvEdutSkyqvr-9DdFPHQcUjlpaopfLsl_kq0oiSn_9MpLHtn65M9MU-eR6TzEFlOhpiryGOg2qDyjsf7ZfRyD_jxG_NQ0M7vuR-S8PHPmJcXM02_LlKrM05F9H6CkZHCJ3TXpEp8sJtgJal_DyHB2z93uobDY7fZ2Gx4_hrAu6wCGffirh_1MD-zjCGy43ffbQz3GLzdwMPjtn38mWmH-88_813Ejnzrw6aK-oC_m36Aa_v0LcTE"
+    },
+    {
+      "Id": "aobing-ice-porcelain",
+      "Title": "灵珠冰龙 · 晴雪冰蓝",
+      "Subtitle": "敖丙 · 奶霜晴空 · 冰晶神环",
+      "Author": "@国漫顶流",
+      "Category": "guoman_xianxia",
+      "Tags": [
+        "裸眼3D",
+        "清透冰蓝"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#38BDF8",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLBbqQwDIbf5e81hwESCrklJTwF0opQBkbAEDGgbnfVd1_ZYbbqhT-fHTu28V_codEcuVJ5c0iXlBC4PqAvAv0ndCLQR_Iby7JCSwE_s2-Z2HgdoVMBP7JxHGL4R5SWZb3GLIFlG6ALgccEjZe6dqYqIDB2hJmVJreEI-FrbaQjb8_e1GZGKQh4QtKZ7XVd5OYNAgujKaSRhpIMzIlLZeqYd2JnbHbhrB9Pf5nRo30b0ylb8P31Gv2VcjJn5vjqLc1TYh-i_2LLIiHm90Atxm4KW9Xc3AM6ufBYv0-_z0F_niN-apyZ3_bz5rI-Y5Y13lmm_5YpZlmmM3puoZUSGCOPQ9SVfhkF-Al6345eoBufpz1Ao5vX4_1Xt_XtAoG9_VH_3nGWQO374zbvt7tuV3-7DxAID94iJZ2hb5LSLknbHKVVsjlejVPNUeay4h2juYU_ZzUhVh9ikSHj9Qrv0GX69Q8QCA"
+    },
+    {
+      "Id": "anya-sakura-mochi",
+      "Title": "优雅读心 · 樱花布丁",
+      "Subtitle": "阿尼亚 · 樱花布丁 · 甜感粉白",
+      "Author": "@萌系工坊",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "樱花粉甜"
+      ],
+      "ThemePreset": "sakura_mochi",
+      "CustomAccentHex": "#F472B6",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLbjpswEIbf5e-tLzjYBHxnE3gKpApSEkeEYAHWbrrad69mTFr1ht_fnDwz-AtPaHShKvK2C6rO6y7IpjIQuG7QicD4gk4FxkjDyjIv0FJgeLBvnth4ddCZwODY6G4x_SNKz7JcYxXPst6gUymwTdD40baNOZcQcBfC3EpTWEJHeGqNbMg7sjezuVEKAgMh6YPtbVsWpobAzGhKaSQN427MaZPJrGHeiRtj84Srfrz9VU6Xjn0sp2zJ8cs1-s-qkQUz55_rrMiIBx_9ia3KlJjvA80YC8lTZinQbdBpwnv9d_o8Nv06dvw6NC5tWPcjcl7eOfMSY-bpr2WKVebpyH700EoJuMjuFnWhf0YJwwS9r2EUuLj3affQ2PoprP3Pebm4OwT2_r8B9guX8TT_EO6P_f7U_fPVQ8Bv8S2pVnahrJNzF8q2PnVBWVvEL0X9PhrwsWEf-_I5Pyn_C7rKvv8ATD4"
+    },
+    {
+      "Id": "miku-cyber-teal",
+      "Title": "电子歌姬 · 赛博苍翠",
+      "Subtitle": "初音未来 · 曜石极光 · 霓虹青",
+      "Author": "@极客桌搭",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "赛博霓虹"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#14B8A6",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:VZLLboMwEEX_5XbrRTCPEO9MAKlSpey6ilThFGJECBYPpWnVf69mTFp1w_WZOzO2x3zhCoXjEssgPy67bRkel2QrNX2TGALNBLURqO9QgUDtyYws_QAVCZgLe33HwcZCSQFjOWjPvvzmpWIZGt_FsYxnqEAKTB0Unsqy0HkKAXsiDLNIJxmhJdyWOirIrdmVWahjOqUhJL1wvCzTRO8h0DPqNNKRpiZn5qCQkSyYZ-JCZ-GGu94e_i6kTevKt4uzlPOHxvt5XEQJM9fne5lIYuO8v8l2aUDM-4Hu6I0oSzUl2gkq2PBc_1Yf66Tv64wf6odmxnnN7IdHTT_4nL77jXS-S9-t1ZcKKo4FrGd79jrQm1GB6aDmcakFTvaxmh0UBjO17211fauWcRgrCMzVvzvMJ35hRyMwS3uZ26vq226BgJug8HrY65fDc078ue7m_OmcP4QL-f9x71A7-f0Dihg"
+    },
+    {
+      "Id": "tanjiro-matcha-blaze",
+      "Title": "日轮呼吸 · 抹茶拿铁",
+      "Subtitle": "灶门炭治郎 · 护眼抹茶 · 翡翠光环",
+      "Author": "@护眼桌搭",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "护眼抹茶"
+      ],
+      "ThemePreset": "matcha_latte",
+      "CustomAccentHex": "#10B981",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:VVLLjqMwEPyXmqsPBAwB32weX4E0gizBGSBYxGhemn9fdZvsak7V1dUPd7u_cYdCu5-jc9buRVrnZOuq3bPSmHYvorKGwPUBFQkMn1AngSGwfmNYVigp0M-sLRM7rxYqFugtO-0Y0t8DdAzrNVRxDNsIdRZ4TFB4aZpaVzkE7IVoYqTODFFL9NxoWZM6sBqbRKcpBHqihDP7mybPdAmBhanOpZaaiozMT3UsY5rNjp54rU0ScdX3p14k1HToQrnU5By_XoNepbXMmHN-VcZZTLx3QY9MkZ-Icz_QiL8F-4A6RbzW_9bHsejPY8VPDDvrN39ELuszZ1lDzDL980yhyjId2XMHlaYCNnA7Blzpyyihn6D8tg8CF_u0vIPC0vmL7V7nzvsBAr77NYC_8O86mr_fb7O_3ZXv7m-3bYWAe_BlFSYp6aayqt1lLU27p3GUkP51dHfhtS48yiV8Tu4PVBH__AVX7Q"
+    },
+    {
+      "Id": "nezuko-sakura-bamboo",
+      "Title": "樱华竹筒 · 温柔和风",
+      "Subtitle": "灶门祢豆子 · 樱花布丁 · 粉樱环",
+      "Author": "@和风美学",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "樱花治愈"
+      ],
+      "ThemePreset": "sakura_mochi",
+      "CustomAccentHex": "#EC4899",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLBrpswEEX_5XbrBTE2Ae8wMV-BVEFK4ogQLMB6fa_qv1czJq26uj5zPTP22L_wgkEXz9m56GKlXdnFc1XILpaNKrqorc4gcNtgMoHxE-YkMCYaVpZ5gVECw5O9eeLgzcNIgcFz0N9T-keSnmW5pSqBZb3DaIFtgsG3tnX1pYSAvxLmVtWFJfSE57ZWjtyRXWnzWmsIDISkT463bVnUDQRmxrpUtaqpyJ355KSSjnkndrXNM6768farnJqOfSqnbcn7l1vyL9qpgpnzL40sJPEQkp_ZqjwRcz_QFdlwjSqrihpvMKeMx_pv9fMY9Ocx4remmQ3rfuycl3fOvKQ98_Q3MqUq83RkP3sYrQV8Yn9PutCTUcIwwexrHAWu_r3aAwy2fopr_31erv4Bgb3_7wL7lcsEuv8QH8_98TKv8StOCwTCxh-rsnlD36u4dFE5ZbuoZZaT_3U0D-mwIZ0p5Pybwg-YSv7-A9UI"
+    },
+    {
+      "Id": "levi-matcha-minimal",
+      "Title": "自由之翼 · 极简兵长",
+      "Subtitle": "利威尔 · 抹茶拿铁 · 利落锐角",
+      "Author": "@极简控",
+      "Category": "naked_eye_halo",
+      "Tags": [
+        "裸眼3D",
+        "极简护眼"
+      ],
+      "ThemePreset": "matcha_latte",
+      "CustomAccentHex": "#15803D",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VZLR0psgEIXf5fSWC0UxyB1EfQpnOpqamFF_mQT6N-303Tu7mHZ6dfj2sAss-wsfMOijkrLuo7JZ3kd1zss-qvyk-lirUweB6xMmE5heMLnAlGh8sGw7TCkwruxtCwevM4wUGGcOzreU_plkYNmvqYpnedxgZCHwXGDwpeta22gIzBfCwpW2coQz4amzZUvuxK50hVUKAiMh6crxrtOVPUNgY7S6tKWlIjfmvJWlbJkDcWtdkXHVz7dfF3ToNKRyymnev1-T36i2rJg5vznLShKPPvmZq3VOzOeB3pgMpbOioYOfMHnGff23-nF0-nX0-HVoatr4CMfObX_nbHvasy1_I0uqsi1H9jrAKCUwJ55vSXf6M0oYF5jwiJPAZX6vgofBNoTLPHxdhxAmCIThvweEC_-yp_eP8b6G-4dZp-93CPgnz5XuGkez1Lk-nipNc9W0uo9l6-gr_M_jAj5d2Kd7-YJHyn-DqeXvP39L"
+    },
+    {
+      "Id": "itachi-midnight-sharingan",
+      "Title": "万花筒月读 · 星夜深靛",
+      "Subtitle": "宇智波鼬 · 星夜蓝莓 · 绯红瞳",
+      "Author": "@晓组织",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "深靛暗夜"
+      ],
+      "ThemePreset": "midnight_berry",
+      "CustomAccentHex": "#E11D48",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VZLdbqMwEIXf5fTWF_wZiO9MgKdAqnBKMCIEixh1s1XfvZox6WpvfPzN8Yztsb9wh0K3y6osuj3PC93t-blJuv3UJmcIXB9QkcDwhIoFhkBmY1lWqEzA3NhbZg5eLVQiYCwH7RjSP4P0LOs1VHEs2wgVS4HHDIW3tm10XULAXgjTKtN5RWgJi1ZnDbkDu0mVaikhYAhJbxxv2zLXdPqFUZeZzjQVGZnjJsmShtkTN7pKI676-fJPKW069KGcrEpev16DX8smy5k5vz4neUJsXPCj6lTGxLwf6I5sNHFcZ3y5B1QccV__zf4cnX4ePX4eGppmNn-sXNZXzrKGNcv8G5lDlWU-sm89lJQCNrAdg670ZpRgZii_7YPAxb5m3kFhmT7u02j9uxm27QkB3_93BX_hd3bUAbNPNz_d1eT7i50g4B78q4oor7pdtkVM47nu9jKK6L3c32N7F47rwqlcyh_KfUCdku8fpew"
+    },
+    {
+      "Id": "luffy-sun-cream",
+      "Title": "草帽海贼王 · 暖阳晴空",
+      "Subtitle": "蒙奇·D·路飞 · 奶霜晴空 · 炽红环",
+      "Author": "@热血少年",
+      "Category": "naked_eye_halo",
+      "Tags": [
+        "裸眼3D",
+        "活力红白"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#EF4444",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VVLLjpwwEPyXytUHBgwY38wAX4G0AhbwClgsBmszWeXfo24ziXIqV1e_3d_4hEbrlSyK1qeFzFsfRWVeBWi9quqm9YWqaghMD-hIYHxC3wTGwPqDYduhpUC_srYtbJwsdCzQWzbaOYR_BegY9ilkcQzHDJ0LPBZo_Gia2lQKAnYgmpTSZCVRSzRvjKxJHVmNy8SkKQR6ooQr25tGZeYOgY2pUdJIQ0lm5rc6ljHNZueTeG3KJOKsXy-9SKjo2IV0aanYf5-CXqW1zJhzfHWPs5h474IelYW6Eed6oBFZqBsppaTCD-hbxGv99_p5Lfp5rfiFYWf9cV6e2_6K2fbgsy1_LUvIsi1X9NpBp6mADdzOAXf6MgroF-jz8KPAYF-v00FjWHf__jYcY7dB4Oz-6_8cOIuj8Xv_sZ4fn3r10_SEgHvwdWVVzqeU3FufJ4rW6X5dRV1o0oVeXMJX5N6hi_j3HyU4"
+    },
+    {
+      "Id": "zoro-emerald-blade",
+      "Title": "三刀流极客 · 曜石翡翠",
+      "Subtitle": "罗罗诺亚·索隆 · 曜石极光 · 剑意绿",
+      "Author": "@代码剑士",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "翡翠暗黑"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#10B981",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VVLLjuMgEPyXmisHB7-54dj-Cksrk7FD5DggPzQ7s9p_H3Vj72ouFNVFd0PRf_CCQrfnbZqfa1G1utuTptTdHkUVxWspu73MigwC4woVCQyfUBeBITCzMMwOKhEwT9bmiYOjhZICxnLQ3kP6R4CewY2himdY7lCZwDpB4a1tG10XELA3onGV6KwiaonmrU4aUgdWZRXrNIWAIUr45HjbFpm-QmBmqotEJ5qK3JlfGpnIhvlGvNFVHHHVj1MvY2o69KFcWhV83o1Br9MmIW_cyPn1VWaSuPFBj6qyuBDnfqAn_hTsCnWJ2Nb_u9-H0Z-HxScGz8yyHSdnd-bMLpyZp3-RKVSZpyP72UOlqYAN3N4DOvoySjAT1Lbsg8DNnrvNQ8GZ9fH-6F-_-n1xSw-Brf_xhu3G_-zJArM_ntvjpb7c4iDgV56yrM5pvur42u15XJCj_uvo68M9fbiOj3mQ_DtUKf9-A4Oo"
+    },
+    {
+      "Id": "killua-lightning-aurora",
+      "Title": "神速雷鸣 · 冰蓝极光",
+      "Subtitle": "奇犽 · 曜石极光 · 雷电神环",
+      "Author": "@高刷党",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "电光冰蓝"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#38BDF8",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VZLbbqMwEIbf5d9bX3AwhPjODvAUSBVOSUBAsACrTat999WMyVa9-v3N0TP2Nx5QaHx2lqfGnxJTQuC2QUUC3RMqFugC2ZVlXqCkgJ3YN49svPVQiYDt2djfQ_pHkJZluYUqjmW9Q-UC2wiFP3Vd6bKAQH8lTI3UuSHsCU-1lhV5O_YmJtVZBgFLSDqxva6LXF8gMDPqQmqpqcidOa4SmVTMO3GlTRpx1Y-X_5xS064N5TJTcPxyC_4yq2TOzPnlJckTYuuCPzLnIibmfqARwzSFKWseboOKI17rz-nzWPTzWPHz0LAzu-5H5Ly8cuYlxMzjf8sYqszjkT21UFkm0Afu70EXejJKsCPUvvpO4Nq_TruDwmK34X1oH2-tX5e1hcDe_pphv_I7O1qB9cO0Dw81DtPkKdZt4SfFedH4IpKXxp_SqGq8rAy9hPs6-rtwXxeu5VL-UO4d6pz8_QcJ3Q"
+    },
+    {
+      "Id": "aihoshino-midnight-idol",
+      "Title": "星夜舞台 · 双星偶像",
+      "Subtitle": "星野爱 · 星夜蓝莓 · 霓虹洋红",
+      "Author": "@舞台光效",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "星夜霓虹"
+      ],
+      "ThemePreset": "midnight_berry",
+      "CustomAccentHex": "#EC4899",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VVLLjqMwEPyX2qsP2BgHfDMJfAXSCGcIRoRg8dBMZrT_vnKb7GgulKuru7rd-BsPaDS7Urxu9oKfq2Y_iZSD4bZCJwzdE5ozdJHZhWCaoSWDvZM2jRS8OWjBYB0FXR_LPyK0BPMtuniCpYcWnGEdofGnritzycHgroGmpTSqDNQFeqqNrILakSrK1GQZGGygAe8Ur-tcmTMYJqIml0aaYNIT55WQoiK-BV6ZMk3I9eOlF2lo2rXRLitzyp9vUb9klVTEqf5yFkoEbn3Uk7LIw_Is9UO4IwnVWeZFERqv0Dyhvf6cPo9NP48dv7A9cDsyp_lVM80xZxr_R8boMo1H9b2FzjIGF7nrI87hn4UCO0Jvy94xXN3rtHloTMP7Y-jd9ma7ZXmCYWt_XWG7kpEPG7D7cN-Gh24HN69ueMxg8Gt8UoLzZlepyZv9pHLZ7FmpivDNkpD1dczh49w-judTeln-HboQf_8B5Vs"
+    },
+    {
+      "Id": "bocchi-sakura-guitar",
+      "Title": "社恐吉他手 · 粉白摇滚",
+      "Subtitle": "后藤一里 · 樱花布丁 · 软萌圆角",
+      "Author": "@摇滚少女",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "甜系圆角"
+      ],
+      "ThemePreset": "sakura_mochi",
+      "CustomAccentHex": "#F472B6",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLLboMwEEX_Zbr1AowhxDuTmK9AqjAlcQQEC7DSh_rv1cyQVl1dn3lc22N_wR00NDFXiW1imVvVRGWTpInH9HQCAZcVdCKg_wCdCuiZ3EIyzaCVADdSbhooePGgpQDnKeiv3P5gaUnmC7sEkuUKOi0ErANoeKlra84lCPAdYlYpU1SIHvFQG2Ux21NWVpnJcxDgEFFHitd1WRg8_URoSmWUQZMrcWqlkpZ4Q7amyhJyfTzzxww37Vu2y6uS6ucL58-5VQUx9Z9PspDILnA-qY5likz7Ad6RjdRBVljoV9BpQnP9W73vk_7YZ_xUHppbtr1ymp8908w10_AbGdhlGvbusQWd5wI8s7-yzvhm2OAG0NsSewGdf662ABrWdohL-zrNnb-BgK39d4GtI5uA93fxNm63u3Zzx7Vh5T9VFaqJB2lPTSyUOjSxsGd8hvC5bx74sIHPFDL6TuEN9FF-_wBRAw"
+    },
+    {
+      "Id": "wuxian-obsidian-guofeng",
+      "Title": "夷陵老祖 · 玄墨赤红",
+      "Subtitle": "魏无羡 · 曜石极光 · 水墨神环",
+      "Author": "@仙侠古风",
+      "Category": "guoman_xianxia",
+      "Tags": [
+        "裸眼3D",
+        "玄墨国风"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#DC2626",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:VVLLboMwEPyX6dUHAjYB30wCX4FU4YTECAgWYCVp1X-vvCatchrPzj68Y3_jBona5QWvapeKMqrdvlI7MFwWyIihfULuGNrA9EwwTpCcQQ-kjT0FLwYyZtCGguYayu8BGoLpErpYgvkKuYsYlh4SH1VVqmMGBnPyNCm4SgtPjaf7SvHSqy2pcZEoIcCgPfU4ULyqslQdwDASVRlXXPkmV-K7MuZxSXz1vFRFElHX-0vPEz-0bUI7UWSUP12CfhQlT4lT_fEQp7Hn2gY9KvLMm6dpHvyOp7dEs_idydf_02Nz-rl5_NwwmKbndcscp1fNOIWcsf-L9KHL2G_VQwMpBIMJ3FwDTv7NfIHuIdfZtQwn8zqtFhKTXrpz19w-GzdPcwOGtXnbYT3RC1tvgXbdsHY3eXePrrmBwS7bhxK8dnkkktrtc5HWTpTktP3a5ttwXxuuZRP6UfYMmcc_vx7a"
+    },
+    {
+      "Id": "wangji-cloud-xianxia",
+      "Title": "含光晴雪 · 姑苏白瓷",
+      "Subtitle": "蓝忘机 · 奶霜晴空 · 青瓷雅蓝",
+      "Author": "@仙侠古风",
+      "Category": "guoman_xianxia",
+      "Tags": [
+        "裸眼3D",
+        "清雅仙气"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#0284C7",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZLdboQgEIXf5fSWC3_AVe5w1acwadS6slVXopLttum7Nwxum14dvjnMDAx84QaJ2qa8KGorqiKtbXKKFRguG2TA0D8gQ4beU7uSzAskZ2gn8uaRghcNGTG0moJ68Ol3Lw3JcvFVDMk6QIYhwzZC4qWqSlWkYNCdwzjnKskdaoenSvHSuT25UR4rIcDQOnQ6Ubyq0kSdwTATqpQr7i6jB-KwjHhUEu-OS5XHAVW9P_0sdk37xpcTeUr7l4v3C1HyhJjyi3OURI5b4_0gz9LQMfWDuyMZQZTy88k13iDDgOb6t_o4Jv04ZvxUP7R23Y-d8_LMmRe_Zx5_I6OvMo9H9tRACsGgPevB6-LezCW0I-S-2p6h08_VbiDRTYt9e-3WvpnBsDf_zr93VMW467f2Ou3Xm7w3t-H9Cgaz0WfKcsFrmwUiru0pE0ltRUlTNp9Hb-PPavyRTEy_ybxBZtH3D_zz"
+    },
+    {
+      "Id": "wangye-matcha-bagua",
+      "Title": "风后奇门 · 抹茶道长",
+      "Subtitle": "王也 · 抹茶拿铁 · 碧玉太极",
+      "Author": "@国漫顶流",
+      "Category": "guoman_xianxia",
+      "Tags": [
+        "裸眼3D",
+        "武当茶绿"
+      ],
+      "ThemePreset": "matcha_latte",
+      "CustomAccentHex": "#0D9488",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:VVLLboMwEPyX6dUHAiYhvpkAXxGpsinBFRAs4ihNq_57tWto1YvHs7MP73q_cIXC-X7IivJ8l3XeQOByg0oEuifUTqCLzC4M0wwlBezI2jSw8eKgUgHr2Oj6GP6IYBjmS8ziGZYeapcI3AYovDRNrasCAq4lmpVS70uijuih0bImtWM1LTOd5xCwRAlHtjdNsdcnCExMdSG11JSkZ76rU5nWzAPxWpdZwlkfm37MqGhnYrq8LNh_vkS9ymu5Z87x1Sndp8Stj3pSHosdca4H6pGFpDrKgpu7Uc8817_bxzrp5zrjDePQ7BJWz2neYqY5-kzDr2WIWaZhjR4NVJ4LuMhdH3GmP6MAO0CF5d4JtG67BQ-FyYTWmdfRhNBBIJh_DYSWv9dT__b-Pob3q3qYa_8kX3_jPZJ1ktBZajol71RCY_Wfa3EfH-vjm3zG6-TfoI7p9w977Q"
+    },
+    {
+      "Id": "lelouch-midnight-geass",
+      "Title": "Geass 魔王 · 紫金星夜",
+      "Subtitle": "鲁路修 · 星夜蓝莓 · 帝王紫环",
+      "Author": "@经典神作",
+      "Category": "dark_geek",
+      "Tags": [
+        "裸眼3D",
+        "紫金星夜"
+      ],
+      "ThemePreset": "midnight_berry",
+      "CustomAccentHex": "#9333EA",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:bVLBboMwDP2Xt2sOhQQKuYUSvqLSBB0lFVAiCuq6af8-2aGbJu2Sl-dnO7bjT1yhcVzzQxYd16y01XFVlbUQON-gdwLtAzoSaANrZoZxglYCzcDa2LPx7KBjgcax0XUh_B6gZpjOIYtnmDvoOBK49dB4qSprygwC7kRUFsqkBVFHdF8ZZUltWY0LaZIEAg1RwoHtVZWl5gCBkanJlFGGknTMIxurmJpz3ULcmkLuOOv9qeeSHm3rkC4pMvafzkEvE6tS5hxfHuI0Jt74oO-KPIuI83ugHlnIpZSWC7lBRzue6-_tfZv0Y5vxE-sNl81znJ4x4xR8xv7H0ocsY79FDzV0kgi4wF0XcKI_o4Cmh17mtRU4uedt8dAYL2_XS-eW16ad5wcElvpPC8uJ_9nTBJr1MiyXqx7aYVpPDgL-xguVyENJZ1kc132aqX9XzH9stfhQuw8lesnb5d-g8_jrG7Ek"
+    },
+    {
+      "Id": "kaitokid-porcelain-prism",
+      "Title": "月光怪盗 · 钻石瓷白",
+      "Subtitle": "怪盗基德 · 奶霜晴空 · 钴蓝棱镜",
+      "Author": "@经典回忆",
+      "Category": "cozy_light",
+      "Tags": [
+        "裸眼3D",
+        "绅士浅蓝"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#2563EB",
+      "CornerStyle": "Refined",
+      "LookCode": "FTC1:VZJNboMwEIXv8rr1ghjbEO9MwadAqoCQEAHBIlhtWvXulcekVVfP3_x5Zuwv3KBRe5VwU_tMlVntZWZN7aUtMjCc79AJQ_-APjD0kdqVZF6gBUM7kW8eyXgeoDlDO5BxuMT09ygNyXKOVRzJeoHmguE-QuPF2sqUORiGLmBaCKOKgEPAzBpRBW9PXl6kRkowtAGDTmS3NlfmFQwzocmFESYUuRAfKi54RbwFrkyRJlT1_ek_puHSvonlZJFT_HKO_lJWQhFTfvnKFQ_cuuhPimN-CEz3IcwY-5UqrWiaO_Qhob3-nT72TT_2HT92jUtr122PnJdnzrzEmHn8tYyxyjzu2VMDLSXDEHm4RF3Cm4WEdoTeVt8zdMPztDlodNPiT2_d2jczGLbmX_9bR6_rwvitv07b9abH5rot4_UEBnenTyVFUtZeWKNqr1LDa6-yytZepjJ8Lfe59-Bizy625lL6Ve4EfeTfPymi"
+    },
+    {
+      "Id": "cartoon-mochi-cat-cream",
+      "Title": "奶油麻薯猫 · 奶霜桌搭",
+      "Subtitle": "萌宠卡通 · 奶霜晴空 · 软萌圆角",
+      "Author": "@萌宠控",
+      "Category": "cute_cartoon",
+      "Tags": [
+        "卡通萌宠",
+        "清爽百搭"
+      ],
+      "ThemePreset": "cloud_cream",
+      "CustomAccentHex": "#38BDF8",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VVHJboMwEP2X16sPxCwxvrF-BVIFFLAEriMWpajqv1fjSVrFl_Gbt9gef-MTGs0Rp9ekOZIiT5sjrfK8OVSc1c1xDWUOgXGDDgWGE1oKDBt0INCt0KmAdb7ZLdAXATt7bjQs4WImtt89Glpf3MiSG_RVYJ082mZovNV-QcD0BLO4VAwNwSqoZV1BYPCsrMIoyiDQEaS6-H5dK5WRzHKIijIvM5PHZVFVHDrtLM9UkVDq3fOXSqYhvX1oOS7OlaQ4NzJfxlVEejd6f1nIRBLubp4PVV7WirA_D_TEV8Js0JeABnL-7754ROf5GPGz8sy6dX8orXt6rGONnf86M6fY-eFeWugr_QNjM3F19GVk6GbofT0Ggd48d_sNGv3ijo_3fh1aC4G9fbn_3kMHP78Xsg"
+    },
+    {
+      "Id": "cartoon-sakura-bunny",
+      "Title": "樱花软糖兔 · 甜感粉白",
+      "Subtitle": "软糖双马尾 · 樱花布丁 · 软萌风",
+      "Author": "@甜妹桌搭",
+      "Category": "cute_cartoon",
+      "Tags": [
+        "卡通萌宠",
+        "樱花粉"
+      ],
+      "ThemePreset": "sakura_mochi",
+      "CustomAccentHex": "#EC4899",
+      "CornerStyle": "CuteRound",
+      "LookCode": "FTC1:VZBNboMwEIXv8rr1AogxjndA8CmQKowIrsAl4kdpVPXulcdOq7Dg-ZuZN2PPNz6h0B6iPKXtIbPK_7XQ7VHUF9EeeZpzMFw3qIRheEBxhiGQWaEyBrdQ0MwkbqLc1ULlDMZS0I7Bdw9dOpLlSnZzgxIM6wh1YtgmKLxprbkuwGB7Qi51lXq0hHXDmxoMA2UvMq1EAgbj0escXLooSwkGR1hKXvLSNxlj-iKanHgPQ4qsEr7rnfJpk51Plecu1OeVzBr4exM3NZfnM3Hw0-fH3-KlYz9D8-Cf-Gq0G1Sa0Fr_T19x0Y-44qeGnZl1j5VueXrcEmrc9BeZQhc3RffcQRU5gw1sx6DLHA1mgtrXY2Do7fO036CwddOxdu9u6e0HGPbu5QF7D5X8_AIVFg"
+    },
+    {
+      "Id": "cartoon-cyber-geek-dark",
+      "Title": "赛博霓虹极客 · 曜石电光",
+      "Subtitle": "机能耳机 · 曜石极光 · 赛博青",
+      "Author": "@黑客极客",
+      "Category": "cute_cartoon",
+      "Tags": [
+        "卡通极客",
+        "暗黑电光"
+      ],
+      "ThemePreset": "obsidian_aurora",
+      "CustomAccentHex": "#06B6D4",
+      "CornerStyle": "Crisp",
+      "LookCode": "FTC1:VZHdboMwDIXf5ezWFyRp-PFdEeEpkCbSAZkoTcWPOjTt3adAu4kr-7NzjmXnGzcwqiUtdF4tWulztWSJUNWSxklWLXGSimrR-VmC0E5gSWhWcKwIzQSOCHYEyxNh8OCYYK9gIQlDDz5FhNaBdUKwDpwSXLeXmwdYxoSm3kx8C1aCYO9gIQhjBxaKMPVgvJWFMUaB4C4BI3PWJgvoAsaJScuAzdaVslDGgGADhnjd6irNizIFYTii6zYWRmYq33g-2DSPfWicx8UpcL1xqfNUhr5vj3rfzgd_ez_Os_u8qBSJPCOsevR3E1hE4UTrf_a1XalZ1-fJX3G_nh3n58vBvzSD398M_V-l312G_qm-1mCtCW5n1-3Rhx8MAtuD53FpCBf3yuY7GN5Onx-f9e29XkY_1iDM9WGH-QKWP7_G1A"
+    }
+  ]
+}

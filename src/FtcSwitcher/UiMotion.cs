@@ -4,8 +4,10 @@ using System.Runtime.InteropServices;
 namespace FtcSwitcher;
 
 /// <summary>
-/// Lightweight, zero-idle-CPU 60fps UI motion &amp; spring engine shared across all FTC Switcher windows and controls.
-/// Runs a single WinForms timer only while at least one animation subscriber is active, stopping immediately once settled.
+/// Lightweight, zero-idle-CPU adaptive high-refresh UI motion &amp; spring engine shared across all FTC Switcher windows.
+/// Detects the active monitor's refresh rate (60Hz / 120Hz / 144Hz / 240Hz / 300Hz / 360Hz) and uses a native
+/// Windows 10/11 high-resolution waitable timer (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) to break the 10ms WM_TIMER cap
+/// during active animations/interactions, immediately disarming to 0 FPS / ~0% CPU once settled.
 /// </summary>
 internal static class UiMotion
 {
@@ -52,7 +54,7 @@ internal static class UiMotion
             current = target;
             return false;
         }
-        var factor = 1f - MathF.Exp(-speed * MathF.Max(0.001f, dt));
+        var factor = 1f - MathF.Exp(-speed * MathF.Max(0.0005f, dt));
         current += (target - current) * factor;
         if (MathF.Abs(target - current) <= epsilon)
         {
@@ -91,11 +93,72 @@ internal static class UiMotion
 }
 
 /// <summary>
-/// Thread-local high-refresh UI animation clock (~100-120fps while animating) that dynamically requests
-/// 1ms Win32 timer resolution only during active transitions and releases it immediately (0% idle CPU/power) once settled.
+/// Thread-local adaptive high-refresh UI animation clock (supports up to 360Hz while animating, 0 FPS / ~0% CPU when idle).
+/// Uses Windows 10/11 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION on a dormant background pacer that wakes only while active
+/// channels exist and coalesces UI-thread posts so input messages are never starved.
 /// </summary>
 internal static class UiMotionClock
 {
+    private const int EnumCurrentSettings = -1;
+    private const uint CreateWaitableTimerHighResolution = 0x00000002;
+    private const uint TimerAllAccess = 0x001F0003;
+    private const uint InfiniteWait = 0xFFFFFFFF;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DevModeW
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DevModeW lpDevMode);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, string? lpTimerName, uint dwFlags, uint dwDesiredAccess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWaitableTimer(IntPtr hTimer, ref long lpDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, [MarshalAs(UnmanagedType.Bool)] bool fResume);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     [DllImport("winmm.dll")]
     private static extern uint timeBeginPeriod(uint uPeriod);
 
@@ -109,7 +172,129 @@ internal static class UiMotionClock
         public bool Active { get; set; } = true;
     }
 
+    /// <summary>
+    /// High-resolution dormant pacer that sleeps with 0% CPU when disarmed and wakes at exact display-matched
+    /// sub-millisecond cadence (up to 360Hz) when armed, coalescing frames onto the owning UI SynchronizationContext.
+    /// </summary>
+    private sealed class HighResFramePacer
+    {
+        private readonly SynchronizationContext _uiCtx;
+        private readonly SendOrPostCallback _uiCallback;
+        private readonly ManualResetEventSlim _wakeGate = new(false);
+        private readonly IntPtr _hTimer;
+        private readonly Thread _thread;
+        private volatile bool _armed;
+        private volatile bool _disposed;
+        private int _framePending;
+        private long _intervalTicks;
+
+        public HighResFramePacer(SynchronizationContext uiCtx, Action onUiTick)
+        {
+            _uiCtx = uiCtx;
+            _uiCallback = _ =>
+            {
+                Interlocked.Exchange(ref _framePending, 0);
+                onUiTick();
+            };
+            _hTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CreateWaitableTimerHighResolution, TimerAllAccess);
+            if (_hTimer == IntPtr.Zero)
+                _hTimer = CreateWaitableTimerExW(IntPtr.Zero, null, 0, TimerAllAccess);
+
+            UpdateTargetHz(DetectMaxDisplayRefreshHz());
+            _thread = new Thread(RunLoop)
+            {
+                Name = "FtcSwitcher.UiPacer",
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal
+            };
+            _thread.Start();
+        }
+
+        public bool IsAvailable => _hTimer != IntPtr.Zero && !_disposed;
+
+        public void UpdateTargetHz(int hz)
+        {
+            var clamped = Math.Clamp(hz, 60, 360);
+            _intervalTicks = Math.Max(1, (long)Math.Round(Stopwatch.Frequency / (double)clamped));
+        }
+
+        public void Arm()
+        {
+            if (_disposed || _armed) return;
+            _armed = true;
+            _wakeGate.Set();
+        }
+
+        public void Disarm()
+        {
+            if (!_armed) return;
+            _armed = false;
+            _wakeGate.Reset();
+        }
+
+        public void StopAndDispose()
+        {
+            _disposed = true;
+            _armed = false;
+            _wakeGate.Set();
+        }
+
+        private void RunLoop()
+        {
+            while (!_disposed)
+            {
+                _wakeGate.Wait();
+                if (_disposed) break;
+
+                long nextTick = Stopwatch.GetTimestamp() + _intervalTicks;
+                while (_armed && !_disposed)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    long remTicks = nextTick - now;
+                    if (remTicks > 0)
+                    {
+                        // Convert remaining ticks to negative 100-nanosecond relative interval for WaitableTimer
+                        long rel100Ns = -(long)Math.Max(1000, remTicks * 10_000_000.0 / Stopwatch.Frequency);
+                        if (_hTimer != IntPtr.Zero && SetWaitableTimer(_hTimer, ref rel100Ns, 0, IntPtr.Zero, IntPtr.Zero, false))
+                            WaitForSingleObject(_hTimer, InfiniteWait);
+                        else
+                            Thread.Sleep(1);
+                    }
+
+                    if (!_armed || _disposed) break;
+
+                    // Coalesce: never flood the UI message pump if a previous paint is still in flight
+                    if (Interlocked.CompareExchange(ref _framePending, 1, 0) == 0)
+                    {
+                        try { _uiCtx.Post(_uiCallback, null); }
+                        catch
+                        {
+                            Interlocked.Exchange(ref _framePending, 0);
+                            _armed = false;
+                            _wakeGate.Reset();
+                            break;
+                        }
+                    }
+
+                    long after = Stopwatch.GetTimestamp();
+                    nextTick += _intervalTicks;
+                    if (nextTick < after - _intervalTicks) nextTick = after + _intervalTicks;
+                }
+            }
+
+            if (_hTimer != IntPtr.Zero)
+            {
+                try { CloseHandle(_hTimer); } catch { }
+            }
+        }
+    }
+
     private static int _highResPeriodCount;
+    private static int _cachedRefreshHz;
+    private static long _lastRefreshProbeTick;
+
+    public static int DetectedDisplayRefreshHz => DetectMaxDisplayRefreshHz();
+    public static double TargetFrameIntervalMs => 1000.0 / Math.Clamp(DetectedDisplayRefreshHz, 60, 360);
 
     static UiMotionClock()
     {
@@ -122,12 +307,43 @@ internal static class UiMotionClock
         };
     }
 
-    [ThreadStatic] private static System.Windows.Forms.Timer? _timer;
+    [ThreadStatic] private static System.Windows.Forms.Timer? _fallbackTimer;
+    [ThreadStatic] private static HighResFramePacer? _pacer;
     [ThreadStatic] private static List<Channel>? _channels;
     [ThreadStatic] private static long _lastTicks;
     [ThreadStatic] private static bool _threadHoldingPeriod;
+    [ThreadStatic] private static bool _running;
 
     public static bool IsActive => _channels is { Count: > 0 };
+
+    public static int DetectMaxDisplayRefreshHz()
+    {
+        var now = Environment.TickCount64;
+        if (_cachedRefreshHz >= 60 && now - _lastRefreshProbeTick < 30_000)
+            return _cachedRefreshHz;
+
+        int maxHz = 60;
+        try
+        {
+            foreach (var scr in Screen.AllScreens)
+            {
+                var dm = new DevModeW { dmSize = (ushort)Marshal.SizeOf<DevModeW>() };
+                if (EnumDisplaySettingsW(scr.DeviceName, EnumCurrentSettings, ref dm) && dm.dmDisplayFrequency is >= 60 and <= 540)
+                    maxHz = Math.Max(maxHz, (int)dm.dmDisplayFrequency);
+            }
+            if (maxHz == 60)
+            {
+                var dm = new DevModeW { dmSize = (ushort)Marshal.SizeOf<DevModeW>() };
+                if (EnumDisplaySettingsW(null, EnumCurrentSettings, ref dm) && dm.dmDisplayFrequency is >= 60 and <= 540)
+                    maxHz = Math.Max(maxHz, (int)dm.dmDisplayFrequency);
+            }
+        }
+        catch { }
+
+        _cachedRefreshHz = Math.Clamp(maxHz, 60, 360);
+        _lastRefreshProbeTick = now;
+        return _cachedRefreshHz;
+    }
 
     public static void Request(object owner, Func<float, bool> step)
     {
@@ -162,26 +378,44 @@ internal static class UiMotionClock
 
     private static void EnsureRunning()
     {
-        if (_timer is null)
+        if (_running) return;
+        _running = true;
+        AcquireHighResTimer();
+        _lastTicks = Stopwatch.GetTimestamp();
+
+        var targetHz = DetectMaxDisplayRefreshHz();
+        var syncCtx = SynchronizationContext.Current;
+        if (syncCtx is WindowsFormsSynchronizationContext)
         {
-            _timer = new System.Windows.Forms.Timer { Interval = 8 };
-            _timer.Tick += OnTick;
+            if (_pacer is null)
+            {
+                _pacer = new HighResFramePacer(syncCtx, StepChannels);
+                var p = _pacer;
+                AppDomain.CurrentDomain.ProcessExit += (_, _) => p.StopAndDispose();
+            }
+            if (_pacer.IsAvailable)
+            {
+                _pacer.UpdateTargetHz(targetHz);
+                _pacer.Arm();
+                return;
+            }
         }
-        if (!_timer.Enabled)
+
+        if (_fallbackTimer is null)
         {
-            AcquireHighResTimer();
-            _lastTicks = Stopwatch.GetTimestamp();
-            _timer.Start();
+            _fallbackTimer = new System.Windows.Forms.Timer { Interval = Math.Max(4, (int)Math.Floor(1000.0 / Math.Clamp(targetHz, 60, 240))) };
+            _fallbackTimer.Tick += (_, _) => StepChannels();
         }
+        _fallbackTimer.Start();
     }
 
     private static void StopIfEmpty()
     {
-        if (_timer is { Enabled: true } && (_channels is null || _channels.Count == 0))
-        {
-            _timer.Stop();
-            ReleaseHighResTimer();
-        }
+        if (!_running || (_channels is not null && _channels.Count > 0)) return;
+        _running = false;
+        _pacer?.Disarm();
+        if (_fallbackTimer is { Enabled: true }) _fallbackTimer.Stop();
+        ReleaseHighResTimer();
     }
 
     private static void AcquireHighResTimer()
@@ -205,7 +439,7 @@ internal static class UiMotionClock
         }
     }
 
-    private static void OnTick(object? sender, EventArgs e)
+    private static void StepChannels()
     {
         if (_channels is null || _channels.Count == 0)
         {
@@ -216,9 +450,8 @@ internal static class UiMotionClock
         var now = Stopwatch.GetTimestamp();
         var dt = (float)((now - _lastTicks) / (double)Stopwatch.Frequency);
         _lastTicks = now;
-        dt = Math.Clamp(dt, 0.002f, 0.033f);
+        dt = Math.Clamp(dt, 0.0005f, 0.033f);
 
-        // Snapshot count so channels added during step start smoothly next tick
         for (var i = _channels.Count - 1; i >= 0; i--)
         {
             if (i >= _channels.Count) continue;

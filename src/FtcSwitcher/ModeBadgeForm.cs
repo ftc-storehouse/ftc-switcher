@@ -69,11 +69,16 @@ internal sealed class ModeBadgeForm : Form
     private Rectangle _styleToggleRect;
 
     // Smooth micro-animation state (zero idle CPU via UiMotionClock)
-    private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle;
+    private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle, _orbAnimTimeSec;
     private float _orbTiltX, _orbTiltY, _orbTargetTiltX, _orbTargetTiltY;
+    private float _bounceY, _bounceVel, _haloFlashT, _thinkingFrameAccum;
+    private Color _haloFlashColor = Color.FromArgb(16, 185, 129);
+    private CompanionLiveState _companionState = CompanionLiveState.Idle;
     private double? _displayQuotaPct;
-    private bool _isBlinking;
+    private bool _isBlinking, _rightMouseDown, _radialWheelTriggered;
+    private Point _rightDownScreen;
     private readonly System.Windows.Forms.Timer _blinkScheduleTimer = new() { Interval = 4300 };
+    private readonly System.Windows.Forms.Timer _radialHoldTimer = new() { Interval = 165 };
     private Bitmap? _orbBackBuffer;
 
     public ModeBadgeForm()
@@ -86,11 +91,22 @@ internal sealed class ModeBadgeForm : Form
         DoubleBuffered = true;
         BackColor = _palette.Surface;
         _blinkScheduleTimer.Tick += (_, _) => TriggerMascotBlink();
+        _radialHoldTimer.Tick += (_, _) =>
+        {
+            _radialHoldTimer.Stop();
+            if (_rightMouseDown && !_radialWheelTriggered && _visualMode == BadgeVisualMode.CuteOrb)
+            {
+                _radialWheelTriggered = true;
+                var center = new Point(Left + Width / 2, Top + Height / 2);
+                RadialWheelRequested?.Invoke(this, center);
+            }
+        };
         UpdateMeasuredSize(96);
     }
 
     public event EventHandler? BadgeClicked;
     public event EventHandler<Point>? BadgeRightClicked;
+    public event EventHandler<Point>? RadialWheelRequested;
     public event EventHandler<Point>? BadgeDragCompleted;
     public event EventHandler? ToggleStyleRequested;
 
@@ -152,17 +168,69 @@ internal sealed class ModeBadgeForm : Form
         UiMotionClock.Request(this, StepMotion);
     }
 
+    public void SetCompanionLiveState(CompanionLiveState state)
+    {
+        if (_companionState == state) return;
+        _companionState = state;
+        if (state == CompanionLiveState.AiThinking && Visible && _visualMode == BadgeVisualMode.CuteOrb)
+            RequestMotion();
+        else if (Visible && IsHandleCreated)
+            RepaintCurrentMode();
+    }
+
+    public void TriggerCompanionBounce(Color? flashColor = null)
+    {
+        if (IsDisposed || !Visible) return;
+        _bounceVel = -78f;
+        _scaleVel += 1.4f;
+        if (flashColor.HasValue)
+        {
+            _haloFlashColor = flashColor.Value;
+            _haloFlashT = 1f;
+        }
+        RequestMotion();
+    }
+
     private bool StepMotion(float dt)
     {
         if (IsDisposed || !IsHandleCreated) return false;
         var alive = false;
-        alive |= UiMotion.Damp(ref _hoverT, _isHovered ? 1f : 0f, 15f, dt);
-        alive |= UiMotion.Damp(ref _toggleHoverT, _isToggleHovered ? 1f : 0f, 18f, dt);
-        alive |= UiMotion.Damp(ref _orbTiltX, _orbTargetTiltX, 14f, dt);
-        alive |= UiMotion.Damp(ref _orbTiltY, _orbTargetTiltY, 14f, dt);
+        var needRepaint = false;
+        if (UiMotion.Damp(ref _hoverT, _isHovered ? 1f : 0f, 15f, dt)) { alive = true; needRepaint = true; }
+        if (UiMotion.Damp(ref _toggleHoverT, _isToggleHovered ? 1f : 0f, 18f, dt)) { alive = true; needRepaint = true; }
+        if (UiMotion.Damp(ref _orbTiltX, _orbTargetTiltX, 14f, dt)) { alive = true; needRepaint = true; }
+        if (UiMotion.Damp(ref _orbTiltY, _orbTargetTiltY, 14f, dt)) { alive = true; needRepaint = true; }
+        if (UiMotion.Spring(ref _bounceY, ref _bounceVel, 0f, 320f, 16f, dt, 0.08f)) { alive = true; needRepaint = true; }
+        if (_haloFlashT > 0.005f)
+        {
+            _haloFlashT = MathF.Max(0f, _haloFlashT - dt * 0.92f);
+            alive = true;
+            needRepaint = true;
+        }
+
+        if (_visualMode == BadgeVisualMode.CuteOrb && (_isHovered || _isBusySwitching || _companionState == CompanionLiveState.AiThinking))
+        {
+            _orbAnimTimeSec += dt;
+            if (_orbAnimTimeSec > 3600f) _orbAnimTimeSec -= 3600f;
+            if (_isHovered || _isBusySwitching)
+            {
+                needRepaint = true;
+            }
+            else
+            {
+                // Gentle ~24Hz breathing halo cadence while AI is thinking (ultra-low background CPU!)
+                _thinkingFrameAccum += dt;
+                if (_thinkingFrameAccum >= 0.042f)
+                {
+                    _thinkingFrameAccum = 0f;
+                    needRepaint = true;
+                }
+            }
+            alive = true;
+        }
 
         var targetScale = _mouseDown && !_isDragging ? 0.92f : (_isHovered ? 1.06f : 1f);
-        alive |= UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f);
+        if (UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f)) { alive = true; needRepaint = true; }
 
         if (_quotaPercent.HasValue && _displayQuotaPct.HasValue)
         {
@@ -171,6 +239,7 @@ internal sealed class ModeBadgeForm : Form
             {
                 _displayQuotaPct = cur;
                 alive = true;
+                needRepaint = true;
             }
             else
             {
@@ -192,15 +261,17 @@ internal sealed class ModeBadgeForm : Form
                 _blinkT = MathF.Sin(_blinkPhase * MathF.PI);
                 alive = true;
             }
+            needRepaint = true;
         }
 
         if (_isBusySwitching)
         {
             _busyAngle = (_busyAngle + 300f * dt) % 360f;
             alive = true;
+            needRepaint = true;
         }
 
-        RepaintCurrentMode();
+        if (needRepaint) RepaintCurrentMode();
         return alive;
     }
 
@@ -244,6 +315,12 @@ internal sealed class ModeBadgeForm : Form
         }
     }
 
+    private bool IsNakedEye4DOrbActive() =>
+        _visualMode == BadgeVisualMode.CuteOrb
+        && _mascot == OrbMascotKind.CustomAvatar
+        && _customAvatar?.IsAnimePortrait == true
+        && AnimePortrait3DEngine.IsNakedEye4DStyle(_customAvatar.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
+
     private int S(double dip) => (int)Math.Round(dip * _currentDpi / 96d, MidpointRounding.AwayFromZero);
 
     public void UpdateState(
@@ -264,8 +341,11 @@ internal sealed class ModeBadgeForm : Form
         var effText = isBusySwitching ? "切换中…" : badgeText;
         var nextAlpha = (byte)Math.Clamp((int)Math.Round(Math.Clamp(opacityPercent, 75, 100) * 2.55), 185, 255);
         var nextAvatarCode = mascot == OrbMascotKind.CustomAvatar && customAvatar is not null ? AvatarCodeCodec.Encode(customAvatar) : null;
+        var prev4D = IsNakedEye4DOrbActive();
+        var next4D = visualMode == BadgeVisualMode.CuteOrb && mascot == OrbMascotKind.CustomAvatar && customAvatar?.IsAnimePortrait == true
+            && AnimePortrait3DEngine.IsNakedEye4DStyle(customAvatar.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
         var modeChanged = _visualMode != visualMode;
-        var layoutChanged = modeChanged || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
+        var layoutChanged = modeChanged || prev4D != next4D || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
         if (!layoutChanged && _appTarget == appTarget && _mode == mode && _isHealthy == isHealthy && _isBusySwitching == isBusySwitching
             && _palette == palette && _mascot == mascot && _quotaPercent == quotaPercent && _opacityAlpha == nextAlpha
             && string.Equals(_customAvatarCode, nextAvatarCode, StringComparison.Ordinal))
@@ -282,6 +362,7 @@ internal sealed class ModeBadgeForm : Form
         _mascot = mascot;
         _customAvatar = customAvatar?.Clone();
         _customAvatarCode = nextAvatarCode;
+        AnimePortraitLibrary.SetActiveBackgroundPortrait(mascot == OrbMascotKind.CustomAvatar && _customAvatar?.IsAnimePortrait == true ? _customAvatar.PortraitId : null);
         _quotaPercent = quotaPercent;
         _opacityAlpha = nextAlpha;
         BackColor = palette.Surface;
@@ -323,8 +404,16 @@ internal sealed class ModeBadgeForm : Form
         int w, h;
         if (_visualMode == BadgeVisualMode.CuteOrb)
         {
-            w = S(76);
-            h = S(80);
+            if (IsNakedEye4DOrbActive())
+            {
+                w = S(90);
+                h = S(94);
+            }
+            else
+            {
+                w = S(76);
+                h = S(80);
+            }
             _styleToggleRect = new Rectangle(w - S(20), S(1), S(19), S(19));
         }
         else
@@ -382,6 +471,20 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right && _visualMode == BadgeVisualMode.CuteOrb)
+        {
+            _rightMouseDown = true;
+            _radialWheelTriggered = false;
+            _rightDownScreen = PointToScreen(e.Location);
+            _radialHoldTimer.Stop();
+            _radialHoldTimer.Start();
+            return;
+        }
+        if (e.Button == MouseButtons.Middle && _visualMode == BadgeVisualMode.CuteOrb)
+        {
+            RadialWheelRequested?.Invoke(this, new Point(Left + Width / 2, Top + Height / 2));
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
         _mouseDown = true; _isDragging = false;
         _dragStartCursorScreen = PointToScreen(e.Location);
@@ -393,6 +496,17 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_rightMouseDown && !_radialWheelTriggered && _visualMode == BadgeVisualMode.CuteOrb)
+        {
+            var cur = PointToScreen(e.Location);
+            if (Math.Abs(cur.X - _rightDownScreen.X) >= 8 || Math.Abs(cur.Y - _rightDownScreen.Y) >= 8)
+            {
+                _radialHoldTimer.Stop();
+                _radialWheelTriggered = true;
+                RadialWheelRequested?.Invoke(this, new Point(Left + Width / 2, Top + Height / 2));
+                return;
+            }
+        }
         if (!_mouseDown)
         {
             var needMotion = false;
@@ -422,7 +536,15 @@ internal sealed class ModeBadgeForm : Form
     {
         base.OnMouseUp(e);
         var screenPt = PointToScreen(e.Location);
-        if (e.Button == MouseButtons.Right) { BadgeRightClicked?.Invoke(this, screenPt); return; }
+        if (e.Button == MouseButtons.Right)
+        {
+            _radialHoldTimer.Stop();
+            var triggeredWheel = _radialWheelTriggered;
+            _rightMouseDown = false;
+            _radialWheelTriggered = false;
+            if (!triggeredWheel) BadgeRightClicked?.Invoke(this, screenPt);
+            return;
+        }
         if (e.Button != MouseButtons.Left || !_mouseDown) return;
 
         var wasDragging = _isDragging;
@@ -544,18 +666,21 @@ internal sealed class ModeBadgeForm : Form
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        var accent = ResolveAccent();
+        var accent = _haloFlashT > 0.02f ? UiMotion.LerpColor(ResolveAccent(), _haloFlashColor, _haloFlashT) : ResolveAccent();
         var isCustom = _mascot == OrbMascotKind.CustomAvatar && _customAvatar is not null;
-        var baseOrbSize = isCustom ? Math.Min(w - S(22), h - S(26)) : Math.Min(w - S(20), h - S(24));
+        var isNakedEye4D = IsNakedEye4DOrbActive();
+        var baseOrbSize = isNakedEye4D ? Math.Min(w - S(28), h - S(32)) : (isCustom ? Math.Min(w - S(22), h - S(26)) : Math.Min(w - S(20), h - S(24)));
         var orbSize = baseOrbSize * Math.Clamp(_scale, 0.85f, 1.12f);
-        var hoverLift = _hoverT * S(1.6);
-        var orbRect = new RectangleF((w - orbSize) / 2f, S(14) + (baseOrbSize - orbSize) / 2f - hoverLift, orbSize, orbSize);
+        var hoverLift = _hoverT * S(1.6) - Math.Clamp(_bounceY, -7f, 4f) * (_currentDpi / 96f);
+        var topOffset = isNakedEye4D ? S(18) : S(14);
+        var orbRect = new RectangleF((w - orbSize) / 2f, topOffset + (baseOrbSize - orbSize) / 2f - hoverLift, orbSize, orbSize);
         var shownPct = _displayQuotaPct ?? _quotaPercent;
+        var liveAnimTime = _companionState == CompanionLiveState.AiThinking ? MathF.Max(0.05f, _orbAnimTimeSec) : _orbAnimTimeSec;
 
         if (isCustom)
             AvatarRenderer.PaintAvatarOrb(g, orbRect, _customAvatar!, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT,
                 onPortraitAsyncLoaded: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(RenderLayeredOrb); },
-                tiltX: _orbTiltX, tiltY: _orbTiltY);
+                tiltX: _orbTiltX, tiltY: _orbTiltY, animTimeSec: liveAnimTime);
         else
             PaintOrbMascot(g, orbRect, _mascot, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
 
@@ -657,12 +782,8 @@ internal sealed class ModeBadgeForm : Form
         // 5. Inner cute face or minimal ring percentage
         if (mascot == OrbMascotKind.MinimalRing)
         {
-            var prevHint = g.TextRenderingHint;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            var numFont = UiPaintCache.ExactPixelFont(Math.Clamp(orbRect.Width * 0.23 * 96.0 / Math.Max(96.0, dpi), 9.5, 16.0), true, dpi);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(shortChipText, numFont, UiPaintCache.Brush(palette.TextPrimary), new RectangleF(orbRect.X, orbRect.Y - 1f, orbRect.Width, orbRect.Height), sf);
-            g.TextRenderingHint = prevHint;
+            var numFont = UiPaintCache.NumericBadgeFont(Math.Clamp(orbRect.Width * 0.23 * 96.0 / Math.Max(96.0, dpi), 10.0, 16.0), dpi);
+            UiTypography.DrawLayeredAlphaText(g, shortChipText, numFont, new RectangleF(orbRect.X, orbRect.Y - 1f, orbRect.Width, orbRect.Height), palette.TextPrimary, addContrastShadow: false);
             return;
         }
 
@@ -739,12 +860,8 @@ internal sealed class ModeBadgeForm : Form
         var chipH = Math.Clamp(orbRect.Width * 0.27f, 12.5f * scale, 22f * scale);
         var chipRect = new Rectangle((int)Math.Round(cx - chipW / 2f), (int)Math.Round(orbRect.Bottom - chipH * 0.62f), (int)Math.Round(chipW), (int)Math.Round(chipH));
         UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(220, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.2f * scale));
-        var prevChipHint = g.TextRenderingHint;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-        var chipFontDip = Math.Clamp(orbRect.Width * 0.195 * 96.0 / Math.Max(96.0, dpi), 8.5, 13.5);
-        using var chipSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(shortChipText, UiPaintCache.ExactPixelFont(chipFontDip, true, dpi), UiPaintCache.Brush(Color.White), chipRect, chipSf);
-        g.TextRenderingHint = prevChipHint;
+        var chipFontDip = Math.Clamp(orbRect.Width * 0.195 * 96.0 / Math.Max(96.0, dpi), 9.5, 13.5);
+        UiTypography.DrawLayeredAlphaText(g, shortChipText, UiPaintCache.NumericBadgeFont(chipFontDip, dpi), chipRect, Color.White, addContrastShadow: true);
     }
 
     private static void DrawCatEar(Graphics g, float baseX, float baseY, int dir, float size, Color outer, Color inner, Color stroke)
@@ -797,7 +914,7 @@ internal sealed class ModeBadgeForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { UiMotionClock.Cancel(this); _blinkScheduleTimer.Stop(); _blinkScheduleTimer.Dispose(); _orbBackBuffer?.Dispose(); _orbBackBuffer = null; Region?.Dispose(); Region = null; }
+        if (disposing) { UiMotionClock.Cancel(this); _blinkScheduleTimer.Stop(); _blinkScheduleTimer.Dispose(); _radialHoldTimer.Stop(); _radialHoldTimer.Dispose(); _orbBackBuffer?.Dispose(); _orbBackBuffer = null; Region?.Dispose(); Region = null; }
         base.Dispose(disposing);
     }
 }

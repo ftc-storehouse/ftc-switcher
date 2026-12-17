@@ -11,43 +11,81 @@ namespace FtcSwitcher;
 /// and renders 7-layer depth-sorted 3D parallax spheres with Fresnel crystal dome, caustics bounce, extruded bevel,
 /// figure pop-out bust, hologram scan/prism, and interactive mouse tilt.
 /// </summary>
-internal static class AnimePortrait3DEngine
+internal static partial class AnimePortrait3DEngine
 {
-    public static readonly (AvatarPortrait3DStyle Style, string Label, string ShortDesc)[] Styles =
+    public static readonly (AvatarPortrait3DStyle Style, string Label, string ShortDesc, bool IsFlagship4D)[] Styles =
     [
-        (AvatarPortrait3DStyle.CrystalSphere3D, "✦ 水晶球 3D", "凸镜球面折射 + 弯曲月牙玻璃反光 + 底部焦散彩光"),
-        (AvatarPortrait3DStyle.FigurePopOut3D, "◈ 手办破框 3D", "加厚立体边框 + 人物悬浮破框 + 实体压环投影"),
-        (AvatarPortrait3DStyle.Hologram3D, "⚡ 全息幻影 3D", "深空能量腔 + 全息光束网格 + 青紫棱镜重影"),
-        (AvatarPortrait3DStyle.StudioRelief3D, "◎ 景深浮雕 3D", "深色影棚双色体积光 + 强浮雕法线 + 金属徽章边")
+        (AvatarPortrait3DStyle.NakedEyeHalo3D, "❖ 裸眼 3D · 功德神环（主推）", "2.5D 分层景深视差 + 背后 256° 双层悬浮科技额度环 + 4D 微动", true),
+        (AvatarPortrait3DStyle.CrystalSphere3D, "✦ 水晶球 3D", "保留经典 · 凸镜球面折射 + 玻璃高光 + 焦散彩光", false),
+        (AvatarPortrait3DStyle.FigurePopOut3D, "◈ 手办破框 3D", "保留经典 · 加厚立体边框 + 人物悬浮破框 + 压环投影", false),
+        (AvatarPortrait3DStyle.Hologram3D, "⚡ 全息幻影 3D", "保留经典 · 深空能量腔 + 全息网格 + 棱镜重影", false),
+        (AvatarPortrait3DStyle.StudioRelief3D, "◎ 景深浮雕 3D", "保留经典 · 影棚双色体积光 + 强浮雕法线 + 金属边", false)
     ];
+
+    public static bool IsNakedEye4DStyle(AvatarPortrait3DStyle style) =>
+        style == AvatarPortrait3DStyle.NakedEyeHalo3D;
 
     private sealed class Portrait3DAssets : IDisposable
     {
-        public Bitmap MainSubjectBmp { get; }
+        public Bitmap? MainSubjectBmp { get; }
         public Bitmap? CastShadowBmp { get; }
         public Bitmap? PopOutUpperBmp { get; }
         public bool HasCleanCutout { get; }
         public float SubjectTopRatio { get; }
 
-        public Portrait3DAssets(Bitmap mainSubject, Bitmap? castShadow, Bitmap? popOutUpper, bool hasCleanCutout, float subjectTopRatio)
+        // Compact 1-byte quantized 2.5D POM + DoF + contour-crispness buffers (allocated ONLY for NakedEyeHalo3D; ~576KB at 256px)
+        public int SourceWidth { get; }
+        public int SourceHeight { get; }
+        public byte[]? BlendedBgra { get; }
+        public byte[]? DepthMapByte { get; }
+        public byte[]? AlphaMaskByte { get; }
+        public sbyte[]? NormalXByte { get; }
+        public sbyte[]? NormalYByte { get; }
+        public byte[]? NormalZByte { get; }
+        public byte[]? EdgeRimByte { get; }
+
+        public Portrait3DAssets(
+            Bitmap? mainSubject,
+            Bitmap? castShadow,
+            Bitmap? popOutUpper,
+            bool hasCleanCutout,
+            float subjectTopRatio,
+            int sourceWidth = 0,
+            int sourceHeight = 0,
+            byte[]? blendedBgra = null,
+            byte[]? depthMapByte = null,
+            byte[]? alphaMaskByte = null,
+            sbyte[]? normalXByte = null,
+            sbyte[]? normalYByte = null,
+            byte[]? normalZByte = null,
+            byte[]? edgeRimByte = null)
         {
             MainSubjectBmp = mainSubject;
             CastShadowBmp = castShadow;
             PopOutUpperBmp = popOutUpper;
             HasCleanCutout = hasCleanCutout;
             SubjectTopRatio = subjectTopRatio;
+            SourceWidth = sourceWidth;
+            SourceHeight = sourceHeight;
+            BlendedBgra = blendedBgra;
+            DepthMapByte = depthMapByte;
+            AlphaMaskByte = alphaMaskByte;
+            NormalXByte = normalXByte;
+            NormalYByte = normalYByte;
+            NormalZByte = normalZByte;
+            EdgeRimByte = edgeRimByte;
         }
 
         public void Dispose()
         {
-            try { MainSubjectBmp.Dispose(); } catch { }
+            try { MainSubjectBmp?.Dispose(); } catch { }
             try { CastShadowBmp?.Dispose(); } catch { }
             try { PopOutUpperBmp?.Dispose(); } catch { }
         }
     }
 
-    private const int MaxFull3DCache = 8;
-    private const int MaxThumb3DCache = 72;
+    private const int MaxFull3DCache = 3;
+    private const int MaxThumb3DCache = 48;
 
     private static readonly object Cache3DLock = new();
     private static readonly LinkedList<string> Full3DOrder = new();
@@ -65,6 +103,43 @@ internal static class AnimePortrait3DEngine
         }
     }
 
+    public static void TrimToActiveOnly(string? keepPortraitId)
+    {
+        var prefix = string.IsNullOrWhiteSpace(keepPortraitId) ? null : keepPortraitId.Trim() + "|";
+        lock (Cache3DLock)
+        {
+            foreach (var v in Thumb3DCache.Values) v.Assets.Dispose();
+            Thumb3DCache.Clear();
+            Thumb3DOrder.Clear();
+
+            var toRemove = new List<string>();
+            foreach (var k in Full3DCache.Keys)
+            {
+                if (prefix is null || !k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    toRemove.Add(k);
+            }
+            // Keep at most 1 matching active full entry in idle background mode
+            bool keptOne = false;
+            foreach (var k in Full3DCache.Keys)
+            {
+                if (prefix is not null && k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!keptOne) keptOne = true;
+                    else toRemove.Add(k);
+                }
+            }
+            foreach (var k in toRemove)
+            {
+                if (Full3DCache.Remove(k, out var item))
+                {
+                    Full3DOrder.Remove(item.Node);
+                    item.Assets.Dispose();
+                }
+            }
+        }
+        ReleaseThreadScratchBuffer();
+    }
+
     public static void ClearAllCaches()
     {
         lock (Cache3DLock)
@@ -76,6 +151,7 @@ internal static class AnimePortrait3DEngine
             Thumb3DCache.Clear();
             Thumb3DOrder.Clear();
         }
+        ReleaseThreadScratchBuffer();
     }
 
     public static void InvalidateKey(string portraitId)
@@ -107,19 +183,28 @@ internal static class AnimePortrait3DEngine
         string? appDataRoot,
         bool preferPortraitThumb,
         Action? onPortraitAsyncLoaded,
-        Action<Graphics, RectangleF, float, float, AvatarRingStyle, double?, Color, SwitcherPalette, bool, bool, float, float> drawOuterRing)
+        Action<Graphics, RectangleF, float, float, AvatarRingStyle, double?, Color, SwitcherPalette, bool, bool, float, float> drawOuterRing,
+        float animTimeSec = 0f)
     {
-        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
+
+        var style = recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D;
+        if (IsNakedEye4DStyle(style))
+        {
+            PaintNakedEyeHaloScene(g, orbRect, recipe, quotaPct, shortChipText, themeAccent, palette,
+                healthy, busy, hovered, dpi, busyAngleDeg, hoverT, showOuterRing, tiltX, tiltY,
+                appDataRoot, preferPortraitThumb, onPortraitAsyncLoaded, animTimeSec);
+            return;
+        }
 
         var cx = orbRect.X + orbRect.Width / 2f;
         var cy = orbRect.Y + orbRect.Height / 2f;
         var r = orbRect.Width / 2f;
         var u = r / 30f;
         var effHover = MathF.Max(hoverT, hovered ? 1f : 0f);
-        var style = recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D;
-        var depth = Math.Clamp(recipe.Portrait3DDepth ?? 85, 0, 100) / 100f;
+        var depth = Math.Clamp(recipe.Portrait3DDepth ?? 88, 0, 100) / 100f;
 
         // Clamp interactive tilt and blend with subtle resting 3D studio angle so even static cards look unmistakably 3D
         var tx = Math.Clamp(tiltX, -1f, 1f);
@@ -133,7 +218,7 @@ internal static class AnimePortrait3DEngine
         var ringColor = busy || !healthy ? palette.WarningDot : UiRings.QuotaToneColor(quotaPct, ringBase, palette);
         var ink = Color.FromArgb(38, 42, 56);
 
-        var useThumb = preferPortraitThumb || orbRect.Width <= 88f;
+        var useThumb = preferPortraitThumb && orbRect.Width <= 96f;
         var assets = TryGetOrBuild3DAssets(recipe, ringBase, style, depth, appDataRoot, useThumb, onPortraitAsyncLoaded);
 
         // ==================== Layer 0: 3D Floating Contact Shadow ====================
@@ -217,7 +302,7 @@ internal static class AnimePortrait3DEngine
             // 2a. Deep 3D Studio Sphere Chamber Backdrop (Z = -0.9, inverse parallax!)
             Paint3DChamberBackdrop(g, clipRect, u, style, depth, ringBase, palette, visTiltX, visTiltY, assets is { HasCleanCutout: true });
 
-            if (assets is not null)
+            if (assets is { MainSubjectBmp: not null })
             {
                 lock (Cache3DLock)
                 {
@@ -382,12 +467,8 @@ internal static class AnimePortrait3DEngine
             UiPaintCache.DrawRounded(g, new Rectangle(chipRect.X, chipRect.Y + (int)MathF.Max(1f, 1.3f * scale), chipRect.Width, chipRect.Height),
                 Color.FromArgb(72, 10, 16, 36), Color.Transparent, (int)(chipH / 2f));
             UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(242, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.15f * scale));
-            var prevHint = g.TextRenderingHint;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 8.0, 13.0);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(shortChipText, UiPaintCache.ExactPixelFont(fPx, true, dpi), UiPaintCache.Brush(Color.White), chipRect, sf);
-            g.TextRenderingHint = prevHint;
+            var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 9.5, 13.5);
+            UiTypography.DrawLayeredAlphaText(g, shortChipText, UiPaintCache.NumericBadgeFont(fPx, dpi), chipRect, Color.White, addContrastShadow: true);
         }
     }
 
@@ -695,13 +776,13 @@ internal static class AnimePortrait3DEngine
 
             var cst = g.Save();
             g.SetClip(crescentRegion, CombineMode.Intersect);
-            g.SetClip(new RectangleF(clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height * 0.44f), CombineMode.Intersect);
+            g.SetClip(new RectangleF(clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height * 0.36f), CombineMode.Intersect);
             using var domeGrad = new LinearGradientBrush(
                 new PointF(clipRect.X, clipRect.Top),
                 new PointF(clipRect.X, clipRect.Top + clipRect.Height * 0.36f),
-                Color.FromArgb((int)(205 * specStrength), Color.White),
-                Color.FromArgb((int)(18 * specStrength), Color.White));
-            g.FillRectangle(domeGrad, clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height * 0.44f);
+                Color.FromArgb((int)(195 * specStrength), Color.White),
+                Color.FromArgb(0, Color.White));
+            g.FillRectangle(domeGrad, clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height * 0.36f);
             g.Restore(cst);
 
             // Tiny crisp tilted lens catchlight pill on upper-left shoulder of crystal sphere
@@ -847,10 +928,12 @@ internal static class AnimePortrait3DEngine
         try { Marshal.Copy(bd.Scan0, srcBytes, 0, srcBytes.Length); }
         finally { src.UnlockBits(bd); }
 
-        // Step 1: Detect & segment clean studio/white backdrop (hair-safe border flood-fill + feathered alpha + color decontamination)
+        // Step 1: Universal backdrop segmentation (hair-safe pure-white + uniform-color studio backdrop with gradient barrier)
         var alphaMask = TrySegmentCleanBackdrop(srcBytes, w, h, out bool hasCleanCutout, out float subjectTopRatio);
+        if (!hasCleanCutout)
+            alphaMask = TrySegmentUniformBackdrop(srcBytes, w, h, out hasCleanCutout, out subjectTopRatio);
 
-        // Step 2: Precompute luminance for 3D Sobel micro-relief normal map
+        // Step 2: Luminance + subtle anime contour unsharp clarity protection (crisp lineart across all DPIs!)
         var lum = new float[w * h];
         for (int i = 0; i < w * h; i++)
         {
@@ -858,9 +941,15 @@ internal static class AnimePortrait3DEngine
             lum[i] = (srcBytes[o + 2] * 0.299f + srcBytes[o + 1] * 0.587f + srcBytes[o] * 0.114f) / 255f;
         }
 
-        // Step 3: Build 3D Sculpted Subject Bitmap:
-        // - Spherical 3D optical convex bulge warp (center face bulges forward, perimeter wraps around 3D dome)
-        // - Per-pixel 3D Normal Map lighting (sphere normal + Sobel micro-relief normal -> Key light + Sphere AO + Fresnel Rim Light!)
+        // Fast compact branch for NakedEyeHalo3D: skips unused classic sphere bitmap (~256KB saved) and builds
+        // 1-byte quantized depth/alpha/normal/rim maps + pre-blended DoF & contour crispness for <1ms 300+ FPS POM!
+        if (IsNakedEye4DStyle(style))
+        {
+            return BuildCompactNakedEye4DAssets(srcBytes, lum, alphaMask, hasCleanCutout, subjectTopRatio, w, h, accent, depth);
+        }
+
+        // Step 3 (Classic 4 sphere modes): Build 3D Sculpted Subject Bitmap with subtle unsharp clarity protection
+        ApplySubtleContourSharpenInPlace(srcBytes, lum, w, h, strength: 0.16f);
         var outBytes = new byte[stride * h];
         float invHalfW = 2f / Math.Max(1, w - 1);
         float invHalfH = 2f / Math.Max(1, h - 1);
@@ -1049,8 +1138,20 @@ internal static class AnimePortrait3DEngine
             queue[qTail++] = idx;
         }
 
-        for (int x = 0; x < w; x++) { TrySeed(x); TrySeed((h - 1) * w + x); }
-        for (int y = 0; y < h; y++) { TrySeed(y * w); TrySeed(y * w + (w - 1)); }
+        // Seed ONLY from upper corners/top margins and upper-side borders — NEVER seed the bottom edge (where white cloaks/shirts
+        // like Frieren, Kaito Kid, Lan Wangji, Rei touch the frame) and avoid seeding the top-center crown where white hair touches y=0!
+        int crownLeft = (int)(w * 0.24f);
+        int crownRight = (int)(w * 0.76f);
+        for (int x = 0; x < w; x++)
+        {
+            if (x < crownLeft || x > crownRight) TrySeed(x);
+        }
+        int sideMaxY = (int)(h * 0.72f);
+        for (int y = 0; y < sideMaxY; y++)
+        {
+            TrySeed(y * w);
+            TrySeed(y * w + (w - 1));
+        }
 
         // Flood-fill only across near-white low-chroma background pixels (stops strictly at anime line-art & colored/silver hair!)
         while (qHead < qTail)
@@ -1072,8 +1173,8 @@ internal static class AnimePortrait3DEngine
             int b = bgra[o], g = bgra[o + 1], r = bgra[o + 2];
             int minC = Math.Min(r, Math.Min(g, b));
             int maxC = Math.Max(r, Math.Max(g, b));
-            // Ultra-strict studio-white tolerance: protects bright silver/white hair (Frieren/Gojo) from ever leaking into flood-fill!
-            if (minC >= 246 && (maxC - minC) <= 6)
+            // Ultra-strict studio-white tolerance: protects bright silver/white hair & pale skin (Frieren/Gojo/Rei)
+            if (minC >= 248 && (maxC - minC) <= 5)
             {
                 visited[next] = 1;
                 queue[qTail++] = next;
@@ -1083,6 +1184,19 @@ internal static class AnimePortrait3DEngine
         float bgRatio = qTail / (float)n;
         // Sanity check: background must be meaningful (10%..76%) so we never eat white characters or leave junk
         if (bgRatio < 0.10f || bgRatio > 0.76f)
+            return null;
+
+        // Core subject integrity guard: ensure neither the face nor center chest was chewed through by flood-fill
+        int faceTot = 0, faceFg = 0;
+        for (int y = (int)(h * 0.22f); y < (int)(h * 0.56f); y += 2)
+        {
+            for (int x = (int)(w * 0.34f); x < (int)(w * 0.66f); x += 2)
+            {
+                faceTot++;
+                if (visited[y * w + x] == 0) faceFg++;
+            }
+        }
+        if (faceTot == 0 || faceFg / (float)faceTot < 0.85f)
             return null;
 
         // Build smooth anti-aliased alpha mask (1-pixel soft feather along silhouette boundary to eliminate jaggies & white fringe)

@@ -30,7 +30,8 @@ internal static partial class AvatarRenderer
         bool preferPortraitThumb = false,
         Action? onPortraitAsyncLoaded = null,
         float tiltX = 0f,
-        float tiltY = 0f)
+        float tiltY = 0f,
+        float animTimeSec = 0f)
     {
         if (orbRect.Width < 12f || orbRect.Height < 12f) return;
 
@@ -38,7 +39,7 @@ internal static partial class AvatarRenderer
         {
             AnimePortrait3DEngine.Paint3DPortraitOrb(g, orbRect, recipe, quotaPct, shortChipText, themeAccent, palette,
                 healthy, busy, hovered, dpi, busyAngleDeg, hoverT, showOuterRing, tiltX, tiltY,
-                appDataRoot, preferPortraitThumb, onPortraitAsyncLoaded, DrawOuterQuotaRing);
+                appDataRoot, preferPortraitThumb, onPortraitAsyncLoaded, DrawOuterQuotaRing, animTimeSec);
             return;
         }
 
@@ -207,12 +208,8 @@ internal static partial class AvatarRenderer
             var chipH = Math.Clamp(orbRect.Width * 0.19f, 11.5f * scale, 22f * scale);
             var chipRect = new Rectangle((int)Math.Round(cx - chipW / 2f), (int)Math.Round(orbRect.Bottom - chipH * 0.38f), (int)Math.Round(chipW), (int)Math.Round(chipH));
             UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(235, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.15f * scale));
-            var prevHint = g.TextRenderingHint;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 8.0, 13.0);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(shortChipText, UiPaintCache.ExactPixelFont(fPx, true, dpi), UiPaintCache.Brush(Color.White), chipRect, sf);
-            g.TextRenderingHint = prevHint;
+            var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 9.5, 13.5);
+            UiTypography.DrawLayeredAlphaText(g, shortChipText, UiPaintCache.NumericBadgeFont(fPx, dpi), chipRect, Color.White, addContrastShadow: true);
         }
     }
 

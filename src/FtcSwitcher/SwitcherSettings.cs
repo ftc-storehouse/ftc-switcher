@@ -74,6 +74,8 @@ internal sealed class SwitcherSettings
     public int? OrbScreenX { get; set; }
     public int? OrbScreenY { get; set; }
     public AvatarRecipe? CustomAvatar { get; set; }
+    public bool CompanionStatusBubblesEnabled { get; set; } = true;
+    public bool CompanionCareLinesEnabled { get; set; } = true;
 
     // Startup Elevation & Cloud Sync Quick Preferences
     public bool AlwaysRunAsAdministrator { get; set; } = false;

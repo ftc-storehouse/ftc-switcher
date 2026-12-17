@@ -35,6 +35,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private MobileAgentSessionManager? _mobileAgents;
     private MobileRemoteServer? _mobileRemoteServer;
     private ScreenshotPinManager? _screenshotPinManager;
+    private readonly CompanionStateEngine _companionEngine = new();
+    private CompanionBubbleForm? _companionBubble;
+    private OrbRadialWheelForm? _activeRadialWheel;
+    private int _companionPollTicks, _companionProbeInFlight;
     private bool _trimForceNext, _initialRefreshTrimmed;
     private GeminiRelayForm? _geminiRelayForm;
     private MobileRemoteForm? _mobileRemoteForm;
@@ -138,7 +142,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         _winEventTracker = new WinEventWindowTracker(ScheduleWindowTrack);
         _fallbackWindowTimer = new System.Windows.Forms.Timer { Interval = 750 };
-        _fallbackWindowTimer.Tick += (_, _) => TrackHostWindow();
+        _fallbackWindowTimer.Tick += (_, _) =>
+        {
+            TrackHostWindow();
+            if (++_companionPollTicks >= 5) // ~3.75s lightweight companion activity check (zero extra timers!)
+            {
+                _companionPollTicks = 0;
+                PollCompanionLiveStateAsync();
+            }
+        };
         _fallbackWindowTimer.Start();
 
         _rolloutDebounceTimer = new System.Windows.Forms.Timer { Interval = 450 };
@@ -232,6 +244,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _geminiRelayForm is { IsDisposed: false } || _mobileRemoteForm is { IsDisposed: false }
         || _styleStudioForm is { IsDisposed: false } || _tokenUsageForm is { IsDisposed: false }
         || _accountManagerForm is { IsDisposed: false } || _cloudSyncForm is { IsDisposed: false }
+        || _activeRadialWheel is { IsDisposed: false }
         || _screenshotPinManager?.IsSnipOverlayActive == true;
 
     private void ScheduleIdleMemoryTrim(int delayMs, bool force = false)
@@ -267,6 +280,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _flyoutForm.ShowAnchored(_badgeForm.Bounds);
         };
         _badgeForm.BadgeRightClicked += (_, pt) => ShowCompactBadgeMenu(pt);
+        _badgeForm.RadialWheelRequested += (_, center) => OpenOrbRadialWheel(center);
         _badgeForm.ToggleStyleRequested += (_, _) => ToggleBadgeStyle();
         _badgeForm.BadgeDragCompleted += (_, topLeft) =>
         {
@@ -515,12 +529,151 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _orbAlwaysVisibleMenuItem.Checked = v;
             TrackHostWindow();
         }));
+        _badgeContextMenu.Items.Add(CheckItem("伴侣状态气泡提醒（任务完成 / 切号）", _settings.CompanionStatusBubblesEnabled, v =>
+        {
+            _settings.CompanionStatusBubblesEnabled = v;
+            _settings.TrySave(_appDataOverride);
+        }));
+        _badgeContextMenu.Items.Add(CheckItem("角色性格关怀台词（久坐 / 深夜提醒）", _settings.CompanionCareLinesEnabled, v =>
+        {
+            _settings.CompanionCareLinesEnabled = v;
+            _settings.TrySave(_appDataOverride);
+        }));
         _badgeContextMenu.Items.Add(CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup));
         _badgeContextMenu.Items.Add(new ToolStripSeparator());
         _badgeContextMenu.Items.Add(MenuItem("退出 FTC Switcher", ExitCleanly));
 
         ModernMenuStyling.Apply(_badgeContextMenu, _palette, _settings.CornerStyle);
         _badgeContextMenu.Show(screenPt);
+    }
+
+    private void OpenOrbRadialWheel(Point centerScreen)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (_activeRadialWheel is { IsDisposed: false })
+        {
+            try { _activeRadialWheel.Close(); _activeRadialWheel.Dispose(); } catch { }
+            _activeRadialWheel = null;
+        }
+        _flyoutForm.Hide();
+        var wheel = new OrbRadialWheelForm(_palette, centerScreen, ExecuteRadialWheelAction, holdToReleaseMode: true);
+        wheel.Disposed += (_, _) => { if (ReferenceEquals(_activeRadialWheel, wheel)) _activeRadialWheel = null; };
+        _activeRadialWheel = wheel;
+        wheel.BeginSession();
+    }
+
+    private void ExecuteRadialWheelAction(RadialWheelAction action)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        switch (action)
+        {
+            case RadialWheelAction.SwitchBestAccount:
+                _ = ExecuteQuickSwitchBestAccountAsync();
+                break;
+            case RadialWheelAction.OcrScreenshot:
+                _screenshotPinManager?.StartSnip();
+                break;
+            case RadialWheelAction.ToggleClothesline:
+                _screenshotPinManager?.ToggleClothesline();
+                break;
+            case RadialWheelAction.ContextBeamRelay:
+                OpenGeminiRelayDialog(false);
+                break;
+            case RadialWheelAction.TokenBattleReport:
+                OpenTokenUsageDialog(_attachedBadgeApp == SwitcherAppTarget.Codex ? TokenUsageSourceFilter.Codex : TokenUsageSourceFilter.Antigravity);
+                break;
+            case RadialWheelAction.MobileRemoteControl:
+                OpenMobileRemoteDialog();
+                break;
+        }
+    }
+
+    private async Task ExecuteQuickSwitchBestAccountAsync()
+    {
+        if (_isSwitching) return;
+        if (_attachedBadgeApp == SwitcherAppTarget.Antigravity)
+        {
+            var best = _agStatus?.GetBestStandbyAccount();
+            if (best is not null)
+            {
+                await ExecuteAntigravitySwitchAsync(best.AccountKey, "⚡ 轮盘一键切最优号");
+                ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification(best.DisplayLabel, switched: true));
+            }
+            else
+            {
+                ShowCompanionNotification(new CompanionNotification(CompanionLiveState.Idle, "当前已是最佳反重力号", _palette.AccentAntigravity, 3000));
+            }
+        }
+        else
+        {
+            var saved = _codexStatus?.Account.SavedAccounts ?? CodexAuthVault.ListSavedAccounts(_settings.SelectedChatGptAccountKey, _appDataOverride);
+            var curKey = _codexStatus?.Account.SelectedAccountKey ?? _settings.SelectedChatGptAccountKey;
+            var best = saved
+                .Where(a => !a.IsExpired && !string.Equals(a.AccountKey, curKey, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(a => CodexQuotaService.GetCachedQuota(a.AccountKey)?.EffectiveFiveHourRemainingPercent ?? 50.0)
+                .FirstOrDefault();
+            if (best is not null)
+            {
+                await ExecuteCodexSwitchAsync(CodexModeKind.ChatGptAccount, null, best.AccountKey);
+                ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification(best.DisplayLabel, switched: true));
+            }
+            else
+            {
+                ShowCompanionNotification(new CompanionNotification(CompanionLiveState.Idle, "当前已是最佳 Codex 号", _palette.AccentAccount, 3000));
+            }
+        }
+    }
+
+    private void PollCompanionLiveStateAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible || _settings.BadgeStyle != BadgeVisualMode.CuteOrb) return;
+        if (Interlocked.CompareExchange(ref _companionProbeInFlight, 1, 0) != 0) return;
+
+        var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
+        var mobileRunning = _mobileAgents?.HasAnyRunningSession() == true;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var cxAct = CodexDesktopController.CheckRecentSessionActivity(codexHome, TimeSpan.FromSeconds(8));
+                var agBusy = CompanionStateEngine.ProbeAntigravityRecentActivity(TimeSpan.FromSeconds(8));
+                var isBusy = cxAct.IsLikelyBusy || agBusy || mobileRunning;
+                _uiContext.Post(_ =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return;
+                    var activeQuota = _attachedBadgeApp == SwitcherAppTarget.Antigravity
+                        ? (_agStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent ?? _agStatus?.ActiveQuota?.EffectivePrimaryRemainingPercent)
+                        : _codexStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent;
+                    var note = _companionEngine.EvaluateTick(
+                        isCodexBusy: cxAct.IsLikelyBusy || mobileRunning,
+                        isAntigravityBusy: agBusy,
+                        isAwaitingApproval: false,
+                        activeQuotaPct: activeQuota,
+                        statusBubblesEnabled: _settings.CompanionStatusBubblesEnabled,
+                        careLinesEnabled: _settings.CompanionCareLinesEnabled,
+                        portraitId: _settings.CustomAvatar?.PortraitId,
+                        characterName: _settings.CustomAvatar?.Name,
+                        accent: _palette.AccentAntigravity);
+                    _badgeForm.SetCompanionLiveState(_companionEngine.CurrentState);
+                    if (note.HasValue) ShowCompanionNotification(note.Value);
+                }, null);
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref _companionProbeInFlight, 0); }
+        });
+    }
+
+    private void ShowCompanionNotification(CompanionNotification note)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible) return;
+        if (note.BounceOrb)
+            _badgeForm.TriggerCompanionBounce(note.FlashHalo ? note.AccentColor : null);
+        if (_companionBubble is null || _companionBubble.IsDisposed)
+        {
+            _companionBubble = new CompanionBubbleForm();
+            _companionBubble.BubbleClicked += (_, _) => ShowFlyoutAtBestAnchor();
+        }
+        _companionBubble.ShowBubble(_badgeForm.Bounds, note.Text, note.AccentColor, _palette.IsDark, note.DurationMs);
     }
 
     private void ShowPopup(Rectangle anchor, Action<ToolStripItemCollection> populate)
@@ -973,12 +1126,16 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _lastAgLiveQuotaProbeUtc = DateTime.UtcNow;
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("反重力额度受限 · 已自动切换备用账号", fo.Message, ToolTipIcon.Info, 4500);
+                if (_settings.CompanionStatusBubblesEnabled)
+                    ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification(fo.TargetEmail ?? "备用账号", switched: true));
                 if (_settings.MobileNotifyOnQuotaZero && !string.IsNullOrWhiteSpace(_settings.MobileNotifyWebhookUrl)) _ = GetOrCreateMobileRemoteServer().SendNotificationAsync("⚡ 反重力额度归零 · 已自动切号", fo.Message, MobileNotifyLevel.Warning);
             }
             else if (fo.Triggered)
             {
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("反重力额度受限", fo.Message, ToolTipIcon.Warning, 4500);
+                if (_settings.CompanionStatusBubblesEnabled)
+                    ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification("反重力额度耗尽", switched: false));
                 if (_settings.MobileNotifyOnQuotaZero && !string.IsNullOrWhiteSpace(_settings.MobileNotifyWebhookUrl)) _ = GetOrCreateMobileRemoteServer().SendNotificationAsync("⚠️ 反重力额度耗尽（无可用备用号）", fo.Message, MobileNotifyLevel.Error);
                 if (_settings.AutoOpenGeminiRelayOnQuotaZero && DateTime.UtcNow - _lastGeminiRelayAutoOpenUtc >= TimeSpan.FromMinutes(15))
                 {
@@ -1446,12 +1603,16 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _settings.TrySave(_appDataOverride);
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("Codex 额度受限 · 已自动切换", fo.Message, ToolTipIcon.Info, 4500);
+                if (_settings.CompanionStatusBubblesEnabled)
+                    ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification(fo.TargetIdentifier ?? "备用号/网关", switched: true));
                 if (_settings.MobileNotifyOnQuotaZero && !string.IsNullOrWhiteSpace(_settings.MobileNotifyWebhookUrl)) _ = GetOrCreateMobileRemoteServer().SendNotificationAsync("⚡ Codex 额度归零 · 已自动切换", fo.Message, MobileNotifyLevel.Warning);
             }
             else if (fo.Triggered)
             {
                 SyncUiFromStatus(fo.Message);
                 NotifyBalloon("Codex 额度受限", fo.Message, ToolTipIcon.Warning, 4500);
+                if (_settings.CompanionStatusBubblesEnabled)
+                    ShowCompanionNotification(CompanionStateEngine.CreateFailoverNotification("Codex 额度耗尽", switched: false));
                 if (_settings.MobileNotifyOnQuotaZero && !string.IsNullOrWhiteSpace(_settings.MobileNotifyWebhookUrl)) _ = GetOrCreateMobileRemoteServer().SendNotificationAsync("⚠️ Codex 额度耗尽", fo.Message, MobileNotifyLevel.Error);
             }
             else SyncUiFromStatus();
@@ -1790,7 +1951,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _menu.Dispose();
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
-            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm })
+            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm, _companionBubble, _activeRadialWheel })
                 try { f?.Close(); f?.Dispose(); } catch { }
             _screenshotPinManager?.Dispose();
             _screenshotPinManager = null;

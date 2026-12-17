@@ -283,7 +283,9 @@ internal enum AvatarPortrait3DStyle
     CrystalSphere3D = 0,
     FigurePopOut3D = 1,
     Hologram3D = 2,
-    StudioRelief3D = 3
+    StudioRelief3D = 3,
+    // Flagship Naked-Eye 3D / 4D Depth Parallax + Apex-style Floating Halo behind character (appended for 100% FTC1 compatibility)
+    NakedEyeHalo3D = 4
 }
 
 /// <summary>

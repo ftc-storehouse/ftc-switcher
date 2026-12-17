@@ -155,6 +155,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
     private bool _stageHovered;
     private float _stageHoverT, _stageBlinkT, _stageBlinkPhase;
     private float _stageTiltX, _stageTiltY, _stageTargetTiltX, _stageTargetTiltY;
+    private float _stageAnimTimeSec, _stage4DFrameAccum;
     private bool _stageBlinking;
     private Rectangle _stageBgToggleRect;
     private Rectangle _stageRingToggleRect;
@@ -204,6 +205,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             _nameInput.SelectionStart = _nameInput.TextLength;
             _nameInput.SelectionLength = 0;
         }
+        if (IsStage4DActive()) RequestStudioMotion();
+    }
+
+    private bool IsStage4DActive()
+    {
+        var active = _hoverPreviewRecipe ?? _recipe;
+        return active.IsAnimePortrait && AnimePortrait3DEngine.IsNakedEye4DStyle(active.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -280,6 +288,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _hoverPreviewRecipe = preview;
         _hoverPreviewLabel = label;
         _liveStage?.Invalidate();
+        if (Visible && IsStage4DActive()) RequestStudioMotion();
     }
 
     private void ClearHoverPreview()
@@ -305,13 +314,15 @@ internal sealed partial class StyleStudioForm : ModernFormBase
 
     internal void SelectMainTab(int index)
     {
-        index = Math.Clamp(index, 0, 2);
+        index = Math.Clamp(index, 0, 3);
         bool avatarVis = index == 0;
         bool portraitVis = index == 1;
-        bool themeVis = index == 2;
+        bool communityVis = index == 2;
+        bool themeVis = index == 3;
         if (_mainTabIndex == index
             && _rightAvatarScroll.Visible == avatarVis
             && _rightPortraitScroll.Visible == portraitVis
+            && _rightCommunityScroll.Visible == communityVis
             && _rightThemeScroll.Visible == themeVis)
             return;
 
@@ -328,6 +339,19 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         {
             RefreshPortraitGallerySelections();
             RefreshPortraitAdjustControls();
+        }
+
+        _communityTopBar.Visible = communityVis;
+        _rightCommunityScroll.Visible = communityVis;
+        if (communityVis)
+        {
+            OnEnterCommunityTab();
+        }
+
+        if (!portraitVis && !communityVis)
+        {
+            // Release studio portrait gallery thumbnails immediately when leaving Portrait / Community tabs
+            AnimePortraitLibrary.ClearStudioThumbnailCache();
         }
 
         _rightThemeScroll.Visible = themeVis;
@@ -370,13 +394,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         int pad = S(16), w = ClientSize.Width, innerW = w - pad * 2;
 
         _headerPanel = CreateModernHeader(
-            "✦ 捏脸与 3D 动漫真人样式工坊",
-            $"卡通 {AvatarCatalog.TotalPartCount} 部件自由捏脸 · {AnimePortraitLibrary.BuiltinEntries.Count} 款 3D 立体动漫真人 & 全网搜图 · 鼠标 3D 旋转",
+            "✦ 捏脸与裸眼 3D 动漫样式工坊",
+            $"卡通 {AvatarCatalog.TotalPartCount} 部件自由捏脸 · {AnimePortraitLibrary.BuiltinEntries.Count} 款裸眼 3D 神环动漫真人 & 全网搜图 · 4D 景深视差",
             Palette.AccentAntigravity,
             heightDip: 56);
         Controls.Add(_headerPanel);
 
-        // Top Main Segmented Tab Bar (3 sections: 卡通捏脸 / 动漫真人 / 软件主题)
+        // Top Main Segmented Tab Bar (4 sections: 卡通捏脸 / 3D 动漫真人 / 社区精选 / 软件主题)
         _mainTabBar = new UiCanvasPanel
         {
             Bounds = new Rectangle(pad, S(62), innerW, S(34)),
@@ -387,7 +411,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _mainTabBar.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            var idx = Math.Clamp(e.X * 3 / Math.Max(1, _mainTabBar.Width), 0, 2);
+            var idx = Math.Clamp(e.X * 4 / Math.Max(1, _mainTabBar.Width), 0, 3);
             SelectMainTab(idx);
         };
         Controls.Add(_mainTabBar);
@@ -399,6 +423,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         BuildLeftColumn(pad, bodyY, leftW, bodyH);
         BuildRightAvatarPane(rightX, bodyY, rightW, bodyH);
         BuildRightPortraitPane(rightX, bodyY, rightW, bodyH);
+        BuildRightCommunityPane(rightX, bodyY, rightW, bodyH);
         BuildRightThemePane(rightX, bodyY, rightW, bodyH);
 
         _subTabRow.Visible = true;
@@ -406,6 +431,8 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _portraitTopBar.Visible = false;
         _rightPortraitScroll.Visible = false;
         _portraitAdjustBar.Visible = false;
+        _communityTopBar.Visible = false;
+        _rightCommunityScroll.Visible = false;
         _rightThemeScroll.Visible = false;
     }
 
@@ -772,7 +799,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.CardHover : Palette.CardBackground);
             var bd = sel ? Palette.AccentAntigravity : (hov ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.5f) : Palette.Border);
             UiPaintCache.DrawRounded(g, r, bg, bd, Math.Min(S(11), r.Height / 2));
-            UiTypography.DrawCrispText(g, tags[i].Label, UiPaintCache.ExactPixelFont(10.4, sel || hov, DeviceDpi), r,
+            UiTypography.DrawCrispText(g, tags[i].Label, UiPaintCache.PixelFont(11.5, sel || hov, DeviceDpi), r,
                 sel ? Color.White : Palette.TextPrimary, bg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
@@ -952,13 +979,14 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         UiPaintCache.DrawRounded(g, cardRect, Palette.Surface, Palette.Border, CardR, 1.2f);
 
         // Mini header & opacity badge
-        UiTypography.DrawCrispText(g, "FTC Switcher", UiPaintCache.ExactPixelFont(10.8, true, DeviceDpi),
-            new Rectangle(cardX + S(10), cardY + S(5), S(110), S(16)), Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "FTC Switcher", UiPaintCache.PixelFont(11.5, true, DeviceDpi),
+            new Rectangle(cardX + S(10), cardY + S(5), S(112), S(16)), Palette.TextPrimary, Palette.Surface,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        var badgePill = new Rectangle(cardX + cardW - S(72), cardY + S(5), S(62), S(16));
-        UiPaintCache.DrawRounded(g, badgePill, Palette.GetSoftTint(Palette.AccentAntigravity), Color.Transparent, Math.Min(BtnR, S(8)));
-        UiTypography.DrawCrispText(g, $"透明度 {_settings.UiWindowOpacityPercent}%", UiPaintCache.ExactPixelFont(8.8, true, DeviceDpi),
-            badgePill, Palette.AccentAntigravity, Color.Transparent,
+        var badgePill = new Rectangle(cardX + cardW - S(82), cardY + S(5), S(72), S(17));
+        var badgePillBg = Palette.GetSoftTint(Palette.AccentAntigravity);
+        UiPaintCache.DrawRounded(g, badgePill, badgePillBg, Color.Transparent, Math.Min(BtnR, S(8)));
+        UiTypography.DrawCrispText(g, $"透明度 {_settings.UiWindowOpacityPercent}%", UiPaintCache.ExactPixelFont(11.0, true, DeviceDpi),
+            badgePill, Palette.AccentAntigravity, badgePillBg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         // Mini active account card
@@ -966,13 +994,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var accBg = Palette.GetSoftTint(Palette.AccentAntigravity);
         UiPaintCache.DrawRounded(g, accRect, accBg, Palette.AccentAntigravity, BtnR, 1.3f);
         g.FillEllipse(UiPaintCache.Brush(Palette.AccentAccount), accRect.X + S(8), accRect.Y + S(10), S(7), S(7));
-        UiTypography.DrawCrispText(g, "Antigravity · PRO", UiPaintCache.ExactPixelFont(10.2, true, DeviceDpi),
-            new Rectangle(accRect.X + S(19), accRect.Y + S(5), S(150), S(16)), Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "Antigravity · PRO", UiPaintCache.PixelFont(11.5, true, DeviceDpi),
+            new Rectangle(accRect.X + S(19), accRect.Y + S(5), S(150), S(16)), Palette.TextPrimary, accBg,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        var curTag = new Rectangle(accRect.Right - S(56), accRect.Y + S(5), S(48), S(16));
+        var curTag = new Rectangle(accRect.Right - S(62), accRect.Y + S(5), S(54), S(17));
         UiPaintCache.DrawRounded(g, curTag, Palette.AccentAntigravity, Color.Transparent, Math.Min(BtnR, S(8)));
-        UiTypography.DrawCrispText(g, "当前使用", UiPaintCache.ExactPixelFont(8.8, true, DeviceDpi),
-            curTag, Color.White, Color.Transparent,
+        UiTypography.DrawCrispText(g, "当前使用", UiPaintCache.ExactPixelFont(11.0, true, DeviceDpi),
+            curTag, Color.White, Palette.AccentAntigravity,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         // Mini quota bar
@@ -981,13 +1009,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         UiPaintCache.DrawRounded(g, new Rectangle(barBg.X, barBg.Y, (int)(barBg.Width * 0.86), barBg.Height), Palette.AccentAntigravity, Color.Transparent, S(3));
 
         // Mini footer buttons
-        var b1 = new Rectangle(cardX + S(10), cardRect.Bottom - S(29), (cardW - S(26)) / 2, S(21));
-        var b2 = new Rectangle(b1.Right + S(6), b1.Y, cardW - S(20) - b1.Width - S(6), S(21));
+        var b1 = new Rectangle(cardX + S(10), cardRect.Bottom - S(29), (cardW - S(26)) / 2, S(22));
+        var b2 = new Rectangle(b1.Right + S(6), b1.Y, cardW - S(20) - b1.Width - S(6), S(22));
         UiPaintCache.DrawRounded(g, b1, Palette.AccentAntigravity, Color.Transparent, BtnR);
-        UiTypography.DrawCrispText(g, "主操作按钮", UiPaintCache.ExactPixelFont(9.6, true, DeviceDpi), b1, Color.White, Color.Transparent,
+        UiTypography.DrawCrispText(g, "主操作按钮", UiPaintCache.PixelFont(11.5, true, DeviceDpi), b1, Color.White, Palette.AccentAntigravity,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         UiPaintCache.DrawRounded(g, b2, Palette.CardBackground, Palette.Border, BtnR);
-        UiTypography.DrawCrispText(g, "次要按钮", UiPaintCache.ExactPixelFont(9.6, false, DeviceDpi), b2, Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "次要按钮", UiPaintCache.PixelFont(11.5, false, DeviceDpi), b2, Palette.TextPrimary, Palette.CardBackground,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         // Right: live floating pill bar + live custom orb mockup!
@@ -996,8 +1024,8 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var pillRect = new Rectangle(rx, cardY + S(2), Math.Max(S(120), rw), S(26));
         UiPaintCache.DrawRounded(g, pillRect, Palette.CardBackground, Palette.Border, Math.Min(CardR, S(13)), 1.1f);
         g.FillEllipse(UiPaintCache.Brush(Palette.AccentAntigravity), pillRect.X + S(10), pillRect.Y + S(9), S(8), S(8));
-        UiTypography.DrawCrispText(g, "反重力 · 5h 86%", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
-            new Rectangle(pillRect.X + S(22), pillRect.Y, pillRect.Width - S(28), pillRect.Height), Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "反重力 · 5h 86%", UiPaintCache.PixelFont(11.5, true, DeviceDpi),
+            new Rectangle(pillRect.X + S(22), pillRect.Y, pillRect.Width - S(28), pillRect.Height), Palette.TextPrimary, Palette.CardBackground,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
         var miniOrbD = S(68);
@@ -1885,6 +1913,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _settings.OrbMascot = OrbMascotKind.CustomAvatar;
         _settings.BadgeStyle = BadgeVisualMode.CuteOrb;
         _liveStage.Invalidate();
+        if (Visible && IsStage4DActive()) RequestStudioMotion();
 
         var nowTicks = Environment.TickCount64;
         if (commitImmediately || nowTicks - _lastLiveCommitTicks >= 65)
@@ -2005,6 +2034,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _opacitySlider?.Invalidate();
         RefreshAvatarEditorSelections();
         RefreshPortraitPaneTheme();
+        RefreshCommunityPaneTheme();
 
         if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         Invalidate(true);
@@ -2058,6 +2088,29 @@ internal sealed partial class StyleStudioForm : ModernFormBase
                 alive = true;
             }
 
+            // Gentle 4D autonomous ambient micro-motion in Style Studio preview while visible
+            // (runs at full adaptive display refresh rate 240-360Hz while hovering; ~60Hz gentle drift when not hovered; 0% CPU when closed!)
+            if (Visible && IsStage4DActive())
+            {
+                _stageAnimTimeSec += dt;
+                if (_stageAnimTimeSec > 3600f) _stageAnimTimeSec -= 3600f;
+                if (_stageHovered || tiltMoved)
+                {
+                    _stage4DFrameAccum = 0f;
+                    _liveStage.Invalidate();
+                }
+                else
+                {
+                    _stage4DFrameAccum += dt;
+                    if (_stage4DFrameAccum >= 0.016f)
+                    {
+                        _stage4DFrameAccum = 0f;
+                        _liveStage.Invalidate();
+                    }
+                }
+                alive = true;
+            }
+
             if (_stageBlinking)
             {
                 _stageBlinkPhase += dt / 0.17f;
@@ -2089,21 +2142,43 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var rad = Math.Min(BtnR + S(2), rect.Height / 2);
         UiPaintCache.DrawRounded(g, outer, Palette.CardBackground, Palette.Border, rad);
 
-        int pad = S(3), segW = (rect.Width - pad * 2) / 3, segH = rect.Height - pad * 2;
+        int pad = S(3), tabCount = 4, segW = (rect.Width - pad * 2) / tabCount, segH = rect.Height - pad * 2;
         if (!_mainTabSlideReady) { _mainTabSlideX = _mainTabIndex; _mainTabSlideReady = true; }
         var pillX = (int)MathF.Round(pad + _mainTabSlideX * segW);
-        var pillW = _mainTabIndex == 2 ? (rect.Width - pad - pillX) : segW;
+        var pillW = _mainTabIndex == tabCount - 1 ? (rect.Width - pad - pillX) : segW;
         var pillRect = new Rectangle(pillX, pad, Math.Max(segW, pillW), segH);
         UiPaintCache.DrawRounded(g, pillRect, Palette.AccentAntigravity, Color.Transparent, Math.Max(S(6), rad - S(2)));
 
-        string[] labels = ["✦ 卡通捏脸", "★ 3D 动漫真人", "◈ 软件主题"];
-        for (var i = 0; i < 3; i++)
+        string[] labels = ["✦ 卡通捏脸", "★ 3D 动漫真人", "❖ 社区精选", "◈ 软件主题"];
+        bool sliding = MathF.Abs(_mainTabSlideX - _mainTabIndex) > 0.03f;
+        for (var i = 0; i < tabCount; i++)
         {
-            var tr = new Rectangle(pad + i * segW, pad, i == 2 ? (rect.Width - pad - (pad + i * segW)) : segW, segH);
-            var active = i == _mainTabIndex;
-            UiTypography.DrawCrispText(g, labels[i], UiPaintCache.ExactPixelFont(12, active, DeviceDpi), tr,
-                active ? Color.White : Palette.TextSecondary, Color.Transparent,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            var tr = new Rectangle(pad + i * segW, pad, i == tabCount - 1 ? (rect.Width - pad - (pad + i * segW)) : segW, segH);
+            if (!sliding)
+            {
+                var active = i == _mainTabIndex;
+                var bgCol = active ? Palette.AccentAntigravity : Palette.CardBackground;
+                UiTypography.DrawCrispText(g, labels[i], UiPaintCache.PixelFont(12.2, active, DeviceDpi), tr,
+                    active ? Color.White : Palette.TextPrimary, bgCol,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
+            else
+            {
+                // Dual-clip smooth masking so text inside the sliding pill is crisp white and outside is TextPrimary!
+                var font = UiPaintCache.PixelFont(12.2, i == _mainTabIndex, DeviceDpi);
+                var st = g.Save();
+                using (var outside = new Region(tr))
+                {
+                    outside.Exclude(pillRect);
+                    g.SetClip(outside, CombineMode.Replace);
+                    UiTypography.DrawCrispText(g, labels[i], font, tr, Palette.TextPrimary, Palette.CardBackground,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                }
+                g.SetClip(Rectangle.Intersect(tr, pillRect), CombineMode.Replace);
+                UiTypography.DrawCrispText(g, labels[i], font, tr, Color.White, Palette.AccentAntigravity,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                g.Restore(st);
+            }
         }
     }
 
@@ -2150,82 +2225,85 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         // Top-left live tag (shows highlighted amber pill while hovering a preset / part / swatch!)
         var previewing = _hoverPreviewRecipe is not null;
         var activeRecipe = _hoverPreviewRecipe ?? _recipe;
-        var showCustom = previewing || _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0) || _mainTabIndex == 1;
+        var showCustom = previewing || _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0) || _mainTabIndex is 1 or 2;
+        var activeIsNakedEye = activeRecipe.IsAnimePortrait && AnimePortrait3DEngine.IsNakedEye4DStyle(activeRecipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
         var modeTag = previewing
             ? $"预览 · {_hoverPreviewLabel ?? activeRecipe.Name}"
             : (showCustom
                 ? (activeRecipe.IsAnimePortrait
-                    ? $"3D 真人 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}"
+                    ? $"{(activeIsNakedEye ? "裸眼3D神环" : "3D 真人")} · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}"
                     : $"卡通 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}")
                 : "经典萌宠预览");
         var tagBg = previewing
-            ? Color.FromArgb(_stageDarkBackdrop ? 95 : 225, 254, 243, 199)
-            : (_stageDarkBackdrop ? Color.FromArgb(44, 255, 255, 255) : Palette.GetSoftTint(Palette.AccentAntigravity));
+            ? (_stageDarkBackdrop ? Color.FromArgb(62, 54, 34) : Color.FromArgb(254, 243, 199))
+            : (_stageDarkBackdrop ? SwitcherPalette.BlendColor(stageBg, Color.White, 0.16) : Palette.GetSoftTint(Palette.AccentAntigravity));
         var tagFg = previewing
             ? (_stageDarkBackdrop ? Color.FromArgb(254, 240, 138) : Color.FromArgb(180, 83, 9))
             : (_stageDarkBackdrop ? Color.FromArgb(236, 244, 255) : Palette.AccentAntigravity);
-        var tagRect = new Rectangle(S(9), S(8), _stageRingToggleRect.Left - S(15), S(22));
+        var tagRect = new Rectangle(S(9), S(8), _stageRingToggleRect.Left - S(15), S(23));
         UiPaintCache.DrawRounded(g, tagRect, tagBg, Color.Transparent, S(10));
-        UiTypography.DrawCrispText(g, modeTag, UiPaintCache.ExactPixelFont(10.5, true, DeviceDpi),
-            Rectangle.Inflate(tagRect, -S(8), 0), tagFg, Color.Transparent,
+        UiTypography.DrawCrispText(g, modeTag, UiPaintCache.PixelFont(11.6, true, DeviceDpi),
+            Rectangle.Inflate(tagRect, -S(8), 0), tagFg, tagBg,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-        // Top-right toggles: Pure-Avatar (hide ring) & Light/Dark Backdrop
-        var togBg = _stageDarkBackdrop ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(238, 255, 255, 255);
+        // Top-right toggles: Pure-Avatar (hide ring) & Light/Dark Backdrop (opaque solid pills for razor-sharp ClearType!)
+        var togBg = _stageDarkBackdrop ? SwitcherPalette.BlendColor(stageBg, Color.White, 0.20) : Color.White;
         var ringBg = !_stageShowOuterRing ? Palette.AccentAntigravity : togBg;
         var ringFg = !_stageShowOuterRing ? Color.White : (_stageDarkBackdrop ? Color.White : Palette.TextPrimary);
         UiPaintCache.DrawRounded(g, _stageRingToggleRect, ringBg, !_stageShowOuterRing ? Palette.AccentAntigravity : Palette.Border, S(10));
-        UiTypography.DrawCrispText(g, _stageShowOuterRing ? "纯头像" : "显示环", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
-            _stageRingToggleRect, ringFg, Color.Transparent,
+        UiTypography.DrawCrispText(g, _stageShowOuterRing ? "纯头像" : "显示环", UiPaintCache.ExactPixelFont(11.5, true, DeviceDpi),
+            _stageRingToggleRect, ringFg, ringBg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         UiPaintCache.DrawRounded(g, _stageBgToggleRect, togBg, Palette.Border, S(10));
-        UiTypography.DrawCrispText(g, _stageDarkBackdrop ? "浅底" : "深底", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
-            _stageBgToggleRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, _stageDarkBackdrop ? "浅底" : "深底", UiPaintCache.ExactPixelFont(11.5, true, DeviceDpi),
+            _stageBgToggleRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, togBg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
-        // Main large live avatar orb
-        var mainD = S(136) * (1f + _stageHoverT * 0.03f);
-        var mainRect = new RectangleF((rect.Width - mainD) / 2f, S(50) - _stageHoverT * S(2.2), mainD, mainD);
+        // Main large live avatar orb (ample top headroom so 12-o'clock crown diamond never kisses the top tag pill!)
+        var mainD = S(128) * (1f + _stageHoverT * 0.03f);
+        var mainRect = new RectangleF((rect.Width - mainD) / 2f, S(56) - _stageHoverT * S(2.0), mainD, mainD);
         var stagePal = _stageDarkBackdrop ? SwitcherPalette.ObsidianAurora : Palette;
 
         Action onAsyncLoaded = () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(() => _liveStage?.Invalidate()); };
         if (showCustom)
             AvatarRenderer.PaintAvatarOrb(g, mainRect, activeRecipe, 86, _stageShowOuterRing ? "86%" : "", Palette.AccentAntigravity, stagePal,
                 healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT, showOuterRing: _stageShowOuterRing,
-                appDataRoot: _appDataOverride, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY);
+                appDataRoot: _appDataOverride, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY, animTimeSec: _stageAnimTimeSec);
         else
             ModeBadgeForm.PaintOrbMascot(g, mainRect, _settings.OrbMascot, 86, "86%", Palette.AccentAntigravity, stagePal,
                 healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT);
 
         // Bottom-left 1:1 desktop mini preview bubble (comfortable breathing room above caption)
-        var miniD = S(32);
-        var miniRect = new RectangleF(S(24), rect.Height - miniD - S(33), miniD, miniD);
+        var miniD = S(34);
+        var miniRect = new RectangleF(S(24), rect.Height - miniD - S(32), miniD, miniD);
         if (showCustom)
             AvatarRenderer.PaintAvatarOrb(g, miniRect, activeRecipe, 86, "86%", Palette.AccentAntigravity, stagePal, true, false, false, DeviceDpi, blinkT: _stageBlinkT,
-                appDataRoot: _appDataOverride, preferPortraitThumb: true, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY);
+                appDataRoot: _appDataOverride, preferPortraitThumb: true, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY, animTimeSec: _stageAnimTimeSec);
         else
             ModeBadgeForm.PaintOrbMascot(g, miniRect, _settings.OrbMascot, 86, "86%", Palette.AccentAntigravity, stagePal, true, false, false, DeviceDpi, blinkT: _stageBlinkT);
 
         // Bottom-right PNG Export pill
         UiPaintCache.DrawRounded(g, _stageExportPngRect, togBg, Palette.Border, S(10));
-        UiTypography.DrawCrispText(g, "↓ 导出 PNG", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
-            _stageExportPngRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "↓ 导出 PNG", UiPaintCache.ExactPixelFont(11.5, true, DeviceDpi),
+            _stageExportPngRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, togBg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         var captionColor = _stageDarkBackdrop
-            ? Color.FromArgb(196, 212, 236)
-            : SwitcherPalette.BlendColor(Palette.TextSecondary, Palette.TextPrimary, 0.25);
+            ? Color.FromArgb(206, 220, 240)
+            : SwitcherPalette.BlendColor(Palette.TextSecondary, Palette.TextPrimary, 0.30);
 
-        UiTypography.DrawCrispText(g, "1:1 桌面实寸", UiPaintCache.ExactPixelFont(10.4, false, DeviceDpi),
-            new Rectangle(S(8), rect.Height - S(19), S(82), S(16)),
-            captionColor, Color.Transparent,
+        UiTypography.DrawCrispText(g, "1:1 桌面实寸", UiPaintCache.ExactPixelFont(11.5, false, DeviceDpi),
+            new Rectangle(S(8), rect.Height - S(20), S(82), S(17)),
+            captionColor, stageDeep,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
-        var stageRightCaption = activeRecipe.IsAnimePortrait ? "移动鼠标 3D 旋转 · 实时同步悬浮球" : "点击眨眼 · 实时同步桌面悬浮球";
-        UiTypography.DrawCrispText(g, stageRightCaption, UiPaintCache.ExactPixelFont(10.4, false, DeviceDpi),
-            new Rectangle(S(92), rect.Height - S(19), rect.Width - S(100), S(16)),
-            captionColor, Color.Transparent,
+        var stageRightCaption = activeRecipe.IsAnimePortrait
+            ? (activeIsNakedEye ? "鼠标 3D 视差 · 4D 悬浮神环同步" : "移动鼠标 3D 旋转 · 实时同步悬浮球")
+            : "点击眨眼 · 实时同步桌面悬浮球";
+        UiTypography.DrawCrispText(g, stageRightCaption, UiPaintCache.ExactPixelFont(11.5, false, DeviceDpi),
+            new Rectangle(S(92), rect.Height - S(20), rect.Width - S(100), S(17)),
+            captionColor, stageDeep,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
@@ -2288,7 +2366,11 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             _onlineSearchCts?.Cancel();
             _onlineSearchCts?.Dispose();
             _onlineSearchCts = null;
-            AnimePortraitLibrary.ClearStudioThumbnailCache();
+            var keepPortrait = _settings.OrbMascot == OrbMascotKind.CustomAvatar && _settings.CustomAvatar?.IsAnimePortrait == true
+                ? _settings.CustomAvatar.PortraitId
+                : null;
+            AnimePortraitLibrary.TrimToActivePortraitOnly(keepPortrait);
+            UiPaintCache.TrimTransientResources();
             UiMotionClock.Cancel(this);
             _blinkTimer.Stop();
             _blinkTimer.Dispose();
@@ -2394,11 +2476,11 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             UiPaintCache.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), bg, bd, rad, _dragging ? 1.4f : 1f);
 
             var txtVal = _min < 0 && val > 0 ? $"+{val}{_suffix}" : $"{val}{_suffix}";
-            UiTypography.DrawCrispText(g, _label, UiPaintCache.ExactPixelFont(10.8, false, _dpi),
-                new Rectangle(Sc(9), Sc(2), Width - Sc(66), Sc(16)), pal.TextPrimary, bg,
+            UiTypography.DrawCrispText(g, _label, UiPaintCache.PixelFont(11.8, false, _dpi),
+                new Rectangle(Sc(8), Sc(1), Width - Sc(54), Sc(17)), pal.TextPrimary, bg,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            UiTypography.DrawCrispText(g, txtVal, UiPaintCache.ExactPixelFont(10.6, true, _dpi),
-                new Rectangle(Width - Sc(58), Sc(2), Sc(49), Sc(16)), val == _def ? pal.TextSecondary : pal.AccentAntigravity, bg,
+            UiTypography.DrawCrispText(g, txtVal, UiPaintCache.PixelFont(11.6, true, _dpi),
+                new Rectangle(Width - Sc(52), Sc(1), Sc(44), Sc(17)), val == _def ? pal.TextSecondary : pal.AccentAntigravity, bg,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
             var tr = TrackRect;

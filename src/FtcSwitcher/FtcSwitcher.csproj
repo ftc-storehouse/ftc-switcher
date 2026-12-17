@@ -9,11 +9,11 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FtcSwitcher</AssemblyName>
     <RootNamespace>FtcSwitcher</RootNamespace>
-    <Version>3.2.0</Version>
+    <Version>3.3.0</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>
-    <Description>All-in-one Windows AI coding companion for OpenAI Codex &amp; Google Antigravity: multi-account switching, weekly-aware quota failover, Google Drive cloud sync (Skills/MCP/Memories/Accounts), Orca-style mobile remote IDE, 734-part cartoon &amp; 56-character 3D anime portrait studio, and immersive OCR screen translation.</Description>
+    <Description>All-in-one Windows AI coding companion for OpenAI Codex &amp; Google Antigravity: multi-account switching, weekly-aware quota failover, naked-eye 3D/4D Apex divine halo anime companion (300Hz+, &lt;10MB RAM), living AI companion bubbles &amp; 6-sector radial wheel, universal Context Beam handoff, OCR AI quick-diagnose, AI coding battle cards, community looks plaza, Google Drive cloud sync, and Orca-style mobile remote IDE.</Description>
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract Condition="'$(RuntimeIdentifier)' != ''">true</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>

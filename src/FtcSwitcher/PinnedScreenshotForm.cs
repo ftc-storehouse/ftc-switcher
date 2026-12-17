@@ -42,6 +42,7 @@ internal sealed class PinnedScreenshotForm : Form
     private long _toastExpireTick;
 
     private Rectangle _barRect;
+    private Rectangle _btnAiDiagnose;
     private Rectangle _btnToggleTrans;
     private Rectangle _btnDrawer;
     private Rectangle _btnSwapLang;
@@ -125,7 +126,7 @@ internal sealed class PinnedScreenshotForm : Form
     }
 
     private int ToolbarStripHeightPx => S(36);
-    private int MinToolbarContentWidthPx => _onHangToClothesline is not null ? S(314) : S(264);
+    private int MinToolbarContentWidthPx => _onHangToClothesline is not null ? S(390) : S(340);
     private int DrawerHeightPx => _showBilingualDrawer ? S(132) : 0;
     private int ImageViewWidth => Math.Max(60, (int)Math.Round(_baseWidth * _zoom));
     private int ImageViewHeight => Math.Max(34, (int)Math.Round(_baseHeight * _zoom));
@@ -158,14 +159,16 @@ internal sealed class PinnedScreenshotForm : Form
         int hangW = _onHangToClothesline is not null ? S(48) : 0;
         int swapW = S(48);
         int drawW = S(46);
-        int transW = S(50);
+        int transW = S(48);
+        int aiW = S(68);
 
-        int totalBtnW = transW + drawW + swapW + (hangW > 0 ? hangW + gap : 0) + copyW + closeW + gap * 4;
+        int totalBtnW = aiW + transW + drawW + swapW + (hangW > 0 ? hangW + gap : 0) + copyW + closeW + gap * 5;
         int startX = _barRect.Right - padX - totalBtnW;
         if (startX < _barRect.Left + padX) startX = _barRect.Left + padX;
 
         int cx = startX;
         int by = stripY + padY;
+        _btnAiDiagnose = new Rectangle(cx, by, aiW, innerH); cx = _btnAiDiagnose.Right + gap;
         _btnToggleTrans = new Rectangle(cx, by, transW, innerH); cx = _btnToggleTrans.Right + gap;
         _btnDrawer = new Rectangle(cx, by, drawW, innerH); cx = _btnDrawer.Right + gap;
         _btnSwapLang = new Rectangle(cx, by, swapW, innerH); cx = _btnSwapLang.Right + gap;
@@ -241,6 +244,7 @@ internal sealed class PinnedScreenshotForm : Form
     private void BuildContextMenu()
     {
         _ctxMenu = new ContextMenuStrip();
+        _ctxMenu.Items.Add(MakeMenu("⚡ AI 速解（报错排错 / 文档精解 · D）", () => _ = OpenAiQuickDiagnoseAsync()));
         _ctxMenu.Items.Add(MakeMenu("切换 原图 / 译图（双击 / T）", ToggleOrStartTranslation));
         _ctxMenu.Items.Add(MakeMenu("展开 / 收起 双语对照文本", ToggleDrawer));
         _ctxMenu.Items.Add(MakeMenu("切换方向 重新翻译（中 ⇄ 英）", SwapAndRetranslate));
@@ -359,6 +363,31 @@ internal sealed class PinnedScreenshotForm : Form
         _ = RunTranslateAsync(nextTarget);
     }
 
+    private async Task OpenAiQuickDiagnoseAsync()
+    {
+        if (IsDisposed || _bitmap is null) return;
+        if (_translation is null || string.IsNullOrWhiteSpace(_translation.FullOriginalText))
+        {
+            if (!_isTranslating) await RunTranslateAsync(_targetLangOverride);
+        }
+        if (IsDisposed) return;
+
+        var rawText = _translation?.FullOriginalText;
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            ShowToast("未识别到文字，无法进行 AI 速解");
+            return;
+        }
+
+        var dlg = new ScreenshotAiDiagnoseDialog(_paletteProvider(), _cornerProvider(), rawText, _translation?.FullTranslatedText);
+        var wa = Screen.FromRectangle(Bounds).WorkingArea;
+        int dx = Right + 10 + dlg.Width <= wa.Right ? Right + 10 : Math.Max(wa.Left + 10, Left - dlg.Width - 10);
+        int dy = Math.Clamp(Top, wa.Top + 10, Math.Max(wa.Top + 10, wa.Bottom - dlg.Height - 10));
+        dlg.StartPosition = FormStartPosition.Manual;
+        dlg.Location = new Point(dx, dy);
+        dlg.Show();
+    }
+
     private void HangToClotheslineAndClose()
     {
         if (_bitmap is null || _onHangToClothesline is null) return;
@@ -413,6 +442,7 @@ internal sealed class PinnedScreenshotForm : Form
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.Escape) Close();
         else if (e.KeyCode == Keys.T) ToggleOrStartTranslation();
+        else if (e.KeyCode == Keys.D) _ = OpenAiQuickDiagnoseAsync();
         else if (e.Control && e.KeyCode == Keys.C)
         {
             if (_translation is { Success: true } && !string.IsNullOrWhiteSpace(_translation.FullTranslatedText))
@@ -456,6 +486,7 @@ internal sealed class PinnedScreenshotForm : Form
 
         if (_barRect.Contains(e.Location))
         {
+            if (_btnAiDiagnose.Contains(e.Location)) { _ = OpenAiQuickDiagnoseAsync(); return; }
             if (_btnToggleTrans.Contains(e.Location)) { ToggleOrStartTranslation(); return; }
             if (_btnDrawer.Contains(e.Location)) { ToggleDrawer(); return; }
             if (_btnSwapLang.Contains(e.Location)) { SwapAndRetranslate(); return; }
@@ -552,6 +583,7 @@ internal sealed class PinnedScreenshotForm : Form
 
     private int HitTestHoverBar(Point p)
     {
+        if (_btnAiDiagnose.Contains(p)) return 6;
         if (_btnToggleTrans.Contains(p)) return 0;
         if (_btnDrawer.Contains(p)) return 1;
         if (_btnSwapLang.Contains(p)) return 2;
@@ -591,18 +623,19 @@ internal sealed class PinnedScreenshotForm : Form
         g.DrawLine(UiPaintCache.Pen(divCol, 1f), _barRect.Left, _barRect.Top, _barRect.Right, _barRect.Top);
 
         // Left status hint inside bottom bar (when there is room left of buttons)
-        int leftAvailW = _btnToggleTrans.Left - _barRect.Left - S(10);
+        int leftAvailW = _btnAiDiagnose.Left - _barRect.Left - S(10);
         if (leftAvailW >= S(56))
         {
             var statusText = _dragOverClothesline ? "松手挂到晾衣架"
                 : _isTranslating ? "✦ 识别翻译中…"
                 : (!string.IsNullOrEmpty(_toastMessage) && Environment.TickCount64 < _toastExpireTick ? _toastMessage : $"{ImageViewWidth}×{ImageViewHeight}");
             var statusColor = _dragOverClothesline ? pal.HealthyDot : (_isTranslating ? pal.AccentAntigravity : pal.TextSecondary);
-            UiTypography.DrawCrispText(g, statusText, UiPaintCache.PixelFont(10.5, _isTranslating || _dragOverClothesline, DeviceDpi),
+            UiTypography.DrawCrispText(g, statusText, UiPaintCache.PixelFont(11.5, _isTranslating || _dragOverClothesline, DeviceDpi),
                 new Rectangle(_barRect.Left + S(8), _barRect.Top, leftAvailW, _barRect.Height), statusColor, barBg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
 
+        PaintToolBtn(g, _btnAiDiagnose, "⚡ AI速解", active: true, hovered: _hoveredTool == 6, Color.FromArgb(124, 58, 237), pal);
         var tLabel = _translation is { Success: true } ? (_showTranslationOverlay ? "原图" : "译图") : "译";
         PaintToolBtn(g, _btnToggleTrans, tLabel, active: _showTranslationOverlay, hovered: _hoveredTool == 0, pal.AccentAntigravity, pal);
         PaintToolBtn(g, _btnDrawer, "对照", active: _showBilingualDrawer, hovered: _hoveredTool == 1, pal.AccentAntigravity, pal);
@@ -749,7 +782,7 @@ internal sealed class PinnedScreenshotForm : Form
         var fg = active || (isDanger && hovered) ? Color.White : pal.TextPrimary;
         var border = active || (isDanger && hovered) ? Color.Transparent : pal.Border;
         UiPaintCache.DrawRounded(g, rect, bg, border, 6, 0.8f);
-        UiTypography.DrawCrispText(g, text, UiPaintCache.PixelFont(10.8, active || hovered, DeviceDpi), rect, fg, bg,
+        UiTypography.DrawCrispText(g, text, UiPaintCache.PixelFont(11.5, active || hovered, DeviceDpi), rect, fg, bg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
     }
 

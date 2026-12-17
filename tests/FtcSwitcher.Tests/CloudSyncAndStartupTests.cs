@@ -700,12 +700,13 @@ internal static class CloudSyncAndStartupTests
         Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.All, "frieren").Any(e => e.Id == "frieren"), "英文搜索 frieren 应命中芙莉莲");
         Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.All, "哪吒").Count >= 2, "搜索哪吒应命中魔童降世与魔童闹海");
 
-        // 5. Instantiate StyleStudioForm and verify size, 3-tab switching (卡通捏脸 / 动漫真人 / 软件主题), and undo stack
+        // 5. Instantiate StyleStudioForm and verify size, 4-tab switching (卡通捏脸 / 3D 动漫真人 / 社区精选 / 软件主题), and undo stack
         using var form = new StyleStudioForm(new SwitcherSettings(), SwitcherPalette.CloudCream, () => { }, studioDir.Root);
         Assert(form.Width >= 900 && form.Height >= 650, $"StyleStudioForm 尺寸应有效，实际 {form.Width}x{form.Height}");
         form.SelectAvatarSubTab(1);
-        form.SelectMainTab(1); // 动漫真人
-        form.SelectMainTab(2); // 软件主题
+        form.SelectMainTab(1); // 3D 动漫真人
+        form.SelectMainTab(2); // 社区精选
+        form.SelectMainTab(3); // 软件主题
         form.SelectMainTab(0); // 卡通捏脸
         Assert(!form.TryUndo(), "初始状态撤销栈应为空");
         Assert(!form.TryRedo(), "初始状态重做栈应为空");

@@ -50,6 +50,7 @@ internal static class ProcessMemoryTrimmer
         {
             TokenUsageService.ReleaseMemoryCache();
             SwitcherSettings.ClearLoadCache();
+            AnimePortraitLibrary.TrimToActivePortraitOnly();
             UiPaintCache.TrimTransientResources();
 
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;

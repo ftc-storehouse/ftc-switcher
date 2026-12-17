@@ -47,10 +47,17 @@ internal static class AnimePortraitLibrary
     public const string LocalPrefix = "local:";
 
     private const string ResourcePrefix = "FtcSwitcher.Assets.AnimePortraits.";
-    private const int MaxFullCacheEntries = 10;
-    private const int MaxThumbCacheEntries = 96;
+    private const int MaxFullCacheEntries = 3;
+    private const int MaxThumbCacheEntries = 64;
     private const int PortraitPixelSize = 256;
-    private const int ThumbPixelSize = 96;
+    private const int ThumbPixelSize = 128;
+
+    private static volatile string? _activeBackgroundPortraitId;
+
+    public static void SetActiveBackgroundPortrait(string? portraitId)
+    {
+        _activeBackgroundPortraitId = string.IsNullOrWhiteSpace(portraitId) ? null : portraitId.Trim();
+    }
 
     public static readonly (AnimePortraitCategory Category, string Label)[] Categories =
     [
@@ -214,8 +221,8 @@ internal static class AnimePortraitLibrary
         r.PortraitZoom = 100;
         r.PortraitOffsetX = 0;
         r.PortraitOffsetY = 0;
-        r.Portrait3DStyle = baseRecipe?.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D;
-        r.Portrait3DDepth = baseRecipe?.Portrait3DDepth ?? 88;
+        r.Portrait3DStyle = baseRecipe?.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D;
+        r.Portrait3DDepth = baseRecipe?.Portrait3DDepth ?? 90;
         r.RingHex = entry.RingHex;
         r.RingStyle = entry.RingStyle;
         r.ShowQuotaChip = true;
@@ -233,8 +240,8 @@ internal static class AnimePortraitLibrary
         r.PortraitZoom = 100;
         r.PortraitOffsetX = 0;
         r.PortraitOffsetY = 0;
-        r.Portrait3DStyle = baseRecipe?.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D;
-        r.Portrait3DDepth = baseRecipe?.Portrait3DDepth ?? 88;
+        r.Portrait3DStyle = baseRecipe?.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D;
+        r.Portrait3DDepth = baseRecipe?.Portrait3DDepth ?? 90;
         r.ShowQuotaChip = true;
         return r.Clamp();
     }
@@ -311,6 +318,37 @@ internal static class AnimePortraitLibrary
             ThumbCacheOrder.Clear();
         }
         AnimePortrait3DEngine.ClearThumbnailCache();
+    }
+
+    /// <summary>
+    /// Releases all studio thumbnails and all non-active full portraits so background idle RAM retains
+    /// at most 1 active desktop-orb portrait (&lt; 10 MB working set target).
+    /// </summary>
+    public static void TrimToActivePortraitOnly(string? keepPortraitId = null)
+    {
+        var keep = !string.IsNullOrWhiteSpace(keepPortraitId) ? keepPortraitId.Trim() : _activeBackgroundPortraitId;
+        lock (CacheLock)
+        {
+            foreach (var kv in ThumbCache.Values) { try { kv.Bmp.Dispose(); } catch { } }
+            ThumbCache.Clear();
+            ThumbCacheOrder.Clear();
+
+            var toRemove = new List<string>();
+            foreach (var key in FullCache.Keys)
+            {
+                if (string.IsNullOrEmpty(keep) || !string.Equals(key, keep, StringComparison.OrdinalIgnoreCase))
+                    toRemove.Add(key);
+            }
+            foreach (var key in toRemove)
+            {
+                if (FullCache.Remove(key, out var item))
+                {
+                    FullCacheOrder.Remove(item.Node);
+                    try { item.Bmp.Dispose(); } catch { }
+                }
+            }
+        }
+        AnimePortrait3DEngine.TrimToActiveOnly(keep);
     }
 
     public static void ClearAllCaches()

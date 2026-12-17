@@ -25,7 +25,7 @@ internal sealed class TokenUsageForm : ModernFormBase
     private float _chartAnimT = 1f;
     private readonly object _chartAnimKey = new();
 
-    private Rectangle _headerDragRect, _refreshBtnRect, _closeBtnRect, _kpiAreaRect, _chartCardRect, _chartPlotRect, _modelsCardRect, _shareBarRect, _modelsListRect;
+    private Rectangle _headerDragRect, _battleCardBtnRect, _refreshBtnRect, _closeBtnRect, _kpiAreaRect, _chartCardRect, _chartPlotRect, _modelsCardRect, _shareBarRect, _modelsListRect;
     private readonly (TokenUsageSourceFilter Value, string Label, Rectangle Rect)[] _sourcePills = new (TokenUsageSourceFilter, string, Rectangle)[3];
     private readonly (TokenUsageRangePreset Value, string Label, Rectangle Rect)[] _rangePills = new (TokenUsageRangePreset, string, Rectangle)[5];
     private readonly (TrendMetric Value, string Label, Rectangle Rect)[] _metricPills = new (TrendMetric, string, Rectangle)[7];
@@ -112,7 +112,7 @@ internal sealed class TokenUsageForm : ModernFormBase
         if (m.Msg == 0x0084 && (int)m.Result == 1)
         {
             var pt = PointToClient(Cursor.Position);
-            if (_headerDragRect.Contains(pt) && !_refreshBtnRect.Contains(pt) && !_closeBtnRect.Contains(pt)) m.Result = (IntPtr)2;
+            if (_headerDragRect.Contains(pt) && !_battleCardBtnRect.Contains(pt) && !_refreshBtnRect.Contains(pt) && !_closeBtnRect.Contains(pt)) m.Result = (IntPtr)2;
         }
     }
 
@@ -131,6 +131,7 @@ internal sealed class TokenUsageForm : ModernFormBase
         if (tag is null) return Rectangle.Empty;
         if (tag == "close") return _closeBtnRect;
         if (tag == "refresh") return _refreshBtnRect;
+        if (tag == "battlecard") return _battleCardBtnRect;
         if (tag.StartsWith("src:") && int.TryParse(tag[4..], out var si)) return _sourcePills[si].Rect;
         if (tag.StartsWith("rng:") && int.TryParse(tag[4..], out var ri)) return _rangePills[ri].Rect;
         if (tag.StartsWith("met:") && int.TryParse(tag[4..], out var mi)) return _metricPills[mi].Rect;
@@ -174,6 +175,7 @@ internal sealed class TokenUsageForm : ModernFormBase
         var pt = e.Location;
         if (_closeBtnRect.Contains(pt)) { Close(); return; }
         if (_refreshBtnRect.Contains(pt) && !_isLoading) { _ = LoadUsageAsync(true); return; }
+        if (_battleCardBtnRect.Contains(pt)) { OpenBattleCardDialog(); return; }
         foreach (var p in _sourcePills) if (p.Rect.Contains(pt)) { if (_source != p.Value) { _source = p.Value; _hoveredBucketIndex = null; _modelScrollOffset = 0; _ = LoadUsageAsync(false); } return; }
         foreach (var p in _rangePills) if (p.Rect.Contains(pt)) { if (_range != p.Value) { _range = p.Value; _hoveredBucketIndex = null; _modelScrollOffset = 0; _ = LoadUsageAsync(false); } return; }
         foreach (var p in _metricPills) if (p.Rect.Contains(pt)) { if (_metric != p.Value) { _metric = p.Value; _hoveredBucketIndex = null; TriggerChartReveal(); } return; }
@@ -183,6 +185,7 @@ internal sealed class TokenUsageForm : ModernFormBase
     {
         if (_closeBtnRect.Contains(pt)) return "close";
         if (_refreshBtnRect.Contains(pt) && !_isLoading) return "refresh";
+        if (_battleCardBtnRect.Contains(pt)) return "battlecard";
         for (var i = 0; i < _sourcePills.Length; i++) if (_sourcePills[i].Rect.Contains(pt)) return "src:" + i;
         for (var i = 0; i < _rangePills.Length; i++) if (_rangePills[i].Rect.Contains(pt)) return "rng:" + i;
         for (var i = 0; i < _metricPills.Length; i++) if (_metricPills[i].Rect.Contains(pt)) return "met:" + i;
@@ -204,6 +207,20 @@ internal sealed class TokenUsageForm : ModernFormBase
         finally { if (!IsDisposed && seq == Volatile.Read(ref _loadSeq)) { _isLoading = false; TriggerChartReveal(); Invalidate(); } }
     }
 
+    private void OpenBattleCardDialog()
+    {
+        using var dlg = new TokenBattleCardDialog(
+            Palette,
+            _source,
+            _range,
+            initialReport: _report,
+            antigravityDataDirOverride: _antigravityDataDirOverride,
+            codexHomeOverride: _codexHomeOverride,
+            appDataOverride: _appDataOverride);
+        dlg.StartPosition = FormStartPosition.CenterParent;
+        dlg.ShowDialog(this);
+    }
+
     private void ApplyDpiSizeAndLayout()
     {
         int w = ScalePx(900), h = ScalePx(676), pad = ScalePx(20), hdrH = ScalePx(48);
@@ -211,6 +228,7 @@ internal sealed class TokenUsageForm : ModernFormBase
         _headerDragRect = new Rectangle(0, 0, w, hdrH);
         _closeBtnRect = new Rectangle(w - pad - ScalePx(32), ScalePx(10), ScalePx(32), ScalePx(30));
         _refreshBtnRect = new Rectangle(_closeBtnRect.Left - ScalePx(82), ScalePx(10), ScalePx(74), ScalePx(30));
+        _battleCardBtnRect = new Rectangle(_refreshBtnRect.Left - ScalePx(130), ScalePx(10), ScalePx(122), ScalePx(30));
 
         int fy = hdrH + ScalePx(8), ph = ScalePx(28), sx = pad;
         var srcDefs = new (TokenUsageSourceFilter V, string L, int W)[] { (TokenUsageSourceFilter.Antigravity, "反重力", 74), (TokenUsageSourceFilter.Codex, "Codex", 70), (TokenUsageSourceFilter.All, "全部汇总", 82) };
@@ -253,7 +271,8 @@ internal sealed class TokenUsageForm : ModernFormBase
             UiPaintCache.DrawRounded(g, new Rectangle(pad, ScalePx(14), ScalePx(4), ScalePx(20)), accent, Color.Transparent, ScalePx(2));
             UiTypography.DrawCrispText(g, "Token 使用量统计", F(16.5, true), new Rectangle(pad + ScalePx(12), ScalePx(10), ScalePx(210), ScalePx(28)), Palette.TextPrimary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             var meta = _isLoading ? "正在扫描本地会话日志…" : _report is null ? "准备中…" : $"{_report.StartDateLocal:yyyy-MM-dd} ~ {_report.EndDateLocal:yyyy-MM-dd} · 扫描 {_report.FilesScanned} 个会话 ({_report.ScanDurationMs}ms)";
-            UiTypography.DrawCrispText(g, meta, F(11.5), new Rectangle(pad + ScalePx(176), ScalePx(12), _refreshBtnRect.Left - (pad + ScalePx(188)), ScalePx(26)), Palette.TextSecondary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            UiTypography.DrawCrispText(g, meta, F(11.5), new Rectangle(pad + ScalePx(176), ScalePx(12), _battleCardBtnRect.Left - (pad + ScalePx(188)), ScalePx(26)), Palette.TextSecondary, Palette.Surface, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            DrawPill(g, _battleCardBtnRect, "✦ 生成战报卡片", true, _hoverHitTag == "battlecard", accent);
             DrawPill(g, _refreshBtnRect, _isLoading ? "扫描中…" : "↻ 刷新", false, _hoverHitTag == "refresh", accent);
             DrawPill(g, _closeBtnRect, "✕", false, _hoverHitTag == "close", accent);
             g.DrawLine(UiPaintCache.Pen(Color.FromArgb(40, Palette.Border)), pad, _headerDragRect.Bottom, Width - pad, _headerDragRect.Bottom);

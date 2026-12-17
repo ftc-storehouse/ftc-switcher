@@ -59,8 +59,8 @@ internal sealed partial class StyleStudioForm
 
     private void BuildRightPortraitPane(int x, int y, int w, int h)
     {
-        int topH = S(60);
-        int adjustH = S(128);
+        int topH = S(64);
+        int adjustH = S(156);
         int gap = S(6);
 
         _portraitTopBar = new Panel
@@ -70,14 +70,14 @@ internal sealed partial class StyleStudioForm
             Visible = false
         };
 
-        int importBtnW = S(86), onlineBtnW = S(88), btnGap = S(6);
+        int importBtnW = S(88), onlineBtnW = S(90), btnGap = S(6);
         int searchW = w - importBtnW - onlineBtnW - btnGap * 2;
 
         _portraitSearchInput = new TextBox
         {
             BorderStyle = BorderStyle.None,
-            Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi),
-            PlaceholderText = "搜角色/作品（五条悟 / 炭治郎 / 芙莉莲 / 哪吒），回车全网搜 3D 真图…"
+            Font = UiPaintCache.PixelFont(12.0, false, DeviceDpi),
+            PlaceholderText = "搜角色/作品（五条悟 / 炭治郎 / 芙莉莲 / 哪吒），回车全网搜裸眼 3D 真图…"
         };
         _portraitSearchInput.TextChanged += (_, _) =>
         {
@@ -121,17 +121,17 @@ internal sealed partial class StyleStudioForm
 
         _portraitOnlineSearchBtn = MakeFlatButton("◎ 全网搜图", primary: true);
         _portraitOnlineSearchBtn.Bounds = new Rectangle(searchW + btnGap, 0, onlineBtnW, S(28));
-        _portraitOnlineSearchBtn.Font = UiPaintCache.PixelFont(10.6, true, DeviceDpi);
+        _portraitOnlineSearchBtn.Font = UiPaintCache.PixelFont(11.8, true, DeviceDpi);
         _portraitOnlineSearchBtn.Click += (_, _) => _ = TriggerOnlinePortraitSearchAsync();
 
         _portraitImportLocalBtn = MakeFlatButton("+ 导入本地");
         _portraitImportLocalBtn.Bounds = new Rectangle(_portraitOnlineSearchBtn.Right + btnGap, 0, importBtnW, S(28));
-        _portraitImportLocalBtn.Font = UiPaintCache.PixelFont(10.6, true, DeviceDpi);
+        _portraitImportLocalBtn.Font = UiPaintCache.PixelFont(11.8, true, DeviceDpi);
         _portraitImportLocalBtn.Click += (_, _) => ImportLocalPortraitFromDialog();
 
         _portraitCatStrip = new UiCanvasPanel
         {
-            Bounds = new Rectangle(0, S(34), w, S(24)),
+            Bounds = new Rectangle(0, S(34), w, S(28)),
             Cursor = Cursors.Hand,
             BackColor = Palette.Surface
         };
@@ -194,10 +194,10 @@ internal sealed partial class StyleStudioForm
 
         int ap = S(8), aw = w - ap * 2;
 
-        // Row 1 (y = 22): 4 clickable 3D mode pills (水晶球 3D / 手办破框 3D / 全息幻影 3D / 景深浮雕 3D)
+        // Row 1-2 (y = 24..74): Flagship Hero row (裸眼 3D · 功德神环) + 4 preserved classic 3D modes
         _portrait3DStyleStrip = new UiCanvasPanel
         {
-            Bounds = new Rectangle(ap, S(22), aw, S(23)),
+            Bounds = new Rectangle(ap, S(24), aw, S(50)),
             Cursor = Cursors.Hand,
             BackColor = Palette.CardBackground
         };
@@ -255,41 +255,41 @@ internal sealed partial class StyleStudioForm
             }
         };
 
-        // Row 2 (y = 50): 4 compact sliders (3D立体度 / 画面缩放 / 左右偏移 / 上下偏移)
+        // Row 3 (y = 78): 4 compact crisp ClearType sliders (3D立体度 / 画面缩放 / 左右偏移 / 上下偏移)
         int slGap = S(5), slW = (aw - slGap * 3) / 4;
-        _portrait3DDepthSlider = new UiFineSlider("3D立体度", 0, 100, 88, "%",
-            () => _recipe.Portrait3DDepth ?? 88,
+        _portrait3DDepthSlider = new UiFineSlider("3D立体度", 0, 100, 90, "%",
+            () => _recipe.Portrait3DDepth ?? 90,
             (v, fin) => MutatePortraitFraming(r => r.Portrait3DDepth = v, fin),
             () => Palette, () => CornerStyle, DeviceDpi)
-        { Bounds = new Rectangle(ap, S(50), slW, S(30)) };
+        { Bounds = new Rectangle(ap, S(78), slW, S(32)) };
 
         _portraitZoomSlider = new UiFineSlider("缩放", 80, 180, 100, "%",
             () => _recipe.PortraitZoom ?? 100,
             (v, fin) => MutatePortraitFraming(r => r.PortraitZoom = v, fin),
             () => Palette, () => CornerStyle, DeviceDpi)
-        { Bounds = new Rectangle(ap + slW + slGap, S(50), slW, S(30)) };
+        { Bounds = new Rectangle(ap + slW + slGap, S(78), slW, S(32)) };
 
         _portraitOffXSlider = new UiFineSlider("左右", -45, 45, 0, "%",
             () => _recipe.PortraitOffsetX ?? 0,
             (v, fin) => MutatePortraitFraming(r => r.PortraitOffsetX = v, fin),
             () => Palette, () => CornerStyle, DeviceDpi)
-        { Bounds = new Rectangle(ap + (slW + slGap) * 2, S(50), slW, S(30)) };
+        { Bounds = new Rectangle(ap + (slW + slGap) * 2, S(78), slW, S(32)) };
 
         _portraitOffYSlider = new UiFineSlider("上下", -45, 45, 0, "%",
             () => _recipe.PortraitOffsetY ?? 0,
             (v, fin) => MutatePortraitFraming(r => r.PortraitOffsetY = v, fin),
             () => Palette, () => CornerStyle, DeviceDpi)
-        { Bounds = new Rectangle(ap + (slW + slGap) * 3, S(50), aw - (slW + slGap) * 3, S(30)) };
+        { Bounds = new Rectangle(ap + (slW + slGap) * 3, S(78), aw - (slW + slGap) * 3, S(32)) };
 
         _portraitShowChipCheck = new CheckBox
         {
             Text = "底部%",
             Checked = _recipe.ShowQuotaChip,
             AutoSize = true,
-            Font = UiPaintCache.PixelFont(9.6, false, DeviceDpi),
+            Font = UiPaintCache.PixelFont(11.5, false, DeviceDpi),
             ForeColor = Palette.TextSecondary,
             BackColor = Palette.CardBackground,
-            Location = new Point(w - S(132), S(3))
+            Location = new Point(w - S(138), S(2))
         };
         _portraitShowChipCheck.CheckedChanged += (_, _) =>
         {
@@ -301,14 +301,14 @@ internal sealed partial class StyleStudioForm
         };
 
         _portraitResetCropBtn = MakeFlatButton("重置3D");
-        _portraitResetCropBtn.Bounds = new Rectangle(w - S(64), S(2), S(56), S(18));
-        _portraitResetCropBtn.Font = UiPaintCache.PixelFont(9.2, false, DeviceDpi);
+        _portraitResetCropBtn.Bounds = new Rectangle(w - S(68), S(2), S(60), S(20));
+        _portraitResetCropBtn.Font = UiPaintCache.PixelFont(11.2, false, DeviceDpi);
         _portraitResetCropBtn.Click += (_, _) => ResetPortraitFraming();
 
-        // Row 3 (y = 85): Quick Ring styles + Ring swatches
+        // Row 4 (y = 113): Quick Ring styles + Halo/Ring color swatches
         _portraitRingStrip = new UiCanvasPanel
         {
-            Bounds = new Rectangle(ap, S(85), aw, S(38)),
+            Bounds = new Rectangle(ap, S(113), aw, S(40)),
             Cursor = Cursors.Hand,
             BackColor = Palette.CardBackground
         };
@@ -409,13 +409,13 @@ internal sealed partial class StyleStudioForm
         _recipe.PortraitZoom = 100;
         _recipe.PortraitOffsetX = 0;
         _recipe.PortraitOffsetY = 0;
-        _recipe.Portrait3DDepth = 88;
-        _recipe.Portrait3DStyle = AvatarPortrait3DStyle.CrystalSphere3D;
+        _recipe.Portrait3DDepth = 90;
+        _recipe.Portrait3DStyle = AvatarPortrait3DStyle.NakedEyeHalo3D;
         ApplyRecipeMutation(commitImmediately: true);
         SyncCodeBoxOnly();
         RefreshPortraitGallerySelections();
         RefreshPortraitAdjustControls();
-        SetCodeStatus("已重置 3D 立体度与构图参数（水晶球 3D · 88%）", isError: false);
+        SetCodeStatus("已重置 3D 立体度与构图参数（裸眼 3D 功德神环 · 90%）", isError: false);
     }
 
     private void PaintPortrait3DStyleStrip(Graphics g, Rectangle rect)
@@ -425,22 +425,49 @@ internal sealed partial class StyleStudioForm
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
         var styles = AnimePortrait3DEngine.Styles;
-        int gap = S(5);
-        int cellW = (rect.Width - gap * (styles.Length - 1)) / styles.Length;
-        var current = _recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D;
+        var current = _recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D;
 
-        for (int i = 0; i < styles.Length; i++)
+        // Row 1 (full-width hero flagship): ❖ 裸眼 3D · 背后功德神环（主推）
+        int row1H = S(24);
+        int rowGap = S(4);
+        int row2Y = row1H + rowGap;
+        int row2H = Math.Max(S(20), rect.Height - row2Y - 1);
+
+        if (styles.Length > 0)
         {
-            var r = new Rectangle(i * (cellW + gap), 0, i == styles.Length - 1 ? rect.Width - i * (cellW + gap) : cellW, rect.Height - 1);
-            _portrait3DStyleRects[i] = r;
-            bool sel = styles[i].Style == current;
-            bool hov = i == _hoveredPortrait3DStyleIdx;
-            var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.CardHover : Palette.Surface);
-            var bd = sel ? Palette.AccentAntigravity : (hov ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.55f) : Palette.Border);
-            UiPaintCache.DrawRounded(g, r, bg, bd, S(8));
-            UiTypography.DrawCrispText(g, styles[i].Label, UiPaintCache.ExactPixelFont(9.8, sel || hov, DeviceDpi), r,
-                sel ? Color.White : Palette.TextPrimary, Color.Transparent,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            var heroR = new Rectangle(0, 0, rect.Width - 1, row1H);
+            _portrait3DStyleRects[0] = heroR;
+            bool sel = styles[0].Style == current;
+            bool hov = _hoveredPortrait3DStyleIdx == 0;
+            var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.GetSoftTint(Palette.AccentAntigravity) : Palette.Surface);
+            var bd = sel ? Palette.AccentAntigravity : UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, hov ? 0.85f : 0.48f);
+            UiPaintCache.DrawRounded(g, heroR, bg, bd, S(8), sel ? 1.4f : 1.15f);
+            var heroLabel = "❖ 裸眼 3D · 背后功德神环（主推 · 2.5D 景深视差 + 双层悬浮光环额度）";
+            UiTypography.DrawCrispText(g, heroLabel, UiPaintCache.PixelFont(12.0, true, DeviceDpi), heroR,
+                sel ? Color.White : Palette.AccentAntigravity, bg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+
+        // Row 2: 4 preserved classic 3D orb styles side-by-side
+        int classicCount = Math.Max(0, styles.Length - 1);
+        if (classicCount > 0)
+        {
+            int gap = S(5);
+            int cellW = (rect.Width - gap * (classicCount - 1)) / classicCount;
+            for (int c = 0; c < classicCount; c++)
+            {
+                int i = c + 1;
+                var r = new Rectangle(c * (cellW + gap), row2Y, c == classicCount - 1 ? rect.Width - 1 - c * (cellW + gap) : cellW, row2H);
+                _portrait3DStyleRects[i] = r;
+                bool sel = styles[i].Style == current;
+                bool hov = i == _hoveredPortrait3DStyleIdx;
+                var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.CardHover : Palette.Surface);
+                var bd = sel ? Palette.AccentAntigravity : (hov ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.55f) : Palette.Border);
+                UiPaintCache.DrawRounded(g, r, bg, bd, S(7));
+                UiTypography.DrawCrispText(g, styles[i].Label, UiPaintCache.ExactPixelFont(11.5, sel || hov, DeviceDpi), r,
+                    sel ? Color.White : Palette.TextPrimary, bg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
         }
     }
 
@@ -458,16 +485,16 @@ internal sealed partial class StyleStudioForm
 
         for (int i = 0; i < total; i++)
         {
-            var r = new Rectangle(i * (cellW + gap), 0, i == total - 1 ? rect.Width - i * (cellW + gap) : cellW, rect.Height - 1);
+            var r = new Rectangle(i * (cellW + gap), 0, i == total - 1 ? rect.Width - 1 - i * (cellW + gap) : cellW, rect.Height - 1);
             _portraitCatRects[i] = r;
             bool sel = i == cats.Length ? _showingOnlineResults : (!_showingOnlineResults && cats[i].Category == _selectedPortraitCategory);
             bool hov = i == _hoveredPortraitCatIdx;
             var label = i == cats.Length ? $"全网结果({_onlineSearchResults.Count})" : cats[i].Label;
             var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.CardHover : Palette.CardBackground);
             var bd = sel ? Palette.AccentAntigravity : (hov ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.5f) : Palette.Border);
-            UiPaintCache.DrawRounded(g, r, bg, bd, Math.Min(S(11), r.Height / 2));
-            UiTypography.DrawCrispText(g, label, UiPaintCache.ExactPixelFont(10.2, sel || hov, DeviceDpi), r,
-                sel ? Color.White : Palette.TextPrimary, Color.Transparent,
+            UiPaintCache.DrawRounded(g, r, bg, bd, Math.Min(S(12), r.Height / 2));
+            UiTypography.DrawCrispText(g, label, UiPaintCache.PixelFont(11.8, sel || hov, DeviceDpi), r,
+                sel ? Color.White : Palette.TextPrimary, bg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
     }
@@ -478,8 +505,8 @@ internal sealed partial class StyleStudioForm
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         UiPaintCache.DrawRounded(g, new Rectangle(0, 0, rect.Width - 1, rect.Height - 1), Palette.CardBackground, Palette.Border, CardR);
-        UiTypography.DrawCrispText(g, "★ 3D 立体模式与景深微调（悬停可实时预览 · 鼠标可 3D 旋转）", UiPaintCache.ExactPixelFont(10.2, true, DeviceDpi),
-            new Rectangle(S(10), S(3), rect.Width - S(150), S(16)), Palette.TextPrimary, Color.Transparent,
+        UiTypography.DrawCrispText(g, "★ 裸眼 3D / 4D 模式与景深微调（悬停实时预览 · 鼠标 3D 视差）", UiPaintCache.PixelFont(11.8, true, DeviceDpi),
+            new Rectangle(S(10), S(3), rect.Width - S(156), S(18)), Palette.TextPrimary, Palette.CardBackground,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
@@ -491,25 +518,25 @@ internal sealed partial class StyleStudioForm
 
         int count = PortraitQuickRings.Length;
         int gap = S(4);
-        int pillH = S(18);
+        int pillH = S(20);
         int pillW = (rect.Width - gap * (count - 1)) / count;
         for (int i = 0; i < count; i++)
         {
-            var pr = new Rectangle(i * (pillW + gap), 0, i == count - 1 ? rect.Width - i * (pillW + gap) : pillW, pillH);
+            var pr = new Rectangle(i * (pillW + gap), 0, i == count - 1 ? rect.Width - 1 - i * (pillW + gap) : pillW, pillH);
             _portraitRingPillRects[i] = pr;
             bool sel = _recipe.RingStyle == PortraitQuickRings[i].Style;
             bool hov = i == _hoveredPortraitRingIdx;
             var bg = sel ? Palette.AccentAntigravity : (hov ? Palette.CardHover : Palette.Surface);
             var bd = sel ? Palette.AccentAntigravity : Palette.Border;
             UiPaintCache.DrawRounded(g, pr, bg, bd, S(7));
-            UiTypography.DrawCrispText(g, PortraitQuickRings[i].Label, UiPaintCache.ExactPixelFont(9.2, sel || hov, DeviceDpi), pr,
-                sel ? Color.White : Palette.TextPrimary, Color.Transparent,
+            UiTypography.DrawCrispText(g, PortraitQuickRings[i].Label, UiPaintCache.ExactPixelFont(11.2, sel || hov, DeviceDpi), pr,
+                sel ? Color.White : Palette.TextPrimary, bg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
 
-        int dotY = S(22);
-        UiTypography.DrawCrispText(g, "3D 光环色", UiPaintCache.ExactPixelFont(9.4, false, DeviceDpi),
-            new Rectangle(0, dotY, S(56), S(16)), Palette.TextSecondary, Color.Transparent,
+        int dotY = S(23);
+        UiTypography.DrawCrispText(g, "光环配色", UiPaintCache.ExactPixelFont(11.5, false, DeviceDpi),
+            new Rectangle(0, dotY, S(56), S(17)), Palette.TextSecondary, Palette.CardBackground,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         int dotD = S(14), dotGap = S(8), startX = S(60);
@@ -529,8 +556,8 @@ internal sealed partial class StyleStudioForm
         var hintX = startX + PortraitRingSwatches.Length * (dotD + dotGap) + S(8);
         if (rect.Width - hintX > S(90))
         {
-            UiTypography.DrawCrispText(g, "全 56 款官方原画 + 全网搜图自动 3D 化", UiPaintCache.ExactPixelFont(9.1, false, DeviceDpi),
-                new Rectangle(hintX, dotY, rect.Width - hintX, S(16)), Palette.TextSecondary, Color.Transparent,
+            UiTypography.DrawCrispText(g, "全 56 款官方原画 + 背后神环 3D 化", UiPaintCache.ExactPixelFont(11.2, false, DeviceDpi),
+                new Rectangle(hintX, dotY, rect.Width - hintX, S(17)), Palette.TextSecondary, Palette.CardBackground,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
     }
@@ -566,7 +593,7 @@ internal sealed partial class StyleStudioForm
     private int BuildBuiltinPortraitGalleryView(int w, int y)
     {
         var entries = AnimePortraitLibrary.FilterBuiltins(_selectedPortraitCategory, _portraitSearchQuery);
-        var active3DLabel = AnimePortrait3DEngine.Styles.FirstOrDefault(s => s.Style == (_recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D)).Label ?? "✦ 水晶球 3D";
+        var active3DLabel = AnimePortrait3DEngine.Styles.FirstOrDefault(s => s.Style == (_recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D)).Label ?? "❖ 裸眼 3D · 功德神环";
         var headerText = entries.Count == AnimePortraitLibrary.BuiltinEntries.Count
             ? $"3D 动漫真人官方图鉴（{entries.Count} 位 · 当前：{active3DLabel} · 悬停实时 3D 互动）"
             : $"匹配 {entries.Count} / {AnimePortraitLibrary.BuiltinEntries.Count} 位 3D 动漫真人（点右侧「全网搜图」可查任意角色）";
@@ -574,7 +601,7 @@ internal sealed partial class StyleStudioForm
         var hdr = new Label
         {
             Text = headerText,
-            Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi),
+            Font = UiPaintCache.PixelFont(12.0, true, DeviceDpi),
             ForeColor = Palette.TextPrimary,
             AutoSize = true,
             UseMnemonic = false,
@@ -582,14 +609,14 @@ internal sealed partial class StyleStudioForm
         };
         _portraitGalleryHeaderLabel = hdr;
         _rightPortraitScroll.Controls.Add(hdr);
-        y += S(22);
+        y += S(23);
 
         if (entries.Count == 0)
         {
             var emptyLbl = new Label
             {
-                Text = $"内置图鉴暂无「{_portraitSearchQuery}」，点击上方「◎ 全网搜图」即可实时获取官方原画并自动生成 3D 立体球！",
-                Font = UiPaintCache.PixelFont(10.4, false, DeviceDpi),
+                Text = $"内置图鉴暂无「{_portraitSearchQuery}」，点击上方「◎ 全网搜图」即可实时获取官方原画并自动生成裸眼 3D 神环！",
+                Font = UiPaintCache.PixelFont(11.8, false, DeviceDpi),
                 ForeColor = Palette.TextSecondary,
                 Bounds = new Rectangle(0, y, w, S(36))
             };
@@ -599,7 +626,7 @@ internal sealed partial class StyleStudioForm
 
         int cols = 4, gap = S(8);
         int cw = (w - gap * (cols - 1)) / cols;
-        int ch = S(124);
+        int ch = S(132);
 
         for (int i = 0; i < entries.Count; i++)
         {
@@ -617,8 +644,8 @@ internal sealed partial class StyleStudioForm
             AvatarRecipe BuildLiveCardRecipe()
             {
                 var r = AnimePortraitLibrary.CreateRecipeFromBuiltin(entry);
-                r.Portrait3DStyle = _recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D;
-                r.Portrait3DDepth = _recipe.Portrait3DDepth ?? 88;
+                r.Portrait3DStyle = _recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D;
+                r.Portrait3DDepth = _recipe.Portrait3DDepth ?? 90;
                 return r;
             }
 
@@ -661,21 +688,21 @@ internal sealed partial class StyleStudioForm
                 UiPaintCache.DrawRounded(g, new Rectangle(0, 0, card.Width - 1, card.Height - 1), bg, bd, CardR, sel ? 1.8f : 1f);
 
                 var cardRecipe = BuildLiveCardRecipe();
-                var orbD = S(72);
-                var orbRect = new RectangleF((card.Width - orbD) / 2f, S(12), orbD, orbD);
+                var orbD = S(68);
+                var orbRect = new RectangleF((card.Width - orbD) / 2f, S(16), orbD, orbD);
                 AvatarRenderer.PaintAvatarOrb(g, orbRect, cardRecipe, 86, "", Palette.AccentAntigravity, Palette,
                     healthy: true, busy: false, hovered: sel || hovered, dpi: DeviceDpi, hoverT: hovered ? 0.85f : 0f,
                     showOuterRing: true, appDataRoot: _appDataOverride, preferPortraitThumb: true,
                     tiltX: cardTiltX, tiltY: cardTiltY);
 
-                UiTypography.DrawCrispText(g, entry.Name, UiPaintCache.ExactPixelFont(10.6, sel || hovered, DeviceDpi),
-                    new Rectangle(S(4), card.Height - S(34), card.Width - S(8), S(16)),
-                    sel ? Palette.AccentAntigravity : Palette.TextPrimary, Color.Transparent,
+                UiTypography.DrawCrispText(g, entry.Name, UiPaintCache.PixelFont(12.0, sel || hovered, DeviceDpi),
+                    new Rectangle(S(4), card.Height - S(38), card.Width - S(8), S(18)),
+                    sel ? Palette.AccentAntigravity : Palette.TextPrimary, bg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-                UiTypography.DrawCrispText(g, entry.Series, UiPaintCache.ExactPixelFont(9.0, false, DeviceDpi),
-                    new Rectangle(S(4), card.Height - S(18), card.Width - S(8), S(14)),
-                    Palette.TextSecondary, Color.Transparent,
+                UiTypography.DrawCrispText(g, entry.Series, UiPaintCache.ExactPixelFont(11.2, false, DeviceDpi),
+                    new Rectangle(S(4), card.Height - S(20), card.Width - S(8), S(16)),
+                    Palette.TextSecondary, bg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             };
             card.Click += (_, _) =>
@@ -786,9 +813,10 @@ internal sealed partial class StyleStudioForm
                         () => { if (!IsDisposed && !card.IsDisposed && card.IsHandleCreated) BeginInvoke(() => { if (!card.IsDisposed) card.Invalidate(); }); });
                     if (!drawn)
                     {
-                        g.FillEllipse(UiPaintCache.Brush(Palette.GetSoftTint(Palette.AccentAntigravity)), orbRect);
-                        UiTypography.DrawCrispText(g, "加载中", UiPaintCache.ExactPixelFont(9.0, false, DeviceDpi),
-                            Rectangle.Round(orbRect), Palette.TextSecondary, Color.Transparent,
+                        var phBg = Palette.GetSoftTint(Palette.AccentAntigravity);
+                        g.FillEllipse(UiPaintCache.Brush(phBg), orbRect);
+                        UiTypography.DrawCrispText(g, "加载中", UiPaintCache.ExactPixelFont(11.2, false, DeviceDpi),
+                            Rectangle.Round(orbRect), Palette.TextSecondary, phBg,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                     }
                     else
@@ -802,14 +830,14 @@ internal sealed partial class StyleStudioForm
                 }
                 g.DrawEllipse(UiPaintCache.Pen(sel ? Palette.AccentAntigravity : Palette.Border, sel ? 2.0f : 1.2f), orbRect);
 
-                UiTypography.DrawCrispText(g, item.Name, UiPaintCache.ExactPixelFont(10.4, sel || hovered, DeviceDpi),
-                    new Rectangle(S(4), card.Height - S(36), card.Width - S(8), S(16)),
-                    sel ? Palette.AccentAntigravity : Palette.TextPrimary, Color.Transparent,
+                UiTypography.DrawCrispText(g, item.Name, UiPaintCache.PixelFont(12.0, sel || hovered, DeviceDpi),
+                    new Rectangle(S(4), card.Height - S(38), card.Width - S(8), S(18)),
+                    sel ? Palette.AccentAntigravity : Palette.TextPrimary, bg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-                UiTypography.DrawCrispText(g, $"{item.SourceTag} · {item.Series}", UiPaintCache.ExactPixelFont(8.8, false, DeviceDpi),
-                    new Rectangle(S(4), card.Height - S(19), card.Width - S(8), S(14)),
-                    Palette.TextSecondary, Color.Transparent,
+                UiTypography.DrawCrispText(g, $"{item.SourceTag} · {item.Series}", UiPaintCache.ExactPixelFont(11.0, false, DeviceDpi),
+                    new Rectangle(S(4), card.Height - S(20), card.Width - S(8), S(16)),
+                    Palette.TextSecondary, bg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             };
             card.Click += async (_, _) => await ApplyOnlinePortraitSelectionAsync(item);
@@ -911,8 +939,8 @@ internal sealed partial class StyleStudioForm
             _recipe.PortraitZoom = 100;
             _recipe.PortraitOffsetX = 0;
             _recipe.PortraitOffsetY = 0;
-            _recipe.Portrait3DStyle ??= AvatarPortrait3DStyle.CrystalSphere3D;
-            _recipe.Portrait3DDepth ??= 88;
+            _recipe.Portrait3DStyle ??= AvatarPortrait3DStyle.NakedEyeHalo3D;
+            _recipe.Portrait3DDepth ??= 90;
             _recipe.ShowQuotaChip = true;
             ApplyRecipeMutation(commitImmediately: true);
             SyncCodeBoxAndName();
@@ -931,7 +959,7 @@ internal sealed partial class StyleStudioForm
         if (_portraitGalleryHeaderLabel is not null && !_portraitGalleryHeaderLabel.IsDisposed && !_showingOnlineResults)
         {
             var entries = AnimePortraitLibrary.FilterBuiltins(_selectedPortraitCategory, _portraitSearchQuery);
-            var active3DLabel = AnimePortrait3DEngine.Styles.FirstOrDefault(s => s.Style == (_recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.CrystalSphere3D)).Label ?? "✦ 水晶球 3D";
+            var active3DLabel = AnimePortrait3DEngine.Styles.FirstOrDefault(s => s.Style == (_recipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D)).Label ?? "❖ 裸眼 3D · 功德神环";
             _portraitGalleryHeaderLabel.Text = entries.Count == AnimePortraitLibrary.BuiltinEntries.Count
                 ? $"3D 动漫真人官方图鉴（{entries.Count} 位 · 当前：{active3DLabel} · 悬停实时 3D 互动）"
                 : $"匹配 {entries.Count} / {AnimePortraitLibrary.BuiltinEntries.Count} 位 3D 动漫真人 · 当前：{active3DLabel}";

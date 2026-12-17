@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.1
+# ⚡ FTC Switcher v3.3
 
 **面向 Windows 的全能 AI 编程工作台伴侣**  
-OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能防误切 · 谷歌云跨机全资产同步 · Orca 风格手机远程控制台 · 734 部件卡通捏脸 &amp; 56 款 3D 动漫真人工坊 · 原位 OCR 截图翻译贴图
+OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功德神环活体伴侣（300Hz+ / <10MB 内存）· 6 扇区毛玻璃轮盘 · 全平台 Context Beam 交接 · 截图即诊 AI 速解 · AI 编程战报卡片 · 样式工坊社区精选广场
 
-[![Version](https://img.shields.io/badge/Version-3.2.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.3.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)
@@ -29,9 +29,21 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 
 <div align="center">
 
-<img src="docs/preview-avatar-studio.png" alt="734 部件卡通捏脸与 3D 动漫真人样式工坊" width="760" />
+<img src="docs/preview-avatar-studio.png" alt="734 部件卡通捏脸与裸眼 3D 功德神环样式工坊" width="760" />
 
-*捏脸与 3D 动漫真人样式工坊：卡通捏脸 / 3D 动漫真人（56 款官方原画 + 全网搜图）/ 软件主题三板块*
+*样式工坊：卡通捏脸 / 裸眼 3D 功德神环动漫真人（56 款官方原画 + 全网搜图）/ 社区精选广场 / 软件主题四板块*
+
+<br/>
+
+| 🎯 6 扇区毛玻璃轮盘 &amp; 活体 AI 伴侣气泡 | 🏆 AI 编程战报卡片（一键复制/保存 PNG） |
+| :---: | :---: |
+| <img src="docs/preview-radial-companion.png" alt="6 扇区毛玻璃轮盘与活体伴侣状态气泡" width="430" /> | <img src="docs/preview-battle-card.png" alt="AI 编程战报卡片与 GitHub 活跃热力图" width="430" /> |
+
+<br/>
+
+<img src="docs/preview-community-plaza.png" alt="样式工坊社区精选一键抄作业广场" width="760" />
+
+*社区精选广场：内置 24 套高颜值整套皮肤（3D 功德神环 + 主题配色 + 圆角），支持一键抄作业与社区同步*
 
 <br/>
 
