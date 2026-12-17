@@ -805,8 +805,10 @@ internal static class CloudSyncAndStartupTests
         Assert(enA.Ok, enA.Message);
 
         var cfgA = CloudSyncConfig.Load(devAApp.Root);
+        Assert(!cfgA.SyncAntigravityAccounts, "默认应关闭反重力令牌跨设备同步以防多 IP 复用风险");
         cfgA.MaxSingleFileMb = 5;
         cfgA.SyncAccounts = true;
+        cfgA.SyncAntigravityAccounts = true; // explicit opt-in for E2E account sync test
         cfgA.TrySave(devAApp.Root);
 
         var r1 = CloudSyncEngine.SyncAsync(CloudSyncDirection.Auto, "manual", null, CancellationToken.None, devAApp.Root, devAHome.Root, cloud).GetAwaiter().GetResult();
@@ -830,7 +832,10 @@ internal static class CloudSyncAndStartupTests
         Assert(r1Again.Success, r1Again.Message);
         AssertEq(0, r1Again.UploadedCount);
 
-        // Device B signs into main Google account -> unlocks passphrase -> auto-pulls ALL Codex & Antigravity accounts!
+        // Device B signs into main Google account -> unlocks passphrase -> opts into Antigravity account restore -> auto-pulls ALL Codex & Antigravity accounts!
+        var cfgB = CloudSyncConfig.Load(devBApp.Root);
+        cfgB.SyncAntigravityAccounts = true;
+        cfgB.TrySave(devBApp.Root);
         var unlockB = CloudSyncEngine.UnlockPassphraseAsync("SyncPass#2026", CancellationToken.None, devBApp.Root, cloud).GetAwaiter().GetResult();
         Assert(unlockB.Ok, unlockB.Message);
 
@@ -1056,14 +1061,15 @@ internal static class CloudSyncAndStartupTests
 
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(srv.LocalUrl) };
 
-        // 1. HTML contains Orca upgraded components (Fleet Drawer, Markdown, Terminal, Interactive Diff Review, Cloud Sync)
+        // 1. Emergency fallback HTML contains minimal controls + Android flagship deep link + Cloud Sync
         var html = http.GetStringAsync("/").GetAwaiter().GetResult();
-        Assert(html.Contains("fleetDrawerBg", StringComparison.Ordinal), "手机端 HTML 应包含 Orca 侧滑舰队抽屉");
-        Assert(html.Contains("renderMarkdown", StringComparison.Ordinal), "手机端 HTML 应包含 Markdown 渲染器");
-        Assert(html.Contains("sendReviewBatch", StringComparison.Ordinal), "手机端 HTML 应包含 Orca 逐行 Diff 批量批注发送");
-        Assert(html.Contains("/api/cloud/sync", StringComparison.Ordinal), "手机端 HTML 应包含一键谷歌云同步");
+        Assert(html.Contains("FTC Switcher", StringComparison.Ordinal), "应急页应包含 FTC Switcher 标题");
+        Assert(html.Contains("ftcremote://", StringComparison.Ordinal), "应急页应引导拉起 Android 旗舰客户端");
+        Assert(html.Contains("/api/ag/switch-next", StringComparison.Ordinal), "应急页应保留一键应急切号");
+        Assert(html.Contains("/api/cloud/sync", StringComparison.Ordinal), "应急页应保留一键谷歌云同步");
+        Assert(html.Length < 12_000, $"极简应急 HTML 应足够轻量化 (<12KB)，实际 {html.Length} chars");
 
-        // 2. Pair & check /api/state exposes cloudSync + version 2.3.0
+        // 2. Pair & check /api/state exposes cloudSync + protocol version 3.4.0
         var pairResp = http.PostAsync("/api/pair", new StringContent(JsonSerializer.Serialize(new { code = srv.PairingPin, deviceName = "TestPhone" }), Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
         var pairDoc = JsonDocument.Parse(pairResp.Content.ReadAsStringAsync().GetAwaiter().GetResult());
         var tok = pairDoc.RootElement.GetProperty("token").GetString()!;
@@ -1072,7 +1078,7 @@ internal static class CloudSyncAndStartupTests
         var stateJson = http.GetStringAsync("/api/state").GetAwaiter().GetResult();
         using (var stDoc = JsonDocument.Parse(stateJson))
         {
-            AssertEq("3.2.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
+            AssertEq("3.4.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
             Assert(stDoc.RootElement.TryGetProperty("cloudSync", out _), "/api/state 应包含 cloudSync 状态段");
         }
 

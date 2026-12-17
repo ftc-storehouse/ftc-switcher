@@ -60,6 +60,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private DateTime _lastModeOrAccountSwitchUtc;
     private DateTime _lastAutoFailoverUtc = DateTime.MinValue, _lastAgAutoFailoverUtc = DateTime.MinValue;
+    private DateTime _lastQuotaAlertUtc = DateTime.MinValue, _lastAgQuotaAlertUtc = DateTime.MinValue;
     private DateTime _lastLiveQuotaProbeUtc = DateTime.MinValue, _lastAgLiveQuotaProbeUtc = DateTime.MinValue, _lastAgKeepAliveUtc = DateTime.MinValue;
     private DateTime _lastGeminiRelayAutoOpenUtc = DateTime.MinValue;
     private bool _isSwitching;
@@ -110,6 +111,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             new ToolStripSeparator(),
             _agAccountsSubMenu,
             _codexAccountsSubMenu,
+            LazySubMenu("🛡 刷新与防封策略", PopulateQuotaPolicyMenuItems),
             new ToolStripSeparator(),
             MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog),
             _toggleBadgeStyleMenuItem,
@@ -174,12 +176,38 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _statusPollTimer = new System.Windows.Forms.Timer { Interval = 20000 };
         _statusPollTimer.Tick += async (_, _) =>
         {
-            var probeCx = _codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount
-                && (_codexStatus.ActiveQuota is null || DateTime.UtcNow - _lastLiveQuotaProbeUtc >= TimeSpan.FromMinutes(2));
-            var probeAg = _agStatus?.ActiveAccount is not null
-                && (_agStatus.ActiveQuota is null || DateTime.UtcNow - _lastAgLiveQuotaProbeUtc >= TimeSpan.FromMinutes(2));
-            await RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: probeCx, probeAgQuotaLive: probeAg);
-            if (DateTime.UtcNow - _lastAgKeepAliveUtc >= TimeSpan.FromMinutes(8))
+            var cxKey = _codexStatus?.Account.SelectedAccountKey ?? _settings.SelectedChatGptAccountKey ?? "active";
+            var cxDec = _codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount
+                ? QuotaRequestGuard.EvaluateAutoPoll(
+                    "codex", cxKey, _settings,
+                    isClientRunning: _codexStatus.IsDesktopRunning,
+                    lastSampledUtc: _codexStatus.ActiveQuota?.SampledAtUtc,
+                    isExhausted: _codexStatus.ActiveQuota?.IsQuotaExhausted == true,
+                    nextResetUnix: _codexStatus.ActiveQuota?.FiveHourResetsAtUnix ?? _codexStatus.ActiveQuota?.WeeklyResetsAtUnix,
+                    isAccountLocked: _codexStatus.Account.IsExpired,
+                    lockReason: _codexStatus.Account.IsExpired ? "令牌已过期" : null)
+                : new QuotaGuardDecision(false, QuotaGuardBlockReason.PassiveOnlyMode);
+
+            var agAcc = _agStatus?.ActiveAccount;
+            var agDec = agAcc is not null
+                ? QuotaRequestGuard.EvaluateAutoPoll(
+                    "antigravity", agAcc.AccountKey, _settings,
+                    isClientRunning: _agStatus!.IsDesktopRunning,
+                    lastSampledUtc: _agStatus.ActiveQuota?.SampledAtUtc ?? agAcc.PersistedQuota?.SampledAtUtc,
+                    isExhausted: _agStatus.ActiveQuota?.IsQuotaExhausted == true,
+                    nextResetUnix: _agStatus.ActiveQuota?.FiveHourResetsAtUnix ?? _agStatus.ActiveQuota?.WeeklyResetsAtUnix,
+                    isAccountLocked: agAcc.IsCircuitLocked,
+                    lockReason: agAcc.EffectiveLockReason)
+                : new QuotaGuardDecision(false, QuotaGuardBlockReason.PassiveOnlyMode);
+
+            await RefreshAllStatusesAsync(
+                probeNetwork: true,
+                probeCodexQuotaLive: cxDec.Allowed,
+                probeAgQuotaLive: agDec.Allowed,
+                isManualProbe: false);
+
+            // Background full-vault token keep-alive is disabled by default (Stage 2: lazy on-demand only).
+            if (_settings.AntigravityBackgroundTokenKeepAlive && DateTime.UtcNow - _lastAgKeepAliveUtc >= TimeSpan.FromMinutes(30))
             {
                 _lastAgKeepAliveUtc = DateTime.UtcNow;
                 _ = KeepAntigravityVaultTokensFreshInBackgroundAsync();
@@ -188,20 +216,23 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _statusPollTimer.Start();
 
         TrackHostWindow();
-        SyncFlyout("正在读取账号与额度…");
+        SyncFlyout("正在读取本地账号与缓存额度…");
         if (openAccountManagerOnStartup)
             _uiContext.Post(_ => { if (Volatile.Read(ref _disposed) == 0) OpenAccountManagerDialog(_settings.LastActiveAppTab == SwitcherAppTarget.Codex ? AccountManagerPlatform.Codex : AccountManagerPlatform.Antigravity); }, null);
         else if (showPanelOnStartup)
             _uiContext.Post(_ => { if (Volatile.Read(ref _disposed) == 0) ShowFlyoutAtBestAnchor(); }, null);
 
-        _ = RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true);
+        // Stage 1: Startup reads local PersistedQuota & Codex rollout logs only (zero automatic network quota probe on boot).
+        _ = RefreshAllStatusesAsync(probeNetwork: false, probeCodexQuotaLive: false, probeAgQuotaLive: false);
         if (showPanelOnStartup) TriggerTokenUsageRefreshInBackground(force: false);
         _ = RunWakePipeServerAsync(_cts.Token);
         if (_settings.MobileRemoteAutoStart)
         {
             var srv = GetOrCreateMobileRemoteServer();
             var (mOk, _) = srv.Start();
-            if (mOk && GeminiRelayService.ResolveCloudflaredExecutable() is not null)
+            if (mOk && !string.IsNullOrWhiteSpace(_settings.MobileRemoteTunnelToken)
+                && !string.IsNullOrWhiteSpace(_settings.MobileRemotePublicBaseUrl)
+                && GeminiRelayService.ResolveCloudflaredExecutable() is not null)
                 srv.StartCloudflareTunnel();
         }
         ScheduleIdleMemoryTrim(showPanelOnStartup ? 8000 : 3200, force: true);
@@ -319,7 +350,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _flyoutForm.RefreshRequested += async (_, _) =>
         {
             TriggerTokenUsageRefreshInBackground(force: true);
-            await RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true);
+            await RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true, isManualProbe: true);
         };
         _flyoutForm.TokenUsageRequested += (_, req) => OpenTokenUsageDialog(req.Source, req.Range);
         _flyoutForm.TokenUsageRangeChanged += (_, range) => OnFlyoutTokenUsageRangeChanged(range);
@@ -516,7 +547,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _attachedBadgeApp == SwitcherAppTarget.Antigravity ? "快速切换反重力账号" : "快速切换 Codex 账号",
             _attachedBadgeApp == SwitcherAppTarget.Antigravity ? PopulateAntigravityAccountMenuItems : PopulateCodexAccountMenuItems);
         _badgeContextMenu.Items.Add(quickSwitch);
-        _badgeContextMenu.Items.Add(MenuItemAsync("🔄 刷新额度", () => RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true)));
+        _badgeContextMenu.Items.Add(MenuItemAsync("🔄 刷新额度", () => RefreshAllStatusesAsync(probeNetwork: true, probeCodexQuotaLive: true, probeAgQuotaLive: true, isManualProbe: true)));
+        _badgeContextMenu.Items.Add(LazySubMenu("🛡 刷新与防封策略", PopulateQuotaPolicyMenuItems));
         _badgeContextMenu.Items.Add(new ToolStripSeparator());
         _badgeContextMenu.Items.Add(MenuItem("☁️ 云同步与我的记忆…", OpenCloudSyncDialog));
         _badgeContextMenu.Items.Add(MenuItem("🧺 桌面晾衣架", () => _screenshotPinManager?.ToggleClothesline()));
@@ -655,7 +687,11 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                         characterName: _settings.CustomAvatar?.Name,
                         accent: _palette.AccentAntigravity);
                     _badgeForm.SetCompanionLiveState(_companionEngine.CurrentState);
-                    if (note.HasValue) ShowCompanionNotification(note.Value);
+                    if (note.HasValue)
+                    {
+                        ShowCompanionNotification(note.Value);
+                        _mobileRemoteServer?.PublishCompanionAlert(note.Value.State, note.Value.Text);
+                    }
                 }, null);
             }
             catch { }
@@ -855,7 +891,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private async Task KeepAntigravityVaultTokensFreshInBackgroundAsync()
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _disposed) != 0 || !_settings.AntigravityBackgroundTokenKeepAlive) return;
         try
         {
             await Task.Run(async () =>
@@ -863,10 +899,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 var records = AntigravityVault.LoadAllRecords(_appDataOverride, includePendingOAuth: false);
                 foreach (var rec in records)
                 {
-                    if (_cts.IsCancellationRequested || rec.IsAccessTokenFresh) continue;
+                    if (_cts.IsCancellationRequested || rec.IsAccessTokenFresh || rec.IsCircuitLocked) continue;
                     if (AntigravityOAuthService.CanRefreshInCurrentEnvironment(rec.OAuthClientKey, _appDataOverride))
                     {
-                        var (tok, _) = await AntigravityOAuthService.RefreshAccessTokenSmartAsync(
+                        var (tok, err) = await AntigravityOAuthService.RefreshAccessTokenSmartAsync(
                             rec.RefreshToken, rec.OAuthClientKey, rec.IdToken, rec.Email, rec.IsGcpTos, _cts.Token, _appDataOverride).ConfigureAwait(false);
                         if (tok is not null)
                         {
@@ -878,6 +914,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                             AntigravityVault.SaveAccount(rec, _appDataOverride);
                             continue;
                         }
+                        if (AntigravityOAuthService.IsPermanentAuthLockError(err))
+                        {
+                            rec.AuthLocked = true;
+                            rec.AuthLockReason = err;
+                            rec.AuthLockedAtUtc = QuotaRequestGuard.UtcNow;
+                            AntigravityVault.SaveAccount(rec, _appDataOverride);
+                            QuotaRequestGuard.RecordHardLock("antigravity", rec.AccountKey, err!);
+                            continue;
+                        }
                     }
                     if (string.IsNullOrWhiteSpace(_appDataOverride))
                         AntigravitySwitchCoordinator.TrySyncFreshTokenFromLocalCockpit(rec, _appDataOverride);
@@ -887,6 +932,80 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         catch { }
     }
 
+    private void PopulateQuotaPolicyMenuItems(ToolStripItemCollection target)
+    {
+        target.Clear();
+        var (lockedCnt, boCnt) = QuotaRequestGuard.GetStatusCounts();
+        var summary = $"模式：{FormatPollMode(_settings.QuotaPollMode)} · 间隔 {_settings.QuotaAutoPollIntervalMinutes}m"
+            + (lockedCnt > 0 || boCnt > 0 ? $" · 熔断 {lockedCnt} / 退避 {boCnt}" : "");
+        target.Add(new ToolStripMenuItem(summary) { Enabled = false });
+        target.Add(new ToolStripSeparator());
+
+        target.Add(MenuItem("低频自动刷新（推荐）", () => SetQuotaPollMode(QuotaPollMode.LowFrequency), _settings.QuotaPollMode == QuotaPollMode.LowFrequency));
+        target.Add(MenuItem("仅被动读本地缓存与日志", () => SetQuotaPollMode(QuotaPollMode.PassiveOnly), _settings.QuotaPollMode == QuotaPollMode.PassiveOnly));
+        target.Add(MenuItem("仅手动刷新（零自动联网）", () => SetQuotaPollMode(QuotaPollMode.ManualOnly), _settings.QuotaPollMode == QuotaPollMode.ManualOnly));
+        target.Add(new ToolStripSeparator());
+
+        foreach (var mins in new[] { 15, 30, 60, 120 })
+        {
+            var m = mins;
+            target.Add(MenuItem(m == 30 ? $"自动刷新间隔：{m} 分钟（推荐）" : $"自动刷新间隔：{m} 分钟", () =>
+            {
+                _settings.QuotaAutoPollIntervalMinutes = m;
+                _settings.TrySave(_appDataOverride);
+                SyncUiFromStatus($"已将自动配额刷新间隔设为 {m} 分钟（叠加 ±15% 抖动）。");
+            }, _settings.QuotaAutoPollIntervalMinutes == m));
+        }
+
+        target.Add(new ToolStripSeparator());
+        target.Add(CheckItem("仅在对应客户端运行时自动刷新", _settings.PollOnlyWhenClientRunning, v =>
+        {
+            _settings.PollOnlyWhenClientRunning = v;
+            _settings.TrySave(_appDataOverride);
+        }));
+        target.Add(CheckItem("优先调用官方 agy CLI 查询活跃额度", _settings.AntigravityPreferOfficialCliQuota, v =>
+        {
+            _settings.AntigravityPreferOfficialCliQuota = v;
+            _settings.TrySave(_appDataOverride);
+        }));
+        target.Add(CheckItem("反重力 0% 自动切号（默认关闭 · 仅提醒）", _settings.AutoFailoverAntigravityOnQuotaZero, v =>
+        {
+            _settings.AutoFailoverAntigravityOnQuotaZero = v;
+            _settings.TrySave(_appDataOverride);
+            SyncUiFromStatus(v ? "已开启反重力自动切号（仅用本地缓存，冷却 ≥15m）。" : "已改为反重力 0% 仅提醒模式。");
+        }));
+        target.Add(CheckItem("Codex 0% 自动切号（默认关闭 · 仅提醒）", _settings.AutoFailoverOnQuotaZero, v =>
+        {
+            _settings.AutoFailoverOnQuotaZero = v;
+            _settings.TrySave(_appDataOverride);
+            SyncUiFromStatus(v ? "已开启 Codex 自动切号（仅用本地缓存，冷却 ≥15m）。" : "已改为 Codex 0% 仅提醒模式。");
+        }));
+
+        if (boCnt > 0)
+        {
+            target.Add(new ToolStripSeparator());
+            target.Add(MenuItem($"清除全部临时限流退避（{boCnt} 个账号）", () =>
+            {
+                QuotaRequestGuard.ClearAllBackoffs();
+                SyncUiFromStatus("已清除所有临时限流退避计时。");
+            }));
+        }
+    }
+
+    private void SetQuotaPollMode(QuotaPollMode mode)
+    {
+        _settings.QuotaPollMode = mode;
+        _settings.TrySave(_appDataOverride);
+        SyncUiFromStatus($"配额刷新模式已切换为：{FormatPollMode(mode)}。");
+    }
+
+    private static string FormatPollMode(QuotaPollMode mode) => mode switch
+    {
+        QuotaPollMode.ManualOnly => "仅手动",
+        QuotaPollMode.PassiveOnly => "仅被动缓存",
+        _ => "低频自动"
+    };
+
     private async Task RefreshInstancesAsync()
     {
         var views = await Task.Run(() => MultiInstanceManager.ListRuntimeViews(_appDataOverride));
@@ -895,7 +1014,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         SyncUiFromStatus();
     }
 
-    private async Task RefreshAllStatusesAsync(bool probeNetwork, bool probeCodexQuotaLive = false, bool probeAgQuotaLive = false, string? feedbackOverride = null)
+    private async Task RefreshAllStatusesAsync(bool probeNetwork, bool probeCodexQuotaLive = false, bool probeAgQuotaLive = false, string? feedbackOverride = null, bool isManualProbe = false)
     {
         if (Volatile.Read(ref _disposed) != 0 || Interlocked.CompareExchange(ref _pollBusy, 1, 0) != 0) return;
         try
@@ -905,8 +1024,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
             var minEventUtc = _lastModeOrAccountSwitchUtc;
             var lastAgSwitch = _settings.LastAntigravitySwitchUtc;
-            var cxTask = Task.Run(() => SwitchCoordinator.QueryStatusAsync(_settings, _codexHomeOverride, _appDataOverride, probeNetwork, probeCodexQuotaLive, minEventUtc, _cts.Token));
-            var agTask = Task.Run(() => AntigravitySwitchCoordinator.QueryStatusAsync(_settings, _antigravityHomeOverride, _appDataOverride, probeQuotaLive: probeAgQuotaLive, checkRealProcesses: true, cancellationToken: _cts.Token));
+            var cxTask = Task.Run(() => SwitchCoordinator.QueryStatusAsync(_settings, _codexHomeOverride, _appDataOverride, probeNetwork, probeCodexQuotaLive, minEventUtc, _cts.Token, isManualProbe));
+            var agTask = Task.Run(() => AntigravitySwitchCoordinator.QueryStatusAsync(_settings, _antigravityHomeOverride, _appDataOverride, probeQuotaLive: probeAgQuotaLive, checkRealProcesses: true, cancellationToken: _cts.Token, isManualProbe: isManualProbe));
             var instTask = Task.Run(() => MultiInstanceManager.ListRuntimeViews(_appDataOverride));
 
             await Task.WhenAll(cxTask, agTask, instTask);
@@ -928,10 +1047,26 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             if (_flyoutForm.Visible || _tokenUsageForm is { IsDisposed: false, Visible: true })
                 TriggerTokenUsageRefreshInBackground(force: false);
 
-            if (_settings.AutoFailoverOnQuotaZero && _codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount && _codexStatus.ActiveQuota?.IsQuotaExhausted == true)
-                _ = TriggerCodexAutoQuotaFailoverAsync(_codexStatus.ActiveQuota);
-            if (_settings.AutoFailoverAntigravityOnQuotaZero && _agStatus?.HasUsableLocalCredential == true && _agStatus.ActiveQuota?.IsQuotaExhausted == true && _agStatus.SavedAccounts.Count > 1)
-                _ = TriggerAntigravityAutoQuotaFailoverAsync(_agStatus.ActiveQuota);
+            if (_codexStatus?.Config.ActiveMode == CodexModeKind.ChatGptAccount && _codexStatus.ActiveQuota?.IsQuotaExhausted == true)
+            {
+                if (_settings.AutoFailoverOnQuotaZero)
+                    _ = TriggerCodexAutoQuotaFailoverAsync(_codexStatus.ActiveQuota);
+                else if (DateTime.UtcNow - _lastQuotaAlertUtc >= TimeSpan.FromMinutes(15))
+                {
+                    _lastQuotaAlertUtc = DateTime.UtcNow;
+                    NotifyBalloon("Codex 额度已耗尽（手动确认模式）", "当前 Codex 账号额度已归零，请点击托盘或面板手动切换备用账号/网关。", ToolTipIcon.Warning, 4500);
+                }
+            }
+            if (_agStatus?.HasUsableLocalCredential == true && _agStatus.ActiveQuota?.IsQuotaExhausted == true)
+            {
+                if (_settings.AutoFailoverAntigravityOnQuotaZero && _agStatus.SavedAccounts.Count > 1)
+                    _ = TriggerAntigravityAutoQuotaFailoverAsync(_agStatus.ActiveQuota);
+                else if (DateTime.UtcNow - _lastAgQuotaAlertUtc >= TimeSpan.FromMinutes(15))
+                {
+                    _lastAgQuotaAlertUtc = DateTime.UtcNow;
+                    NotifyBalloon("反重力额度已耗尽（手动确认模式）", "当前反重力账号额度已归零，建议使用 Gemini 接力台或手动切换账号。", ToolTipIcon.Warning, 4500);
+                }
+            }
 
             if (!_flyoutForm.Visible && !HasOpenSecondaryDialog())
             {
@@ -971,7 +1106,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         if (saved.Count > 0)
         {
-            target.Add(MenuItemAsync("🔄 检测全部反重力账号额度", ProbeAllAntigravityAccountsQuotaAsync));
+            target.Add(MenuItemAsync("🔄 按需串行检测过期账号额度", ProbeAllAntigravityAccountsQuotaAsync));
+            target.Add(LazySubMenu("🛡 刷新与防封策略", PopulateQuotaPolicyMenuItems));
             var multiMenu = new ToolStripMenuItem("🚀 多开指定反重力账号窗口");
             foreach (var acc in saved) { var k = acc.AccountKey; multiMenu.DropDownItems.Add(MenuItemAsync(acc.DisplayLabel, () => HandleQuickMultiOpenAntigravityAsync(k))); }
             target.Add(multiMenu);
@@ -1068,20 +1204,26 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     {
         var all = AntigravityVault.LoadAllRecords(_appDataOverride);
         if (all.Count == 0) return;
-        SyncFlyout($"正在检测 {all.Count} 个反重力账号实时额度…");
-        int checkedCount = 0, availCount = 0;
+        SyncFlyout($"正在按需串行检测未受限账号额度（共 {all.Count} 个）…");
+        int checkedCount = 0, availCount = 0, skippedCount = 0;
+        var activeKey = _agStatus?.ActiveAccount?.AccountKey ?? _settings.SelectedAntigravityAccountKey;
         await Task.Run(async () =>
         {
             foreach (var rec in all)
             {
                 if (_cts.IsCancellationRequested) break;
-                var (_, q, _) = await AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(rec, _appDataOverride, _cts.Token).ConfigureAwait(false);
+                if (rec.IsCircuitLocked) { Interlocked.Increment(ref skippedCount); continue; }
+                var isActive = !string.IsNullOrWhiteSpace(activeKey) && rec.AccountKey.Equals(activeKey, StringComparison.OrdinalIgnoreCase);
+                var (_, q, err) = await AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(
+                    rec, _appDataOverride, _cts.Token, isManual: false, isActiveDesktopAccount: isActive, settings: _settings).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(err) && (err.Contains("冷却") || err.Contains("熔断") || err.Contains("退避")))
+                { Interlocked.Increment(ref skippedCount); continue; }
                 if (q is null) continue;
                 Interlocked.Increment(ref checkedCount);
                 if (!q.IsForbidden && !q.IsQuotaExhausted) Interlocked.Increment(ref availCount);
             }
         });
-        await RefreshAllStatusesAsync(false, feedbackOverride: $"已检测 {checkedCount} 个反重力账号，其中 {availCount} 个额度可用。");
+        await RefreshAllStatusesAsync(false, feedbackOverride: $"已串行检测 {checkedCount} 个账号（{availCount} 可用，跳过 {skippedCount} 冷却/受限）。");
     }
 
     private async Task ExecuteAntigravitySwitchAsync(string accountKey, string? prefixMessage = null)
@@ -1100,19 +1242,22 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             var msg = string.IsNullOrWhiteSpace(prefixMessage) ? res.Message : $"{prefixMessage} {res.Message}";
             SyncUiFromStatus(msg);
             NotifyBalloon(res.Success ? "反重力账号已切换" : "反重力账号切换失败", msg, res.Success ? ToolTipIcon.Info : ToolTipIcon.Error);
-            if (res.Success) _ = RefreshAllStatusesAsync(false, false, probeAgQuotaLive: true, feedbackOverride: msg);
+            // Stage 3: Reuse existing cached quota after switch; do NOT fire an immediate redundant live probe.
+            if (res.Success) _ = RefreshAllStatusesAsync(false, false, probeAgQuotaLive: false, feedbackOverride: msg);
         }
         catch (Exception ex) { _isSwitching = false; SyncUiFromStatus($"反重力切换异常：{ex.Message}"); }
     }
 
     private async Task TriggerAntigravityAutoQuotaFailoverAsync(AntigravityQuotaSnapshot observedQuota)
     {
+        var cooldownDec = QuotaRequestGuard.EvaluateFailoverCooldown("antigravity", _settings);
         if (Volatile.Read(ref _disposed) != 0 || _isSwitching || !_settings.AutoFailoverAntigravityOnQuotaZero
-            || DateTime.UtcNow - _lastAgAutoFailoverUtc < TimeSpan.FromSeconds(30)
+            || !cooldownDec.Allowed
+            || DateTime.UtcNow - _lastAgAutoFailoverUtc < TimeSpan.FromMinutes(QuotaRequestGuard.ClampFailoverCooldownMinutes(_settings.AutoFailoverCooldownMinutes))
             || Interlocked.CompareExchange(ref _agFailoverInFlight, 1, 0) != 0) return;
 
         _isSwitching = true;
-        SyncUiFromStatus("检测到反重力账号额度耗尽，正在查找剩余额度最高的账号…");
+        SyncUiFromStatus("检测到反重力账号额度耗尽，正在按本地缓存查找可用账号…");
         try
         {
             var fo = await Task.Run(() => AntigravitySwitchCoordinator.CheckAndFailoverIfQuotaExhaustedAsync(
@@ -1120,6 +1265,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 antigravityHomeOverride: _antigravityHomeOverride, appDataOverride: _appDataOverride,
                 syncRealSystemProcesses: string.IsNullOrWhiteSpace(_antigravityHomeOverride), preObservedQuota: observedQuota, cancellationToken: _cts.Token));
             _lastAgAutoFailoverUtc = DateTime.UtcNow;
+            QuotaRequestGuard.RecordFailoverTriggered("antigravity");
             _agStatus = fo.Status;
             _isSwitching = false;
 
@@ -1571,30 +1717,48 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (quota.IsQuotaExhausted && !quota.IsAuthoritativeLive)
         {
             if (_settings.AutoFailoverOnQuotaZero) { await TriggerCodexAutoQuotaFailoverAsync(quota); return; }
-            var live = await Task.Run(() => CodexQuotaService.ProbeLiveQuotaAsync(codexHome, _cts.Token));
-            if (live is not null) { _lastLiveQuotaProbeUtc = DateTime.UtcNow; quota = live; }
+            var cxKey = accountKey ?? "active";
+            if (_settings.QuotaPollMode == QuotaPollMode.LowFrequency
+                && QuotaRequestGuard.EvaluateAccountProbe("codex", cxKey, isManual: false, quota.SampledAtUtc, false, null).Allowed)
+            {
+                using var lease = await QuotaRequestGuard.AcquireSerialSlotAsync(_cts.Token);
+                QuotaRequestGuard.RecordProbeAttempt("codex", cxKey);
+                var live = await Task.Run(() => CodexQuotaService.ProbeLiveQuotaAsync(codexHome, _cts.Token));
+                if (live is not null) { _lastLiveQuotaProbeUtc = DateTime.UtcNow; QuotaRequestGuard.RecordProbeSuccess("codex", cxKey, _settings); quota = live; }
+            }
         }
 
         quota = CodexQuotaService.UpdateCachedQuota(accountKey, quota);
         if (_codexStatus?.ActiveQuota is { } cur && !quota.IsAuthoritativeLive && cur.SampledAtUtc >= quota.SampledAtUtc) return;
         if (_codexStatus is not null) { _codexStatus = _codexStatus with { ActiveQuota = quota }; SyncUiFromStatus(); }
-        if (_settings.AutoFailoverOnQuotaZero && quota.IsQuotaExhausted) await TriggerCodexAutoQuotaFailoverAsync(quota);
+        if (quota.IsQuotaExhausted)
+        {
+            if (_settings.AutoFailoverOnQuotaZero) await TriggerCodexAutoQuotaFailoverAsync(quota);
+            else if (DateTime.UtcNow - _lastQuotaAlertUtc >= TimeSpan.FromMinutes(15))
+            {
+                _lastQuotaAlertUtc = DateTime.UtcNow;
+                NotifyBalloon("Codex 额度已耗尽（手动确认模式）", "检测到 Codex 5h/周额度已耗尽，请手动切换备用账号或 API 网关。", ToolTipIcon.Warning, 4500);
+            }
+        }
     }
 
     private async Task TriggerCodexAutoQuotaFailoverAsync(AccountQuotaSnapshot? observedQuota)
     {
+        var cooldownDec = QuotaRequestGuard.EvaluateFailoverCooldown("codex", _settings);
         if (Volatile.Read(ref _disposed) != 0 || _isSwitching || !_settings.AutoFailoverOnQuotaZero
-            || DateTime.UtcNow - _lastAutoFailoverUtc < TimeSpan.FromSeconds(25)
+            || !cooldownDec.Allowed
+            || DateTime.UtcNow - _lastAutoFailoverUtc < TimeSpan.FromMinutes(QuotaRequestGuard.ClampFailoverCooldownMinutes(_settings.AutoFailoverCooldownMinutes))
             || Interlocked.CompareExchange(ref _failoverInFlight, 1, 0) != 0) return;
 
         _isSwitching = true;
-        SyncUiFromStatus("检测到 Codex 账号额度受限，正在查找可用账号或网关…");
+        SyncUiFromStatus("检测到 Codex 账号额度受限，正在按本地缓存查找可用账号或网关…");
         try
         {
             var fo = await Task.Run(() => SwitchCoordinator.CheckAndFailoverIfQuotaExhaustedAsync(
                 _settings, restartRunningDesktop: _settings.AutoRestartDesktop && CodexDesktopController.IsCodexDesktopRunning(),
                 _codexHomeOverride, _appDataOverride, syncRealSystemProcesses: true, preObservedQuota: observedQuota, cancellationToken: _cts.Token));
             _lastAutoFailoverUtc = DateTime.UtcNow;
+            QuotaRequestGuard.RecordFailoverTriggered("codex");
             _codexStatus = fo.Status;
             _isSwitching = false;
 
@@ -1699,20 +1863,26 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     {
         var saved = CodexAuthVault.ListSavedAccounts(_settings.SelectedChatGptAccountKey, _appDataOverride);
         if (saved.Count == 0) return;
-        SyncFlyout($"正在检测 {saved.Count} 个 Codex 账号的 5h 额度…");
-        int checkedCount = 0, availCount = 0;
+        SyncFlyout($"正在按需串行检测未冷却 Codex 账号（共 {saved.Count} 个）…");
+        int checkedCount = 0, availCount = 0, skippedCount = 0;
         await Task.Run(async () =>
         {
             foreach (var acc in saved)
             {
-                if (acc.IsExpired || _cts.IsCancellationRequested) continue;
+                if (acc.IsExpired || _cts.IsCancellationRequested) { Interlocked.Increment(ref skippedCount); continue; }
+                var cached = CodexQuotaService.GetCachedQuota(acc.AccountKey);
+                if (!QuotaRequestGuard.EvaluateAccountProbe("codex", acc.AccountKey, isManual: false, cached?.SampledAtUtc, false, null).Allowed)
+                { Interlocked.Increment(ref skippedCount); continue; }
+                using var lease = await QuotaRequestGuard.AcquireSerialSlotAsync(_cts.Token).ConfigureAwait(false);
+                QuotaRequestGuard.RecordProbeAttempt("codex", acc.AccountKey);
                 var snap = await CodexQuotaService.ProbeSavedVaultAccountQuotaAsync(acc.AccountKey, _appDataOverride, _cts.Token).ConfigureAwait(false);
                 if (snap is null) continue;
+                QuotaRequestGuard.RecordProbeSuccess("codex", acc.AccountKey, _settings);
                 Interlocked.Increment(ref checkedCount);
                 if (!snap.IsQuotaExhausted && snap.EffectiveFiveHourRemainingPercent is > 0) Interlocked.Increment(ref availCount);
             }
         });
-        await RefreshAllStatusesAsync(false, feedbackOverride: $"已检测 {checkedCount} 个 Codex 账号，其中 {availCount} 个仍有 5h 额度。");
+        await RefreshAllStatusesAsync(false, feedbackOverride: $"已串行检测 {checkedCount} 个 Codex 账号（{availCount} 可用，跳过 {skippedCount} 冷却/过期）。");
     }
 
     private async Task ExecuteCodexSwitchAsync(CodexModeKind targetMode, string? providerId, string? savedAccountKey = null)

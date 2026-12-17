@@ -62,6 +62,7 @@ import com.ftcswitcher.remote.ui.components.SmallActionButton
 import com.ftcswitcher.remote.ui.components.SmallOutlineButton
 import com.ftcswitcher.remote.ui.components.formatSessionStatus
 import com.ftcswitcher.remote.ui.theme.FtcColors
+import com.ftcswitcher.remote.voice.VoiceUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -78,7 +79,11 @@ fun SessionDetailScreen(
     onStop: () -> Unit,
     onDelete: () -> Unit,
     onLoadDiff: () -> Unit,
-    onCopiedToast: (String) -> Unit
+    onCopiedToast: (String) -> Unit,
+    voiceState: VoiceUiState = VoiceUiState(),
+    onStartVoice: ((String) -> Unit) -> Unit = {},
+    onStopVoice: () -> Unit = {},
+    onPickImage: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -207,52 +212,68 @@ fun SessionDetailScreen(
             )
         }
 
-        // Bottom Composer
+        // Bottom Composer (with Hold-to-Talk Voice + Photo Transfer)
         Surface(color = FtcColors.Surface, border = BorderStroke(1.dp, FtcColors.Border)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("输入追问或新指令（自动续接上下文）…", color = FtcColors.Muted, fontSize = 13.sp) },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(11.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FtcColors.Accent,
-                        unfocusedBorderColor = FtcColors.Border,
-                        focusedTextColor = FtcColors.Text,
-                        unfocusedTextColor = FtcColors.Text,
-                        focusedContainerColor = FtcColors.Card,
-                        unfocusedContainerColor = FtcColors.Card,
-                        cursorColor = FtcColors.Accent
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                if (running) {
-                    SmallActionButton(
-                        text = "⏹ 停止",
-                        color = FtcColors.Err.copy(alpha = 0.25f),
-                        contentColor = FtcColors.ErrSoft,
-                        onClick = onStop
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (voiceState.isListening || voiceState.partialText.isNotBlank()) {
+                    Text(
+                        "🎙 ${voiceState.partialText.ifBlank { "正在聆听中英文语音指令…" }}",
+                        color = FtcColors.FastSoft,
+                        fontSize = 11.5.sp
                     )
                 }
-                SmallActionButton(
-                    text = "发送",
-                    color = FtcColors.Accent,
-                    enabled = !running && inputText.isNotBlank(),
-                    onClick = {
-                        val toSend = inputText.trim()
-                        if (toSend.isNotEmpty()) {
-                            inputText = ""
-                            onSendTurn(toSend)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SmallActionButton(
+                        text = if (voiceState.isListening) "⏹" else "🎙",
+                        color = if (voiceState.isListening) FtcColors.Err else FtcColors.Ag,
+                        onClick = {
+                            if (voiceState.isListening) onStopVoice()
+                            else onStartVoice { spoken -> inputText = (inputText + " " + spoken).trim() }
                         }
+                    )
+                    SmallOutlineButton("📷", onClick = onPickImage)
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = { Text("语音或输入指令（自动续接上下文）…", color = FtcColors.Muted, fontSize = 12.5.sp) },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FtcColors.Accent,
+                            unfocusedBorderColor = FtcColors.Border,
+                            focusedTextColor = FtcColors.Text,
+                            unfocusedTextColor = FtcColors.Text,
+                            focusedContainerColor = FtcColors.Card,
+                            unfocusedContainerColor = FtcColors.Card,
+                            cursorColor = FtcColors.Accent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (running) {
+                        SmallActionButton(
+                            text = "⏹",
+                            color = FtcColors.Err.copy(alpha = 0.25f),
+                            contentColor = FtcColors.ErrSoft,
+                            onClick = onStop
+                        )
                     }
-                )
+                    SmallActionButton(
+                        text = "发送",
+                        color = FtcColors.Accent,
+                        enabled = !running && inputText.isNotBlank(),
+                        onClick = {
+                            val toSend = inputText.trim()
+                            if (toSend.isNotEmpty()) {
+                                inputText = ""
+                                onSendTurn(toSend)
+                            }
+                        }
+                    )
+                }
             }
         }
     }

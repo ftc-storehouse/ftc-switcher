@@ -24,7 +24,9 @@ internal static class AntigravityOAuthService
     public const string EnvGcpClientSecret = "FTC_AG_GCP_CLIENT_SECRET";
     internal const string NativeOAuthUserAgent = "vscode/1.X.X (Antigravity/4.3.0)";
     public const string AiCodeScope = "https://www.googleapis.com/auth/aicode";
-    public const long TokenRefreshSkewSeconds = 900;
+    public const long TokenRefreshSkewSeconds = 240;
+
+    internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestHttpHandlerOverride { get; set; }
 
     private const string AuthUrl = "https://accounts.google.com/o/oauth2/v2/auth";
     private const string TokenUrl = "https://oauth2.googleapis.com/token";
@@ -57,6 +59,16 @@ internal static class AntigravityOAuthService
         !string.IsNullOrWhiteSpace(errorMessage)
         && (errorMessage.Contains("unauthorized_client", StringComparison.OrdinalIgnoreCase)
             || errorMessage.Contains("invalid_client", StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsPermanentAuthLockError(string? errorMessage) =>
+        !string.IsNullOrWhiteSpace(errorMessage)
+        && (errorMessage.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase)
+            || errorMessage.Contains("unauthorized_client", StringComparison.OrdinalIgnoreCase)
+            || errorMessage.Contains("invalid_client", StringComparison.OrdinalIgnoreCase)
+            || errorMessage.Contains("access_denied", StringComparison.OrdinalIgnoreCase));
+
+    private static Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct) =>
+        TestHttpHandlerOverride is { } h ? h(req, ct) : SharedHttp.SendAsync(req, ct);
 
     public static string? TryExtractJwtAudience(string? idToken)
     {
@@ -210,44 +222,38 @@ internal static class AntigravityOAuthService
 
         foreach (var client in clients)
         {
-            for (var attempt = 0; attempt < 2; attempt++)
+            try
             {
-                try
+                using var req = new HttpRequestMessage(HttpMethod.Post, TokenUrl)
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, TokenUrl)
+                    Content = new FormUrlEncodedContent(new Dictionary<string, string>
                     {
-                        Content = new FormUrlEncodedContent(new Dictionary<string, string>
-                        {
-                            ["client_id"] = client.ClientId, ["client_secret"] = client.ClientSecret,
-                            ["refresh_token"] = trimmedRefresh, ["grant_type"] = "refresh_token"
-                        })
-                    };
-                    req.Headers.TryAddWithoutValidation("User-Agent", NativeOAuthUserAgent);
-                    using var resp = await SharedHttp.SendAsync(req, cancellationToken).ConfigureAwait(false);
-                    var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                        ["client_id"] = client.ClientId, ["client_secret"] = client.ClientSecret,
+                        ["refresh_token"] = trimmedRefresh, ["grant_type"] = "refresh_token"
+                    })
+                };
+                req.Headers.TryAddWithoutValidation("User-Agent", NativeOAuthUserAgent);
+                using var resp = await SendHttpAsync(req, cancellationToken).ConfigureAwait(false);
+                var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        if (TryParseTokenJson(body, client.Key, trimmedRefresh, out var token)) return (token, null);
-                        lastError = "Google OAuth 响应缺少 access_token";
-                        break;
-                    }
-
-                    lastError = FormatGoogleOAuthError(resp.StatusCode, body);
-                    var errCode = ExtractGoogleOAuthErrorCode(body);
-                    if (attempt == 0 && string.Equals(errCode, "invalid_grant", StringComparison.OrdinalIgnoreCase))
-                    {
-                        await Task.Delay(500, cancellationToken).ConfigureAwait(false);
-                        continue;
-                    }
-
-                    if (errCode is "unauthorized_client" or "invalid_client" || resp.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
-                        break;
-                    return (null, lastError);
+                if (resp.IsSuccessStatusCode)
+                {
+                    if (TryParseTokenJson(body, client.Key, trimmedRefresh, out var token)) return (token, null);
+                    lastError = "Google OAuth 响应缺少 access_token";
+                    break;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return (null, "操作已取消"); }
-                catch (Exception ex) { lastError = $"网络请求失败：{ex.Message}"; break; }
+
+                lastError = FormatGoogleOAuthError(resp.StatusCode, body);
+                var errCode = ExtractGoogleOAuthErrorCode(body);
+                if (string.Equals(errCode, "invalid_grant", StringComparison.OrdinalIgnoreCase))
+                    return (null, lastError);
+
+                if (errCode is "unauthorized_client" or "invalid_client")
+                    continue;
+                return (null, lastError);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return (null, "操作已取消"); }
+            catch (Exception ex) { lastError = $"网络请求失败：{ex.Message}"; break; }
         }
 
         return (null, lastError ?? "刷新 Google OAuth 令牌失败");
@@ -287,7 +293,7 @@ internal static class AntigravityOAuthService
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, UserInfoUrl);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            using var resp = await SharedHttp.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            using var resp = await SendHttpAsync(req, cancellationToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
             var r = doc.RootElement;
@@ -303,18 +309,26 @@ internal static class AntigravityOAuthService
     {
         parsedState = null;
         var trimmed = rawInput?.Trim() ?? string.Empty;
-        if (string.IsNullOrEmpty(trimmed)) return null;
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > 8192) return null;
 
-        if (trimmed.Length > 8192 || trimmed.Any(char.IsControl)) return null;
+        // Reject binary/escape control characters, but tolerate line-wraps (\r/\n) from copying wrapped codes on webpages
+        if (trimmed.Any(c => char.IsControl(c) && c is not '\r' and not '\n' and not '\t')) return null;
+
         if (trimmed.Contains('?') || trimmed.Contains("code=", StringComparison.OrdinalIgnoreCase))
         {
+            trimmed = trimmed.Replace("\r", "").Replace("\n", "").Trim();
             var query = trimmed[(trimmed.IndexOf('?') + 1)..].Split('#')[0];
             var q = ParseQueryString(query);
             q.TryGetValue("state", out parsedState);
             if (q.ContainsKey("error") || !q.TryGetValue("code", out var code)) return null;
-            trimmed = code;
+            trimmed = code.Trim();
         }
-        else trimmed = Uri.UnescapeDataString(trimmed);
+        else
+        {
+            // Browser pages wrap long 4/0A... codes across two visual lines; remove whitespace/line-breaks cleanly
+            trimmed = new string(trimmed.Where(c => !char.IsWhiteSpace(c)).ToArray());
+            trimmed = Uri.UnescapeDataString(trimmed);
+        }
 
         return trimmed.Length > 2 && trimmed.StartsWith("4/", StringComparison.Ordinal)
             && trimmed.Skip(2).All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')

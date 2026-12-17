@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 
 namespace FtcSwitcher;
@@ -44,7 +45,8 @@ internal static class AntigravitySwitchCoordinator
 
     public static async Task<AntigravityStatusReport> QueryStatusAsync(
         SwitcherSettings settings, string? antigravityHomeOverride = null, string? appDataOverride = null,
-        bool probeQuotaLive = false, bool checkRealProcesses = true, CancellationToken cancellationToken = default)
+        bool probeQuotaLive = false, bool checkRealProcesses = true, CancellationToken cancellationToken = default,
+        bool isManualProbe = false, bool bypassManualDebounce = false)
     {
         var env = new AntigravityEnvironmentPaths(antigravityHomeOverride);
         var liveCred = AntigravityCredentialStore.ReadActiveClientCredential(env);
@@ -94,16 +96,21 @@ internal static class AntigravitySwitchCoordinator
 
         var quota = active is not null ? (AntigravityQuotaService.GetCachedQuota(active.AccountKey) ?? active.PersistedQuota) : null;
         if (active is not null && quota is not null && AntigravityQuotaService.GetCachedQuota(active.AccountKey) is null) AntigravityQuotaService.UpdateCachedQuota(active.AccountKey, quota);
+        var matchesLive = active is not null && matchedActive is not null && active.AccountKey.Equals(matchedActive.AccountKey, StringComparison.OrdinalIgnoreCase);
         if (probeQuotaLive && active is not null)
         {
-            var r = await RefreshAccountTokenAndQuotaAsync(active, appDataOverride, cancellationToken).ConfigureAwait(false);
+            var r = await RefreshAccountTokenAndQuotaAsync(
+                active, appDataOverride, cancellationToken,
+                isManual: isManualProbe,
+                bypassManualDebounce: bypassManualDebounce,
+                isActiveDesktopAccount: matchesLive && string.IsNullOrWhiteSpace(antigravityHomeOverride),
+                settings: settings).ConfigureAwait(false);
             active = r.Account; if (r.Quota is not null) quota = r.Quota;
         }
 
         var saved = AntigravityVault.ListSavedAccounts(active?.AccountKey, appDataOverride);
         var running = checkRealProcesses && AntigravityDesktopController.IsAntigravityRunning();
         var clientLabel = checkRealProcesses ? AntigravityDesktopController.DetectClientLabel() : "反重力客户端";
-        var matchesLive = active is not null && matchedActive is not null && active.AccountKey.Equals(matchedActive.AccountKey, StringComparison.OrdinalIgnoreCase);
         var usable = matchesLive && (liveFresh || active!.HasUsableAccessTokenNow || (liveHasAt && liveHasRt));
         return new(active, quota, saved, running, clientLabel, DateTime.Now, usable);
     }
@@ -151,9 +158,115 @@ internal static class AntigravitySwitchCoordinator
         return hasNewerToken;
     }
 
-    public static async Task<(AntigravityAccountRecord Account, AntigravityQuotaSnapshot? Quota, string? Error)> RefreshAccountTokenAndQuotaAsync(AntigravityAccountRecord acc, string? appDataOverride = null, CancellationToken ct = default)
+    public static bool UnlockAccountForRetry(string accountKey, string? appDataOverride = null)
     {
+        if (string.IsNullOrWhiteSpace(accountKey)) return false;
+        QuotaRequestGuard.UnlockAccount("antigravity", accountKey);
+        var acc = AntigravityVault.LoadAccount(accountKey, appDataOverride);
+        if (acc is null) return false;
+        acc.AuthLocked = false;
+        acc.AuthLockReason = null;
+        acc.AuthLockedAtUtc = null;
+        acc.IsForbidden = false;
+        acc.ForbiddenReason = null;
+        acc.ValidationUrl = null;
+        acc.LastQuotaError = null;
+        acc.LastQuotaErrorAtUtc = null;
+        if (acc.PersistedQuota is { IsForbidden: true } pq)
+            acc.PersistedQuota = pq with { IsForbidden = false, ForbiddenReason = null, ValidationUrl = null };
+        AntigravityVault.SaveAccount(acc, appDataOverride);
+        return true;
+    }
+
+    public static async Task<(AntigravityAccountRecord Account, AntigravityQuotaSnapshot? Quota, string? Error)> RefreshAccountTokenAndQuotaAsync(
+        AntigravityAccountRecord acc,
+        string? appDataOverride = null,
+        CancellationToken ct = default,
+        bool isManual = false,
+        bool bypassManualDebounce = false,
+        bool isActiveDesktopAccount = false,
+        SwitcherSettings? settings = null,
+        bool enforceGuard = true)
+    {
+        var cachedQuota = AntigravityQuotaService.GetCachedQuota(acc.AccountKey) ?? acc.PersistedQuota;
+        if (enforceGuard)
+        {
+            var decision = QuotaRequestGuard.EvaluateAccountProbe(
+                "antigravity", acc.AccountKey, isManual, cachedQuota?.SampledAtUtc,
+                acc.IsCircuitLocked, acc.EffectiveLockReason, bypassManualDebounce);
+            if (!decision.Allowed)
+                return (acc, cachedQuota, decision.UserMessage);
+        }
+
+        using var serialLease = await QuotaRequestGuard.AcquireSerialSlotAsync(ct).ConfigureAwait(false);
+        QuotaRequestGuard.RecordProbeAttempt("antigravity", acc.AccountKey);
+
         acc.ProjectId = AntigravityVault.NormalizeProjectId(acc.ProjectId);
+
+        // Prefer unmodified official agy.exe usage --json for the active desktop account (zero third-party API / zero temp installation_id churn).
+        if (isActiveDesktopAccount
+            && string.IsNullOrWhiteSpace(appDataOverride)
+            && (settings?.AntigravityPreferOfficialCliQuota ?? true)
+            && AntigravityNativeCliAuthService.IsAvailable(appDataOverride))
+        {
+            var cli = await AntigravityNativeCliAuthService.QueryActiveOfficialUsageAsync(
+                ct, fallbackTier: acc.SubscriptionTier, fallbackProjectId: acc.ProjectId,
+                fallbackIsGcpTos: acc.IsGcpTosProbed ? acc.IsGcpTos : null).ConfigureAwait(false);
+
+            if (cli.Success && cli.Snapshot is not null)
+            {
+                var merged = MergeQuotaPreservingLastSuccess(cli.Snapshot, acc.PersistedQuota ?? cachedQuota, acc.Email);
+                acc.IsForbidden = merged.IsForbidden;
+                acc.ForbiddenReason = merged.ForbiddenReason;
+                acc.AuthLocked = false;
+                acc.AuthLockReason = null;
+                acc.AuthLockedAtUtc = null;
+                acc.LastQuotaError = null;
+                acc.LastQuotaErrorAtUtc = null;
+                acc.PersistedQuota = merged;
+                AntigravityQuotaService.UpdateCachedQuota(acc.AccountKey, merged);
+                AntigravityVault.SaveAccount(acc, appDataOverride);
+                QuotaRequestGuard.RecordProbeSuccess("antigravity", acc.AccountKey, settings);
+                return (acc, merged, null);
+            }
+            if (cli.IsHardLocked)
+            {
+                var reason = cli.ErrorMessage ?? "账号受限/需验证";
+                if (cli.IsAuthError)
+                {
+                    acc.AuthLocked = true;
+                    acc.AuthLockReason = reason;
+                    acc.AuthLockedAtUtc = QuotaRequestGuard.UtcNow;
+                }
+                else
+                {
+                    acc.IsForbidden = true;
+                    acc.ForbiddenReason = reason;
+                }
+                acc.LastQuotaError = reason;
+                acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
+                if (cli.Snapshot is not null)
+                {
+                    var merged = MergeQuotaPreservingLastSuccess(cli.Snapshot, acc.PersistedQuota ?? cachedQuota, acc.Email);
+                    acc.PersistedQuota = merged;
+                    AntigravityQuotaService.UpdateCachedQuota(acc.AccountKey, merged);
+                    cachedQuota = merged;
+                }
+                AntigravityVault.SaveAccount(acc, appDataOverride);
+                QuotaRequestGuard.RecordHardLock("antigravity", acc.AccountKey, reason);
+                return (acc, cachedQuota, reason);
+            }
+            if (cli.IsRateLimited)
+            {
+                var delay = QuotaRequestGuard.RecordRateLimitOrTransientFailure("antigravity", acc.AccountKey, HttpStatusCode.TooManyRequests, null, cli.ErrorMessage);
+                var msg = $"{cli.ErrorMessage ?? "请求限流"}（已退避 {QuotaRequestGuard.FormatDuration(delay)}）";
+                acc.LastQuotaError = msg;
+                acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
+                AntigravityVault.SaveAccount(acc, appDataOverride);
+                return (acc, cachedQuota, msg);
+            }
+        }
+
         if (!acc.IsAccessTokenFresh)
         {
             if (AntigravityOAuthService.CanRefreshInCurrentEnvironment(acc.OAuthClientKey, appDataOverride))
@@ -162,12 +275,25 @@ internal static class AntigravitySwitchCoordinator
                     acc.RefreshToken, acc.OAuthClientKey, acc.IdToken, acc.Email, acc.IsGcpTos, ct, appDataOverride).ConfigureAwait(false);
                 if (tok is null)
                 {
+                    if (AntigravityOAuthService.IsPermanentAuthLockError(err))
+                    {
+                        var lockMsg = string.IsNullOrWhiteSpace(err) ? "OAuth 授权失效，需要手动重新授权" : err;
+                        acc.AuthLocked = true;
+                        acc.AuthLockReason = lockMsg;
+                        acc.AuthLockedAtUtc = QuotaRequestGuard.UtcNow;
+                        acc.LastQuotaError = lockMsg;
+                        acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
+                        AntigravityVault.SaveAccount(acc, appDataOverride);
+                        QuotaRequestGuard.RecordHardLock("antigravity", acc.AccountKey, lockMsg);
+                        return (acc, cachedQuota, lockMsg);
+                    }
                     if (!TrySyncFreshTokenFromLocalCockpit(acc, appDataOverride)
                         && !AntigravityOAuthService.CanReuseAccessTokenOnRefreshError(acc.AccessToken, acc.ExpiryTimestampSeconds, err))
                     {
-                        acc.LastQuotaError = string.IsNullOrWhiteSpace(err) ? "刷新令牌失败" : err; acc.LastQuotaErrorAtUtc = DateTime.UtcNow;
+                        acc.LastQuotaError = string.IsNullOrWhiteSpace(err) ? "刷新令牌失败" : err; acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
                         AntigravityVault.SaveAccount(acc, appDataOverride);
-                        return (acc, AntigravityQuotaService.GetCachedQuota(acc.AccountKey) ?? acc.PersistedQuota, err);
+                        QuotaRequestGuard.RecordRateLimitOrTransientFailure("antigravity", acc.AccountKey, null, null, acc.LastQuotaError);
+                        return (acc, cachedQuota, err);
                     }
                 }
                 else ApplyToken(acc, tok);
@@ -175,19 +301,29 @@ internal static class AntigravitySwitchCoordinator
             else if (!TrySyncFreshTokenFromLocalCockpit(acc, appDataOverride) && !acc.HasUsableAccessTokenNow)
             {
                 var msg = AntigravityOAuthService.GetMissingConfigMessage(appDataOverride);
-                acc.LastQuotaError = msg; acc.LastQuotaErrorAtUtc = DateTime.UtcNow;
+                acc.LastQuotaError = msg; acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
                 AntigravityVault.SaveAccount(acc, appDataOverride);
-                return (acc, AntigravityQuotaService.GetCachedQuota(acc.AccountKey) ?? acc.PersistedQuota, msg);
+                return (acc, cachedQuota, msg);
             }
         }
 
         if (string.IsNullOrWhiteSpace(acc.Email) && await AntigravityOAuthService.FetchUserInfoAsync(acc.AccessToken, ct).ConfigureAwait(false) is { } ui)
-        { acc.Email = ui.Email; acc.DisplayName ??= ui.DisplayName; }
-
-        var quota = await AntigravityQuotaService.ProbeLiveQuotaAsync(acc.AccessToken, acc.ProjectId, acc.SubscriptionTier, ct, acc.IsGcpTosProbed ? acc.IsGcpTos : null).ConfigureAwait(false);
-        if (quota is not null)
         {
-            var merged = MergeQuotaPreservingLastSuccess(quota, acc.PersistedQuota ?? AntigravityQuotaService.GetCachedQuota(acc.AccountKey), acc.Email);
+            acc.Email = ui.Email;
+            acc.DisplayName ??= ui.DisplayName;
+            acc.MarkIdentityVerified();
+        }
+
+        var probe = await AntigravityQuotaService.ProbeLiveQuotaWithDetailsAsync(
+            acc.AccessToken, acc.ProjectId, acc.SubscriptionTier, ct,
+            acc.IsGcpTosProbed ? acc.IsGcpTos : null,
+            acc.MetadataSyncedAtUtc, acc.AccountKey).ConfigureAwait(false);
+        if (probe.MetadataRefreshed)
+            acc.MetadataSyncedAtUtc = QuotaRequestGuard.UtcNow;
+
+        if (probe.Snapshot is { } quota)
+        {
+            var merged = MergeQuotaPreservingLastSuccess(quota, acc.PersistedQuota ?? cachedQuota, acc.Email);
             if (AntigravityVault.NormalizeProjectId(merged.ProjectId) is { } p) acc.ProjectId = p;
             if (!string.IsNullOrWhiteSpace(merged.SubscriptionTier)) acc.SubscriptionTier = merged.SubscriptionTier;
             if (merged.IsGcpTos.HasValue) { acc.IsGcpTos = merged.IsGcpTos.Value; acc.IsGcpTosProbed = true; }
@@ -195,16 +331,49 @@ internal static class AntigravitySwitchCoordinator
             acc.IsForbidden = merged.IsForbidden; acc.ForbiddenReason = merged.ForbiddenReason;
             acc.ValidationUrl = !string.IsNullOrWhiteSpace(merged.ValidationUrl) ? merged.ValidationUrl : merged.IsForbidden ? acc.ValidationUrl : null;
             acc.LastQuotaError = merged.IsForbidden ? (string.IsNullOrWhiteSpace(merged.ForbiddenReason) ? "账号受限或需验证" : merged.ForbiddenReason) : null;
-            acc.LastQuotaErrorAtUtc = merged.IsForbidden ? DateTime.UtcNow : null;
+            acc.LastQuotaErrorAtUtc = merged.IsForbidden ? QuotaRequestGuard.UtcNow : null;
+            if (!merged.IsForbidden)
+            {
+                acc.AuthLocked = false;
+                acc.AuthLockReason = null;
+                acc.AuthLockedAtUtc = null;
+                QuotaRequestGuard.RecordProbeSuccess("antigravity", acc.AccountKey, settings);
+            }
+            else
+            {
+                QuotaRequestGuard.RecordHardLock("antigravity", acc.AccountKey, acc.LastQuotaError ?? "账号受限或需验证");
+            }
             acc.PersistedQuota = merged;
             AntigravityQuotaService.UpdateCachedQuota(acc.AccountKey, merged);
             AntigravityVault.SaveAccount(acc, appDataOverride);
             return (acc, merged, merged.IsForbidden ? acc.LastQuotaError : null);
         }
 
-        acc.LastQuotaError = "配额查询失败（接口未返回有效数据）"; acc.LastQuotaErrorAtUtc = DateTime.UtcNow;
+        if (probe.ErrorStatusCode == HttpStatusCode.Unauthorized)
+        {
+            var lockMsg = probe.ErrorMessage ?? "访问令牌未授权 (HTTP 401)，请手动重新授权";
+            acc.AuthLocked = true;
+            acc.AuthLockReason = lockMsg;
+            acc.AuthLockedAtUtc = QuotaRequestGuard.UtcNow;
+            acc.LastQuotaError = lockMsg;
+            acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
+            AntigravityVault.SaveAccount(acc, appDataOverride);
+            return (acc, cachedQuota, lockMsg);
+        }
+
+        if (probe.ErrorStatusCode == HttpStatusCode.TooManyRequests || (int?)probe.ErrorStatusCode >= 500)
+        {
+            var snap = QuotaRequestGuard.GetAccountStateSnapshot("antigravity", acc.AccountKey);
+            var untilText = snap.BackoffUntilUtc.HasValue ? $"，将于 {snap.BackoffUntilUtc.Value.ToLocalTime():HH:mm:ss} 后重试" : "";
+            acc.LastQuotaError = $"{probe.ErrorMessage ?? $"HTTP {(int)probe.ErrorStatusCode!.Value}"}{untilText}";
+            acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
+            AntigravityVault.SaveAccount(acc, appDataOverride);
+            return (acc, cachedQuota, acc.LastQuotaError);
+        }
+
+        acc.LastQuotaError = "配额查询失败（接口未返回有效数据）"; acc.LastQuotaErrorAtUtc = QuotaRequestGuard.UtcNow;
         AntigravityVault.SaveAccount(acc, appDataOverride);
-        return (acc, AntigravityQuotaService.GetCachedQuota(acc.AccountKey) ?? acc.PersistedQuota, acc.LastQuotaError);
+        return (acc, cachedQuota, acc.LastQuotaError);
     }
 
     public static async Task<AntigravityBatchImportResult> ImportCandidatesAsync(IReadOnlyList<AntigravityImportCandidate> candidates, string? defaultClientKey, SwitcherSettings settings, string? appDataOverride = null, bool fetchLiveTokenAndQuota = true, Action<int, int, string>? onProgress = null, CancellationToken ct = default)
@@ -366,8 +535,13 @@ internal static class AntigravitySwitchCoordinator
             OAuthClientKey = tok.ClientKey, GrantedScopes = tok.GrantedScopes ?? ex?.GrantedScopes, IsForbidden = mq?.IsForbidden ?? false, ForbiddenReason = mq?.ForbiddenReason,
             ValidationUrl = mq?.ValidationUrl, Notes = ex?.Notes, Tags = ex?.Tags is { Count: > 0 } ? [.. ex.Tags] : [],
             LastQuotaError = mq?.IsForbidden == true ? mq.ForbiddenReason : null, LastQuotaErrorAtUtc = mq?.IsForbidden == true ? DateTime.UtcNow : null,
-            AvailableAiCredits = mq?.AvailableAiCredits ?? ex?.AvailableAiCredits, PersistedQuota = mq, AddedAtUtc = ex?.AddedAtUtc ?? DateTime.UtcNow, LastUsedAtUtc = ex?.LastUsedAtUtc
+            AvailableAiCredits = mq?.AvailableAiCredits ?? ex?.AvailableAiCredits, PersistedQuota = mq,
+            MetadataSyncedAtUtc = q is not null ? QuotaRequestGuard.UtcNow : ex?.MetadataSyncedAtUtc,
+            AuthLocked = false, AuthLockReason = null, AuthLockedAtUtc = null,
+            AddedAtUtc = ex?.AddedAtUtc ?? DateTime.UtcNow, LastUsedAtUtc = ex?.LastUsedAtUtc
         };
+        if (!string.IsNullOrWhiteSpace(ui?.Email)) rec.MarkIdentityVerified();
+        QuotaRequestGuard.UnlockAccount("antigravity", rec.AccountKey);
         AntigravityVault.SaveAccount(rec, appDataOverride);
         if (mq is not null) AntigravityQuotaService.UpdateCachedQuota(rec.AccountKey, mq);
         settings.SelectedAntigravityAccountKey = rec.AccountKey; settings.TrySave(appDataOverride);
@@ -385,17 +559,26 @@ internal static class AntigravitySwitchCoordinator
                 rec.RefreshToken, rec.OAuthClientKey, rec.IdToken, rec.Email, rec.IsGcpTos, ct, appDataOverride).ConfigureAwait(false);
             if (tok is null)
             {
+                if (AntigravityOAuthService.IsPermanentAuthLockError(err))
+                {
+                    rec.AuthLocked = true;
+                    rec.AuthLockReason = err;
+                    rec.AuthLockedAtUtc = QuotaRequestGuard.UtcNow;
+                    AntigravityVault.SaveAccount(rec, appDataOverride);
+                    QuotaRequestGuard.RecordHardLock("antigravity", rec.AccountKey, err!);
+                }
                 var syncedCockpit = string.IsNullOrWhiteSpace(appDataOverride) && TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride);
                 if (!syncedCockpit
                     && !AntigravityOAuthService.CanReuseAccessTokenOnRefreshError(rec.AccessToken, rec.ExpiryTimestampSeconds, err)
                     && !(AntigravityOAuthService.IsClientMismatchError(err) && string.IsNullOrWhiteSpace(appDataOverride) && rec.RefreshToken.Trim().StartsWith("1//", StringComparison.Ordinal)))
                     return (false, rec, $"刷新账号 {rec.Email} 令牌失败：{err}{(err?.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase) == true ? "（授权已失效，请通过 OAuth 重新授权该账号）" : "")}");
             }
-            else { ApplyToken(rec, tok); changed = true; }
+            else { ApplyToken(rec, tok); rec.AuthLocked = false; rec.AuthLockReason = null; rec.AuthLockedAtUtc = null; changed = true; }
         }
         if (refreshToken && !rec.IsAccessTokenFresh && string.IsNullOrWhiteSpace(appDataOverride))
             TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride);
-        if (refreshToken && rec.HasUsableAccessTokenNow && (!rec.IsGcpTosProbed || (rec.IsGcpTos && string.IsNullOrWhiteSpace(rec.ProjectId)) || string.IsNullOrWhiteSpace(rec.SubscriptionTier)))
+        if (refreshToken && rec.HasUsableAccessTokenNow && !rec.HasFreshMetadata()
+            && ((rec.IsGcpTos && string.IsNullOrWhiteSpace(rec.ProjectId)) || string.IsNullOrWhiteSpace(rec.SubscriptionTier)))
         {
             using var metadataTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             metadataTimeout.CancelAfter(TimeSpan.FromSeconds(4));
@@ -403,6 +586,7 @@ internal static class AntigravitySwitchCoordinator
             if (AntigravityVault.NormalizeProjectId(m.ProjectId) is { } vp && rec.ProjectId != vp) { rec.ProjectId = vp; changed = true; }
             if (!string.IsNullOrWhiteSpace(m.SubscriptionTier) && !string.Equals(rec.SubscriptionTier, m.SubscriptionTier, StringComparison.OrdinalIgnoreCase)) { rec.SubscriptionTier = m.SubscriptionTier; changed = true; }
             if (m.IsGcpTos.HasValue && (rec.IsGcpTos != m.IsGcpTos.Value || !rec.IsGcpTosProbed)) { rec.IsGcpTos = m.IsGcpTos.Value; rec.IsGcpTosProbed = true; changed = true; }
+            if (m.ProjectId is not null || !string.IsNullOrWhiteSpace(m.SubscriptionTier) || m.IsGcpTos.HasValue) { rec.MetadataSyncedAtUtc = QuotaRequestGuard.UtcNow; changed = true; }
         }
         if (changed) AntigravityVault.SaveAccount(rec, appDataOverride);
         return (true, rec, null);
@@ -424,13 +608,16 @@ internal static class AntigravitySwitchCoordinator
             var env = new AntigravityEnvironmentPaths(antigravityHomeOverride);
             if (rec.IsPendingAuthorization || (!rec.HasUsableAccessTokenNow && (env.UseRealWindowsKeyring || refreshTokenBeforeSwitch)))
                 return new(false, rec.IsPendingAuthorization ? "目标账号缺少授权凭据，请先登录。" : "目标账号的访问令牌已过期或缺失，请先刷新或重新授权。", false, false, await Query().ConfigureAwait(false));
-            if (env.UseRealWindowsKeyring && refreshTokenBeforeSwitch && !rec.Email.EndsWith("@google.oauth", StringComparison.OrdinalIgnoreCase))
+            if (env.UseRealWindowsKeyring && refreshTokenBeforeSwitch
+                && !rec.Email.EndsWith("@google.oauth", StringComparison.OrdinalIgnoreCase)
+                && !rec.IsIdentityVerifiedForCurrentToken())
             {
                 using var identityTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 identityTimeout.CancelAfter(TimeSpan.FromSeconds(4));
                 var identity = await AntigravityOAuthService.FetchUserInfoAsync(rec.AccessToken, identityTimeout.Token).ConfigureAwait(false);
                 if (identity is not null && !string.Equals(identity.Email, rec.Email.Trim(), StringComparison.OrdinalIgnoreCase))
                     return new(false, "目标凭据属于另一个 Google 账号，请重新授权。已保留当前登录。", false, false, await Query().ConfigureAwait(false));
+                if (identity is not null) rec.MarkIdentityVerified();
             }
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -478,16 +665,27 @@ internal static class AntigravitySwitchCoordinator
     {
         var status = await QueryStatusAsync(settings, antigravityHomeOverride, appDataOverride, false, syncRealSystemProcesses, cancellationToken).ConfigureAwait(false);
         if (status.ActiveAccount is null) return new(false, false, null, "当前尚未导入反重力账号。", status);
-        var prober = quotaProber ?? (async (a, c) => (await RefreshAccountTokenAndQuotaAsync(a, appDataOverride, c).ConfigureAwait(false)).Quota);
-        var activeQ = preObservedQuota ?? await prober(status.ActiveAccount, cancellationToken).ConfigureAwait(false);
+        var activeQ = preObservedQuota;
+        if (activeQ is null)
+        {
+            activeQ = quotaProber is not null
+                ? await quotaProber(status.ActiveAccount, cancellationToken).ConfigureAwait(false)
+                : status.ActiveQuota;
+        }
         if (activeQ is not null) { AntigravityQuotaService.UpdateCachedQuota(status.ActiveAccount.AccountKey, activeQ); status = status with { ActiveQuota = activeQ }; }
         if (activeQ is null || !activeQ.IsQuotaExhausted) return new(false, false, null, activeQ is not null ? $"当前反重力账号额度正常（{activeQ.FormatDetailedSummary()}）。" : "当前反重力账号额度未知。", status);
 
+        // Production default (quotaProber == null) NEVER triggers full-vault online probing;
+        // candidates are selected strictly from local cached quotas and locked accounts are hard-skipped.
         AntigravityAccountRecord? best = null; AntigravityQuotaSnapshot? bestQ = null;
         foreach (var c in AntigravityVault.LoadAllRecords(appDataOverride))
         {
             if (c.AccountKey.Equals(status.ActiveAccount.AccountKey, StringComparison.OrdinalIgnoreCase)) continue;
-            var q = await prober(c, cancellationToken).ConfigureAwait(false);
+            if (c.IsCircuitLocked || QuotaRequestGuard.GetAccountStateSnapshot("antigravity", c.AccountKey).IsHardLocked) continue;
+
+            var q = quotaProber is not null
+                ? await quotaProber(c, cancellationToken).ConfigureAwait(false)
+                : (AntigravityQuotaService.GetCachedQuota(c.AccountKey) ?? c.PersistedQuota);
             if (q is null || q.IsForbidden || q.IsQuotaExhausted || (q.EffectivePrimaryRemainingPercent ?? 0) <= 0) continue;
             AntigravityQuotaService.UpdateCachedQuota(c.AccountKey, q);
             var (cp, bp) = (q.EffectivePrimaryRemainingPercent ?? 0, bestQ?.EffectivePrimaryRemainingPercent ?? -1);
@@ -498,7 +696,7 @@ internal static class AntigravitySwitchCoordinator
                 || (Math.Abs(cp - bp) < 0.01 && Math.Abs(cw - bw) < 0.01 && AntigravityStatusReport.TierRank(q.SubscriptionTier) > AntigravityStatusReport.TierRank(bestQ?.SubscriptionTier)))
             { best = c; bestQ = q; }
         }
-        if (best is null || bestQ is null) return new(true, false, null, $"当前反重力账号额度受限（{activeQ.FormatDetailedSummary()}），未找到其他可用账号。", status);
+        if (best is null || bestQ is null) return new(true, false, null, $"当前反重力账号额度受限（{activeQ.FormatDetailedSummary()}），本地缓存中未找到其他可用账号。", status);
         var sw = await ExecuteSwitchAsync(best.AccountKey, preferHotSwitch, restartRunningDesktop, false, settings, antigravityHomeOverride, appDataOverride, quotaProber is null, syncRealSystemProcesses, cancellationToken).ConfigureAwait(false);
         return sw.Success ? new(true, true, best.Email, $"原反重力账号额度受限。{sw.Message}", sw.UpdatedStatus with { ActiveQuota = bestQ }) : new(true, false, best.Email, $"自动切换反重力账号失败：{sw.Message}", sw.UpdatedStatus);
     }

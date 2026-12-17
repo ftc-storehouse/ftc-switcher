@@ -29,7 +29,15 @@ internal sealed record QuotaFailoverResult(bool Triggered, bool Switched, CodexM
 
 internal static class SwitchCoordinator
 {
-    public static async Task<SwitcherStatusReport> QueryStatusAsync(SwitcherSettings settings, string? codexHomeOverride = null, string? appDataOverride = null, bool probeNetwork = true, bool probeQuotaLive = false, DateTime? minRolloutEventUtc = null, CancellationToken cancellationToken = default)
+    public static async Task<SwitcherStatusReport> QueryStatusAsync(
+        SwitcherSettings settings,
+        string? codexHomeOverride = null,
+        string? appDataOverride = null,
+        bool probeNetwork = true,
+        bool probeQuotaLive = false,
+        DateTime? minRolloutEventUtc = null,
+        CancellationToken cancellationToken = default,
+        bool isManualProbe = false)
     {
         var config = CodexConfigService.ReadSnapshot(codexHomeOverride, appDataOverride);
         settings.RememberModel(config.ActiveModeKey, config.ActiveModel);
@@ -39,13 +47,44 @@ internal static class SwitchCoordinator
 
         if (config.ActiveMode == CodexModeKind.ChatGptAccount && account.IsLoggedIn)
         {
-            if (probeQuotaLive && await CodexQuotaService.ProbeLiveQuotaAsync(config.CodexHome, cancellationToken).ConfigureAwait(false) is { } live)
-                quota = CodexQuotaService.UpdateCachedQuota(account.SelectedAccountKey, live);
-            if ((!probeQuotaLive || quota is null) && CodexQuotaService.TryReadLatestQuotaFromRollouts(config.CodexHome, minUtc) is { } ro)
+            // Passive-first: always read local session rollouts before considering any live app-server call.
+            if (CodexQuotaService.TryReadLatestQuotaFromRollouts(config.CodexHome, minUtc) is { } ro)
                 quota = CodexQuotaService.UpdateCachedQuota(account.SelectedAccountKey, ro);
+
+            var acctKey = account.SelectedAccountKey ?? "active";
+            bool localRolloutFresh = !isManualProbe
+                && quota is not null
+                && (QuotaRequestGuard.UtcNow - quota.SampledAtUtc) < TimeSpan.FromMinutes(QuotaRequestGuard.ClampAutoPollMinutes(settings.QuotaAutoPollIntervalMinutes));
+
+            if (probeQuotaLive && !localRolloutFresh)
+            {
+                var decision = QuotaRequestGuard.EvaluateAccountProbe("codex", acctKey, isManualProbe, quota?.SampledAtUtc, false, null);
+                if (decision.Allowed)
+                {
+                    using var serial = await QuotaRequestGuard.AcquireSerialSlotAsync(cancellationToken).ConfigureAwait(false);
+                    QuotaRequestGuard.RecordProbeAttempt("codex", acctKey);
+                    if (await CodexQuotaService.ProbeLiveQuotaAsync(config.CodexHome, cancellationToken).ConfigureAwait(false) is { } live)
+                    {
+                        quota = CodexQuotaService.UpdateCachedQuota(account.SelectedAccountKey, live);
+                        QuotaRequestGuard.RecordProbeSuccess("codex", acctKey, settings);
+                    }
+                }
+            }
         }
-        else if (probeQuotaLive && !string.IsNullOrWhiteSpace(account.SelectedAccountKey) && await CodexQuotaService.ProbeSavedVaultAccountQuotaAsync(account.SelectedAccountKey, appDataOverride, cancellationToken).ConfigureAwait(false) is { } vq)
-            quota = vq;
+        else if (probeQuotaLive && isManualProbe && !string.IsNullOrWhiteSpace(account.SelectedAccountKey))
+        {
+            var decision = QuotaRequestGuard.EvaluateAccountProbe("codex", account.SelectedAccountKey, isManual: true, quota?.SampledAtUtc, false, null);
+            if (decision.Allowed)
+            {
+                using var serial = await QuotaRequestGuard.AcquireSerialSlotAsync(cancellationToken).ConfigureAwait(false);
+                QuotaRequestGuard.RecordProbeAttempt("codex", account.SelectedAccountKey);
+                if (await CodexQuotaService.ProbeSavedVaultAccountQuotaAsync(account.SelectedAccountKey, appDataOverride, cancellationToken).ConfigureAwait(false) is { } vq)
+                {
+                    quota = vq;
+                    QuotaRequestGuard.RecordProbeSuccess("codex", account.SelectedAccountKey, settings);
+                }
+            }
+        }
 
         var prefId = config.ActiveProviderId ?? SelectDefaultGatewayId(config, settings);
         var gwTasks = config.CustomProviders.Select(p => CodexAuthVault.ProbeGatewayHealthAsync(p, probeNetwork && !string.IsNullOrWhiteSpace(prefId) && p.Id.Equals(prefId, StringComparison.OrdinalIgnoreCase), cancellationToken)).ToArray();
@@ -62,10 +101,12 @@ internal static class SwitchCoordinator
         var acc = CodexAuthVault.InspectAndSyncBackup(codexHome, appDataOverride, false, settings);
         if (!acc.IsLoggedIn) return new(false, false, null, null, "当前尚未登录 ChatGPT 账号。", await QueryStatusAsync(settings, codexHome, appDataOverride, false, cancellationToken: cancellationToken).ConfigureAwait(false));
 
-        var activeQ = preObservedQuota;
-        if (syncRealSystemProcesses && vaultAccountProber is null && CodexConfigService.FindCodexCliExecutable() is not null && await CodexQuotaService.ProbeLiveQuotaAsync(codexHome, cancellationToken).ConfigureAwait(false) is { } lv)
-            activeQ = lv;
-        activeQ ??= CodexQuotaService.TryReadLatestQuotaFromRollouts(codexHome, settings.LastAccountOrModeSwitchUtc);
+        var activeQ = preObservedQuota ?? CodexQuotaService.TryReadLatestQuotaFromRollouts(codexHome, settings.LastAccountOrModeSwitchUtc);
+        if (activeQ is null && syncRealSystemProcesses && vaultAccountProber is null && CodexConfigService.FindCodexCliExecutable() is not null)
+        {
+            if (await CodexQuotaService.ProbeLiveQuotaAsync(codexHome, cancellationToken).ConfigureAwait(false) is { } lv)
+                activeQ = lv;
+        }
         if (activeQ is not null) activeQ = CodexQuotaService.UpdateCachedQuota(acc.SelectedAccountKey, activeQ);
 
         if (activeQ is null || !activeQ.IsQuotaExhausted)
@@ -75,13 +116,15 @@ internal static class SwitchCoordinator
             return new(false, false, null, null, (activeQ?.EffectiveFiveHourRemainingPercent is > 0 || activeQ?.EffectiveWeeklyRemainingPercent is > 0) ? $"当前账号额度可用（{activeQ.FormatDetailedSummary()}）。" : "当前账号的 5h/周额度未知。", ok);
         }
 
+        // Production default (vaultAccountProber == null) selects candidates from local cache only; no full-vault app-server scanning.
         var saved = acc.SavedAccounts ?? CodexAuthVault.ListSavedAccounts(acc.SelectedAccountKey, appDataOverride);
-        var prober = vaultAccountProber ?? ((k, ct) => CodexQuotaService.ProbeSavedVaultAccountQuotaAsync(k, appDataOverride, ct));
         SavedChatGptAccount? best = null; AccountQuotaSnapshot? bestQ = null;
         foreach (var c in saved)
         {
             if (c.IsExpired || (!string.IsNullOrWhiteSpace(acc.SelectedAccountKey) && c.AccountKey.Equals(acc.SelectedAccountKey, StringComparison.OrdinalIgnoreCase))) continue;
-            var cq = await prober(c.AccountKey, cancellationToken).ConfigureAwait(false);
+            var cq = vaultAccountProber is not null
+                ? await vaultAccountProber(c.AccountKey, cancellationToken).ConfigureAwait(false)
+                : CodexQuotaService.GetCachedQuota(c.AccountKey);
             if (cq is null || cq.IsQuotaExhausted || cq.EffectiveWeeklyRemainingPercent is <= 0) continue;
             var hasPositiveQuota = cq.EffectiveFiveHourRemainingPercent is > 0
                 || (cq.EffectiveFiveHourRemainingPercent is null && cq.EffectiveWeeklyRemainingPercent is > 0);

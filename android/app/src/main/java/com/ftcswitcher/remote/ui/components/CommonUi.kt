@@ -37,6 +37,37 @@ enum class BadgeTone { NEUTRAL, OK, AG, WARN, ERR, RUN, FAST }
 
 @Composable
 fun FtcCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    FtcCard(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = FtcColors.Text,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+fun FtcCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -57,13 +88,14 @@ fun FtcRowItem(
     title: String,
     subtitle: String,
     active: Boolean = false,
+    highlight: Boolean = active,
     trailing: (@Composable () -> Unit)? = null
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         shape = RoundedCornerShape(11.dp),
-        color = if (active) FtcColors.Accent.copy(alpha = 0.12f) else FtcColors.Surface,
-        border = BorderStroke(1.dp, if (active) FtcColors.Accent else FtcColors.Border.copy(alpha = 0.8f))
+        color = if (highlight) FtcColors.Accent.copy(alpha = 0.12f) else FtcColors.Surface,
+        border = BorderStroke(1.dp, if (highlight) FtcColors.Accent else FtcColors.Border.copy(alpha = 0.8f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -96,7 +128,7 @@ fun FtcRowItem(
 }
 
 @Composable
-fun FtcBadge(text: String, tone: BadgeTone = BadgeTone.NEUTRAL) {
+fun FtcBadge(text: String, tone: BadgeTone = BadgeTone.NEUTRAL, modifier: Modifier = Modifier) {
     val (bg, fg, border) = when (tone) {
         BadgeTone.OK -> Triple(FtcColors.Cx.copy(alpha = 0.16f), FtcColors.CxSoft, FtcColors.Cx.copy(alpha = 0.4f))
         BadgeTone.AG -> Triple(FtcColors.Ag.copy(alpha = 0.16f), FtcColors.AgSoft, FtcColors.Ag.copy(alpha = 0.4f))
@@ -107,6 +139,7 @@ fun FtcBadge(text: String, tone: BadgeTone = BadgeTone.NEUTRAL) {
         BadgeTone.NEUTRAL -> Triple(FtcColors.CardAlt, FtcColors.Muted, FtcColors.Border)
     }
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = bg,
         border = BorderStroke(1.dp, border)
@@ -120,6 +153,20 @@ fun FtcBadge(text: String, tone: BadgeTone = BadgeTone.NEUTRAL) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
+    }
+}
+
+@Composable
+fun QuotaProgressBar(label: String, percent: Double?, baseColor: Color) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = FtcColors.Muted, fontSize = 11.sp)
+            Text(percent?.let { "${it.toInt()}%" } ?: "--", color = FtcColors.Text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+        QuotaProgressBar(percent, baseColor)
     }
 }
 
@@ -155,6 +202,7 @@ fun SmallActionButton(
     color: Color = FtcColors.Accent,
     contentColor: Color = Color.White,
     enabled: Boolean = true,
+    containerColor: Color = color,
     onClick: () -> Unit
 ) {
     Button(
@@ -162,7 +210,7 @@ fun SmallActionButton(
         enabled = enabled,
         shape = RoundedCornerShape(9.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = color,
+            containerColor = containerColor,
             contentColor = contentColor,
             disabledContainerColor = FtcColors.CardAlt,
             disabledContentColor = FtcColors.Muted

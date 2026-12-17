@@ -164,6 +164,8 @@ internal static class TestProgram
         Run("手机通知：飞书交互卡片/签名校验与 Bark/ntfy/钉钉/企业微信多渠道自动适配", MobileNotificationServiceChannelsAndFeishuSignTest);
         Run("手机 Agent 托管：Codex/Gemini/Claude/DeepSeek Harness 命令构造、JSONL 解析与 Git Worktree/Diff", MobileAgentSessionManagerFourClisAndWorktreeDiffTest);
         Run("手机远程网关：一次性配对鉴权、SSE 实时流、四引擎状态接口与设备撤销", MobileRemoteServerAuthSseAndAgentsApiTest);
+        Run("手机远控 v3.4 底座：Ed25519 (RFC 8032)、废除临时隧道、LAN UDP 签名发现与 STUN/TURN P2P 加密", MobileRemoteV34Tests.RunEd25519AndFourTierRoutingTest);
+        Run("手机远控 v3.4 实测：全双工 WS 双向鉴权、ConPTY 真终端、审批传图、DXGI/MF 硬件串流与退流 <10MB 内存", MobileRemoteV34Tests.RunWebSocketConPtyApprovalTransferAndStreamIdleRamTest);
         Run("外观样式工坊、可爱悬浮球、圆环迷你主面板与全窗口拖动校验", StyleStudioCuteOrbAndUniversalWindowDragTest);
         Run("截图翻译与桌面贴图：原生 WinRT OCR、自动中英翻译、热键注册与贴图开关闭环", ScreenshotOcrTranslateAndPinTest);
         Run("晾衣架：支持顶部左右移动、边界约束与水平位置持久化", ClotheslineHorizontalDragAndPersistenceTest);
@@ -182,6 +184,8 @@ internal static class TestProgram
         Run("阶段 1：裸眼 3D/4D 功德神环 + 5 种 3D 模式兼容 + 300Hz 渲染基准 (<=3.3ms) + 待机内存 (<10MB)", PhaseUpgradeTests.RunPhase1NakedEyeHalo300FpsAndMemoryTest);
         Run("阶段 2：活体 AI 伴侣状态机（完成/确认/低额/续命/角色关怀开关）+ 6 扇区毛玻璃轮盘菜单", PhaseUpgradeTests.RunPhase2CompanionStateMachineAndRadialWheelTest);
         Run("阶段 3：全平台 Context Beam + 截图即诊 AI 速解 + AI 编程战报卡片 + 样式工坊社区精选广场", PhaseUpgradeTests.RunPhase3ContextBeamDiagnoseBattleCardAndCommunityTest);
+        Run("合规治理 1：v4 迁移、低频/被动/手动刷新、冷却抖动、重置窗口跳过与 429 指数退避", QuotaGovernanceTests.RunComplianceThrottlingAndGuardTest);
+        Run("合规治理 2：去请求放大(3→1)、去沙箱域名、403/invalid_grant 熔断解锁、零在线缓存切号与官方 agy 解析", QuotaGovernanceTests.RunAmplificationCircuitBreakerAndOfficialCliTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();
@@ -616,7 +620,7 @@ internal static class TestProgram
         using var doc = JsonDocument.Parse(json);
         AssertEq("gateway", doc.RootElement.GetProperty("activeMode").GetString());
         AssertEq("company-gw", doc.RootElement.GetProperty("activeProviderId").GetString());
-        Assert(doc.RootElement.GetProperty("autoFailoverOnQuotaZero").GetBoolean(), "默认应开启 5h 额度归零自动切换");
+        Assert(!doc.RootElement.GetProperty("autoFailoverOnQuotaZero").GetBoolean(), "默认应关闭 5h 额度归零自动切换（仅提醒模式）");
     }
 
     private static void CliToggleRoundTrip()
@@ -1161,7 +1165,7 @@ internal static class TestProgram
         {
             _failed++;
             Console.WriteLine($"  [FAIL] {name}\n         {ex.GetType().Name}: {ex.Message}{(ex.InnerException is not null ? $" | Inner: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}" : "")}");
-            var firstFrame = (ex.StackTrace ?? "").Split('\n').FirstOrDefault(l => l.Contains("TestProgram.cs") || l.Contains("MobileRemoteServer.cs"))?.Trim();
+            var firstFrame = (ex.StackTrace ?? "").Split('\n').FirstOrDefault(l => l.Contains("TestProgram.cs") || l.Contains("MobileRemoteServer.cs") || l.Contains("MobileRemoteV34Tests.cs") || l.Contains("MobileConPtyService.cs") || l.Contains("MobileScreenStreamService.cs"))?.Trim();
             if (!string.IsNullOrEmpty(firstFrame)) Console.WriteLine($"         at {firstFrame}");
         }
     }
@@ -1735,6 +1739,10 @@ internal static class TestProgram
     {
         const string callback = "https://antigravity.google/oauth-callback?state=current&code=4%2F0ABrowserLoginSynthetic123456789";
         Assert(AntigravityAddAccountForm.IsCopiedAuthorization(SyntheticCode, "current"), "应识别刚复制的授权码");
+        Assert(AntigravityAddAccountForm.IsCopiedAuthorization("4/0ABrowserLogin\r\nSynthetic123456789", "current"), "应识别网页折行复制的两行授权码");
+        AssertEq(SyntheticCode, AntigravityOAuthService.ExtractCodeFromManualInput("4/0ABrowserLogin\r\nSynthetic123456789", out _));
+        AssertEq("https://accounts.google.com/o/oauth2/auth?client_id=1&state=abc123",
+            AntigravityNativeCliAuthService.TryExtractOAuthUrl("\x1b[2J\x1b[H  https://accounts.google.com/o/oauth2/auth?client_id=1&state=abc123\x1b[6;1HWaiting"));
         Assert(AntigravityAddAccountForm.IsCopiedAuthorization(callback, "current"), "应识别当前授权回调");
         Assert(!AntigravityAddAccountForm.IsCopiedAuthorization(callback, "old"), "不得自动使用旧会话回调");
         Assert(!AntigravityAddAccountForm.IsCopiedAuthorization("https://example.com/?code=" + SyntheticCode, "current"), "缺少 state 不自动提交");
@@ -1746,6 +1754,7 @@ internal static class TestProgram
             var (session, error) = AntigravityNativeCliLoginSession.StartAsync(
                 agyExeOverride: Path.Combine(AppContext.BaseDirectory, "FtcSwitcher.Tests.exe")).GetAwaiter().GetResult();
             using var login = session ?? throw new Exception(error);
+            Assert(login.IsConPtyBacked, "Windows 上应使用 ConPTY 启动官方 OAuth 会话");
             Assert(login.PollLogin() is null, "没有回调时应继续等待");
             if (manual)
             {
@@ -1763,6 +1772,23 @@ internal static class TestProgram
             var result = login.PollLogin();
             Assert(result?.Success == true && result.Email == "native@example.com" && result.Token?.RefreshToken == "test-refresh",
                 "应识别来自本次会话的授权，含 CLI 已退出情形");
+        }
+
+        // Real agy.exe ConPTY regression test: proves agy.exe ACTUALLY reads the submitted auth code
+        // via ConPTY TTY (fails immediately with Google's invalid_grant instead of silently hanging on pipe stdin).
+        if (AntigravityNativeCliAuthService.IsAvailable())
+        {
+            var (realSession, realErr) = AntigravityNativeCliLoginSession.StartAsync().GetAwaiter().GetResult();
+            using var realLogin = realSession ?? throw new Exception($"真实 agy.exe 启动失败：{realErr}");
+            Assert(realLogin.IsConPtyBacked, "真实 agy.exe 会话必须绑定 ConPTY");
+            Assert(realLogin.AuthorizationUrl.StartsWith("https://accounts.google.com/o/oauth2/", StringComparison.Ordinal)
+                && !realLogin.AuthorizationUrl.Contains('\x1b'), $"OAuth 链接应无 ANSI 污染：{realLogin.AuthorizationUrl}");
+            Assert(realLogin.TrySubmitAuthorizationCode("4/0Abco6DummyRegression\r\nCode1234567890", out var subErr), subErr);
+            Assert(SpinWait.SpinUntil(() => !realLogin.IsProcessAlive, 12000),
+                "真实 agy.exe 必须在收到 ConPTY 授权码后立即发起令牌交换并退出（不得忽略 stdin 挂死）");
+            var failResult = realLogin.PollLogin();
+            Assert(failResult is { Success: false } && failResult.Message.Contains("无效", StringComparison.Ordinal),
+                $"真实 agy.exe 提交测试码后应返回 Google 明确拒签原因，实际：{failResult?.Message}");
         }
     }
 
@@ -2067,9 +2093,12 @@ internal static class TestProgram
             "{\"Version\":1,\"PreferHotSwitchAntigravity\":true,\"AutoRestartAntigravity\":true}",
             new UTF8Encoding(false));
         var migrated = SwitcherSettings.Load(env.AppData);
-        AssertEq(3, migrated.Version);
+        AssertEq(4, migrated.Version);
         Assert(!migrated.PreferHotSwitchAntigravity, "旧版 settings 迁移后应关闭默认热切号");
         Assert(migrated.AutoRestartAntigravity, "应保留自动重启选项");
+        AssertEq(30, migrated.QuotaAutoPollIntervalMinutes);
+        Assert(!migrated.AntigravityBackgroundTokenKeepAlive, "迁移后应关闭后台全库令牌保活");
+        Assert(!migrated.AutoFailoverAntigravityOnQuotaZero, "迁移后应默认关闭反重力自动切号");
 
         // 7. Idle expired 1h access_token with valid refresh_token in local credential store must NOT be flagged 待授权
         var agRoot = Path.Combine(env.Root, "ag-idle-expired");

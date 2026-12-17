@@ -196,6 +196,13 @@ internal sealed class HiddenChildProcessJob : IDisposable
         }
     }
 
+    public bool TryAssignHandle(IntPtr processHandle)
+    {
+        if (!IsValid || processHandle == IntPtr.Zero) return false;
+        try { return AssignProcessToJobObject(_handle, processHandle); }
+        catch { return false; }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

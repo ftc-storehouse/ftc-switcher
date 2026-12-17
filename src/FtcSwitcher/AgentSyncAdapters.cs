@@ -343,10 +343,10 @@ internal static class AgentSyncAdapters
             }
         }
 
-        // 5. Saved logged-in accounts (Codex & Antigravity vaults)
-        if (config.SyncAccounts)
+        // 5. Saved logged-in accounts (Codex & optional Antigravity vaults)
+        if (config.SyncAccounts || config.SyncAntigravityAccounts)
         {
-            ScanSavedAccounts(home, appDataOverride, assets);
+            ScanSavedAccounts(home, appDataOverride, config, assets);
         }
 
         return assets;
@@ -1225,9 +1225,10 @@ internal static class AgentSyncAdapters
         public DateTime AddedAtUtc { get; set; } = DateTime.UtcNow;
     }
 
-    private static void ScanSavedAccounts(string home, string? appDataOverride, Dictionary<string, LocalSyncAsset> assets)
+    private static void ScanSavedAccounts(string home, string? appDataOverride, CloudSyncConfig config, Dictionary<string, LocalSyncAsset> assets)
     {
         // 1. Codex saved accounts (+ capture active ~/.codex/auth.json if present)
+        if (config.SyncAccounts)
         try
         {
             var codexHome = Path.Combine(home, ".codex");
@@ -1287,7 +1288,8 @@ internal static class AgentSyncAdapters
         }
         catch { }
 
-        // 2. Antigravity saved accounts (strip volatile runtime quota/error fields for deterministic hash!)
+        // 2. Antigravity saved accounts (opt-in only; disabled by default to prevent cross-device OAuth token reuse)
+        if (config.SyncAntigravityAccounts)
         try
         {
             var agDir = AntigravityVault.GetAccountsDir(appDataOverride);
@@ -1343,7 +1345,7 @@ internal static class AgentSyncAdapters
         out string detail)
     {
         detail = string.Empty;
-        if (!config.SyncAccounts)
+        if (!config.SyncAccounts && !config.SyncAntigravityAccounts)
         {
             detail = "已禁用已登录账号云同步";
             return false;
@@ -1352,6 +1354,7 @@ internal static class AgentSyncAdapters
         // 1. Codex account metadata (_meta.json)
         if (normRelPath.Equals("accounts/codex/_meta.json", StringComparison.OrdinalIgnoreCase))
         {
+            if (!config.SyncAccounts) { detail = "已禁用 Codex 账号云同步"; return false; }
             try
             {
                 var incoming = JsonSerializer.Deserialize<Dictionary<string, CodexAccountMetadata>>(contentBytes, JsonRead.Indented);
@@ -1384,6 +1387,7 @@ internal static class AgentSyncAdapters
         // 2. Codex account credential (accounts/codex/<key>.json)
         if (normRelPath.StartsWith("accounts/codex/", StringComparison.OrdinalIgnoreCase) && normRelPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
+            if (!config.SyncAccounts) { detail = "已禁用 Codex 账号云同步"; return false; }
             var fileName = Path.GetFileName(normRelPath);
             var existingSlot = Path.Combine(CodexAuthVault.GetAccountsDir(appDataOverride), fileName);
             if (File.Exists(existingSlot)) snapshotBeforeOverwrite(existingSlot);
@@ -1403,6 +1407,11 @@ internal static class AgentSyncAdapters
         // 3. Antigravity account credential (accounts/antigravity/<key>.json)
         if (normRelPath.StartsWith("accounts/antigravity/", StringComparison.OrdinalIgnoreCase) && normRelPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
+            if (!config.SyncAntigravityAccounts)
+            {
+                detail = "已默认关闭反重力令牌跨设备同步（防多 IP 复用风险）";
+                return false;
+            }
             try
             {
                 var dto = JsonSerializer.Deserialize<PortableCloudAntigravityAccount>(contentBytes, JsonRead.Indented);

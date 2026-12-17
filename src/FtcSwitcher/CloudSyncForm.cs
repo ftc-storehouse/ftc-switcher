@@ -73,6 +73,7 @@ internal sealed class CloudSyncForm : ModernFormBase
     private readonly CheckBox _globalNativeMemCheck = new();
     private readonly CheckBox _globalRulesCheck = new();
     private readonly CheckBox _globalAccountsCheck = new();
+    private readonly CheckBox _globalAgAccountsCheck = new();
     private readonly NumericUpDown _maxFileMbUpDown = new();
     private readonly ListView _agentListView = new();
     private readonly TextBox _skippedFilesBox = new();
@@ -435,17 +436,18 @@ internal sealed class CloudSyncForm : ModernFormBase
         _globalMcpCheck.Text = "MCP"; _globalMcpCheck.AutoSize = true; _globalMcpCheck.ForeColor = Palette.TextPrimary; _globalMcpCheck.Location = new Point(S(68), y + S(5));
         _globalNativeMemCheck.Text = "原生记忆"; _globalNativeMemCheck.AutoSize = true; _globalNativeMemCheck.ForeColor = Palette.TextPrimary; _globalNativeMemCheck.Location = new Point(S(130), y + S(5));
         _globalRulesCheck.Text = "规则/Hooks"; _globalRulesCheck.AutoSize = true; _globalRulesCheck.ForeColor = Palette.TextPrimary; _globalRulesCheck.Location = new Point(S(212), y + S(5));
-        _globalAccountsCheck.Text = "已登录账号(Codex/反重力)"; _globalAccountsCheck.AutoSize = true; _globalAccountsCheck.ForeColor = Palette.TextPrimary; _globalAccountsCheck.Location = new Point(S(308), y + S(5));
+        _globalAccountsCheck.Text = "Codex账号"; _globalAccountsCheck.AutoSize = true; _globalAccountsCheck.ForeColor = Palette.TextPrimary; _globalAccountsCheck.Location = new Point(S(300), y + S(5));
+        _globalAgAccountsCheck.Text = "反重力令牌(慎用)"; _globalAgAccountsCheck.AutoSize = true; _globalAgAccountsCheck.ForeColor = Palette.TextSecondary; _globalAgAccountsCheck.Location = new Point(S(382), y + S(5));
 
-        foreach (var chk in new[] { _globalSkillsCheck, _globalMcpCheck, _globalNativeMemCheck, _globalRulesCheck, _globalAccountsCheck })
+        foreach (var chk in new[] { _globalSkillsCheck, _globalMcpCheck, _globalNativeMemCheck, _globalRulesCheck, _globalAccountsCheck, _globalAgAccountsCheck })
         {
             chk.CheckedChanged += (_, _) => SaveGlobalAssetToggles();
             page.Controls.Add(chk);
         }
 
-        page.Controls.Add(Lbl("上限(MB)：", S(486), y + S(6)));
+        page.Controls.Add(Lbl("上限(MB)：", S(506), y + S(6)));
         _maxFileMbUpDown.Minimum = 1; _maxFileMbUpDown.Maximum = 50; _maxFileMbUpDown.Value = 5;
-        _maxFileMbUpDown.Bounds = new Rectangle(S(552), y + S(3), S(50), S(24));
+        _maxFileMbUpDown.Bounds = new Rectangle(S(572), y + S(3), S(50), S(24));
         _maxFileMbUpDown.ValueChanged += (_, _) => SaveGlobalAssetToggles();
         page.Controls.Add(_maxFileMbUpDown);
 
@@ -617,6 +619,7 @@ internal sealed class CloudSyncForm : ModernFormBase
             _globalNativeMemCheck.Checked = _config.SyncNativeMemories;
             _globalRulesCheck.Checked = _config.SyncRulesAndHooks;
             _globalAccountsCheck.Checked = _config.SyncAccounts;
+            _globalAgAccountsCheck.Checked = _config.SyncAntigravityAccounts;
             _maxFileMbUpDown.Value = Math.Clamp(_config.MaxSingleFileMb, 1, 50);
         }
         finally
@@ -1044,6 +1047,7 @@ internal sealed class CloudSyncForm : ModernFormBase
         _config.SyncNativeMemories = _globalNativeMemCheck.Checked;
         _config.SyncRulesAndHooks = _globalRulesCheck.Checked;
         _config.SyncAccounts = _globalAccountsCheck.Checked;
+        _config.SyncAntigravityAccounts = _globalAgAccountsCheck.Checked;
         _config.MaxSingleFileMb = (int)_maxFileMbUpDown.Value;
         _config.TrySave(_appDataOverride);
     }

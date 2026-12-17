@@ -44,6 +44,12 @@ internal sealed class AntigravityAccountRecord
     public bool IsForbidden { get; set; }
     public string? ForbiddenReason { get; set; }
     public string? ValidationUrl { get; set; }
+    public bool AuthLocked { get; set; }
+    public string? AuthLockReason { get; set; }
+    public DateTime? AuthLockedAtUtc { get; set; }
+    public DateTime? MetadataSyncedAtUtc { get; set; }
+    public DateTime? IdentityVerifiedAtUtc { get; set; }
+    public string? IdentityVerifiedRefreshTokenHash { get; set; }
     public string? Notes { get; set; }
     public List<string> Tags { get; set; } = [];
     public string? LastQuotaError { get; set; }
@@ -60,6 +66,41 @@ internal sealed class AntigravityAccountRecord
         || (IsForbidden && !string.IsNullOrWhiteSpace(ForbiddenReason)
             && (ForbiddenReason.Contains("验证", StringComparison.OrdinalIgnoreCase)
                 || ForbiddenReason.Contains("validation", StringComparison.OrdinalIgnoreCase)));
+
+    public bool IsCircuitLocked => IsForbidden || NeedsWebValidation || AuthLocked;
+
+    public string? EffectiveLockReason =>
+        AuthLocked ? (string.IsNullOrWhiteSpace(AuthLockReason) ? "授权失效，需要手动重新授权" : AuthLockReason)
+        : IsForbidden ? (string.IsNullOrWhiteSpace(ForbiddenReason) ? "账号受限/需验证" : ForbiddenReason)
+        : NeedsWebValidation ? "需要网页验证" : null;
+
+    public bool HasFreshMetadata(DateTime? utcNowOverride = null)
+    {
+        var now = utcNowOverride ?? QuotaRequestGuard.UtcNow;
+        return !string.IsNullOrWhiteSpace(AntigravityVault.NormalizeProjectId(ProjectId))
+            && !string.IsNullOrWhiteSpace(SubscriptionTier)
+            && IsGcpTosProbed
+            && MetadataSyncedAtUtc.HasValue
+            && (now - MetadataSyncedAtUtc.Value) < QuotaRequestGuard.MetadataCacheTtl;
+    }
+
+    public bool IsIdentityVerifiedForCurrentToken() =>
+        !string.IsNullOrWhiteSpace(Email)
+        && !string.IsNullOrWhiteSpace(RefreshToken)
+        && IdentityVerifiedAtUtc.HasValue
+        && string.Equals(IdentityVerifiedRefreshTokenHash, ComputeRefreshTokenFingerprint(RefreshToken), StringComparison.Ordinal);
+
+    public void MarkIdentityVerified(DateTime? utcNowOverride = null)
+    {
+        IdentityVerifiedAtUtc = utcNowOverride ?? QuotaRequestGuard.UtcNow;
+        IdentityVerifiedRefreshTokenHash = ComputeRefreshTokenFingerprint(RefreshToken);
+    }
+
+    public static string ComputeRefreshTokenFingerprint(string? refreshToken)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) return string.Empty;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken.Trim())))[..16].ToLowerInvariant();
+    }
 
     public bool IsAccessTokenFresh =>
         !string.IsNullOrWhiteSpace(AccessToken)
@@ -82,6 +123,7 @@ internal sealed class AntigravityAccountRecord
                     : $"Antigravity ({AccountKey[..Math.Min(8, AccountKey.Length)]})";
             if (!string.IsNullOrWhiteSpace(SubscriptionTier)) who += $" ({SubscriptionTier})";
             if (IsPendingAuthorization) who += " [待授权]";
+            else if (AuthLocked) who += " [需重授权]";
             else if (IsForbidden) who += " [受限]";
             return who;
         }

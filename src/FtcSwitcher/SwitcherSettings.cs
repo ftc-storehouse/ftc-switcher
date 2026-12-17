@@ -5,6 +5,7 @@ using Microsoft.Win32;
 namespace FtcSwitcher;
 
 internal enum SwitcherAppTarget { Codex = 0, Antigravity = 1 }
+internal enum QuotaPollMode { LowFrequency = 0, PassiveOnly = 1, ManualOnly = 2 }
 internal enum BadgeAnchorCorner { TitleBarRight = 0, TopLeft = 1, TopRight = 2, BottomRight = 3, BottomLeft = 4 }
 internal enum BadgeVisualMode { PillBar = 0, CuteOrb = 1 }
 internal enum OrbMascotKind { MochiCat = 0, StarBunny = 1, HoneyBear = 2, MinimalRing = 3, CustomAvatar = 4 }
@@ -21,10 +22,16 @@ internal sealed class SwitcherSettings
     public const int DefaultAntigravityTitleBarRightOffsetDip = 180;
     public const int DefaultAntigravityTitleBarVerticalOffsetDip = 0;
 
-    public int Version { get; set; } = 3;
+    public int Version { get; set; } = 4;
     public bool AutoRestartDesktop { get; set; } = true;
-    public bool AutoFailoverOnQuotaZero { get; set; } = true;
+    public bool AutoFailoverOnQuotaZero { get; set; } = false;
     public bool ShowWindowBadge { get; set; } = true;
+    public QuotaPollMode QuotaPollMode { get; set; } = QuotaPollMode.LowFrequency;
+    public int QuotaAutoPollIntervalMinutes { get; set; } = QuotaRequestGuard.DefaultAutoPollIntervalMinutes;
+    public bool PollOnlyWhenClientRunning { get; set; } = true;
+    public int AutoFailoverCooldownMinutes { get; set; } = QuotaRequestGuard.DefaultFailoverCooldownMinutes;
+    public bool AntigravityBackgroundTokenKeepAlive { get; set; } = false;
+    public bool AntigravityPreferOfficialCliQuota { get; set; } = true;
     public string PreferredGatewayProviderId { get; set; } = "company-gw";
     public string? SelectedChatGptAccountKey { get; set; }
     public DateTime? LastAccountOrModeSwitchUtc { get; set; }
@@ -37,7 +44,7 @@ internal sealed class SwitcherSettings
     public DateTime? LastAntigravitySwitchUtc { get; set; }
     public bool AutoRestartAntigravity { get; set; } = true;
     public bool PreferHotSwitchAntigravity { get; set; } = false;
-    public bool AutoFailoverAntigravityOnQuotaZero { get; set; } = true;
+    public bool AutoFailoverAntigravityOnQuotaZero { get; set; } = false;
     public bool AutoOpenGeminiRelayOnQuotaZero { get; set; } = true;
     public bool ShowAntigravityBadge { get; set; } = true;
     public BadgeAnchorCorner AntigravityBadgeAnchor { get; set; } = BadgeAnchorCorner.TitleBarRight;
@@ -50,8 +57,14 @@ internal sealed class SwitcherSettings
     public int GeminiMcpPort { get; set; } = 8787;
 
     public int MobileRemotePort { get; set; } = MobileRemoteServer.DefaultPort;
+    public int MobileRemoteDiscoveryPort { get; set; } = MobileNetworkDiscoveryService.DefaultDiscoveryPort;
     public bool MobileRemoteAllowLan { get; set; } = true;
     public bool MobileRemoteAutoStart { get; set; } = false;
+    public string MobileRemoteSignalingUrl { get; set; } = string.Empty;
+    public string MobileRemoteStunServers { get; set; } = string.Empty;
+    public string MobileRemoteTurnUrl { get; set; } = string.Empty;
+    public string MobileRemoteTurnUsername { get; set; } = string.Empty;
+    public string MobileRemoteTurnPassword { get; set; } = string.Empty;
     public string MobileRemoteTunnelToken { get; set; } = string.Empty;
     public string MobileRemotePublicBaseUrl { get; set; } = string.Empty;
     public string MobileNotifyWebhookUrl { get; set; } = string.Empty;
@@ -153,7 +166,22 @@ internal sealed class SwitcherSettings
             if (string.IsNullOrWhiteSpace(loaded.UiThemePreset)) loaded.UiThemePreset = "cloud_cream";
             loaded.UiWindowOpacityPercent = Math.Clamp(loaded.UiWindowOpacityPercent <= 0 ? 100 : loaded.UiWindowOpacityPercent, 75, 100);
             loaded.CustomAvatar?.Clamp();
-            if (loaded.Version < 3) { loaded.PreferHotSwitchAntigravity = false; loaded.Version = 3; }
+            if (loaded.Version < 3) { loaded.PreferHotSwitchAntigravity = false; }
+            if (loaded.Version < 4)
+            {
+                loaded.QuotaPollMode = QuotaPollMode.LowFrequency;
+                loaded.QuotaAutoPollIntervalMinutes = QuotaRequestGuard.DefaultAutoPollIntervalMinutes;
+                loaded.PollOnlyWhenClientRunning = true;
+                loaded.AutoFailoverCooldownMinutes = QuotaRequestGuard.DefaultFailoverCooldownMinutes;
+                loaded.AntigravityBackgroundTokenKeepAlive = false;
+                loaded.AntigravityPreferOfficialCliQuota = true;
+                loaded.AutoFailoverAntigravityOnQuotaZero = false;
+                loaded.AutoFailoverOnQuotaZero = false;
+                loaded.PreferHotSwitchAntigravity = false;
+                loaded.Version = 4;
+            }
+            loaded.QuotaAutoPollIntervalMinutes = QuotaRequestGuard.ClampAutoPollMinutes(loaded.QuotaAutoPollIntervalMinutes);
+            loaded.AutoFailoverCooldownMinutes = QuotaRequestGuard.ClampFailoverCooldownMinutes(loaded.AutoFailoverCooldownMinutes);
             return loaded;
         }
         catch { return new SwitcherSettings(); }

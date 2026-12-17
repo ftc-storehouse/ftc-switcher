@@ -1,15 +1,15 @@
 package com.ftcswitcher.remote.service
 
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.ftcswitcher.remote.FtcRemoteApp
-import com.ftcswitcher.remote.data.SseEvent
+import com.ftcswitcher.remote.transport.WsEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,8 +17,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+/**
+ * Ultra-lightweight foreground service maintaining the 4-tier full-duplex WebSocket connection
+ * for instant lockscreen approval prompts & AI task-completion alerts.
+ */
 class RemoteKeepAliveService : Service() {
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var collectorJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -31,17 +35,13 @@ class RemoteKeepAliveService : Service() {
         }
 
         val app = application as FtcRemoteApp
-        if (!app.store.load().isPaired) {
+        val cfg = app.store.load()
+        if (!cfg.isPaired) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val initialStatus = if (app.sseClient.isConnected.value) {
-            "实时在线 · ${app.apiClient.activeRouteKind.label}"
-        } else {
-            "正在连接桌面端 FTC Switcher…"
-        }
-        val notif = NotificationHelper.buildKeepAliveNotification(this, initialStatus)
+        val notif = NotificationHelper.buildKeepAliveNotification(this, "正在维护四级路由长连接…")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NotificationHelper.KEEP_ALIVE_NOTIFICATION_ID,
@@ -52,47 +52,68 @@ class RemoteKeepAliveService : Service() {
             startForeground(NotificationHelper.KEEP_ALIVE_NOTIFICATION_ID, notif)
         }
 
-        app.sseClient.start()
-        observeSse(app)
+        app.wsClient.start()
+        observeWs(app)
         return START_STICKY
     }
 
-    private fun observeSse(app: FtcRemoteApp) {
-        collectorJob?.cancel()
+    private fun observeWs(app: FtcRemoteApp) {
+        if (collectorJob != null) return
         collectorJob = serviceScope.launch {
-            app.sseClient.events.collect { ev ->
-                val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            app.wsClient.events.collect { ev ->
                 when (ev) {
-                    is SseEvent.Connected -> {
-                        val text = "实时在线 · ${app.apiClient.activeRouteKind.label}"
-                        mgr.notify(
-                            NotificationHelper.KEEP_ALIVE_NOTIFICATION_ID,
-                            NotificationHelper.buildKeepAliveNotification(this@RemoteKeepAliveService, text)
+                    is WsEvent.Connected -> {
+                        val msText = if (ev.latencyMs > 0) " (${ev.latencyMs}ms)" else ""
+                        updateKeepAliveStatus("在线 · ${ev.routeKind.label}$msText · 支持锁屏一键审批")
+                    }
+
+                    is WsEvent.Disconnected -> {
+                        updateKeepAliveStatus("网络波动，四级路由自动重连中…")
+                    }
+
+                    is WsEvent.ApprovalRequest -> {
+                        NotificationHelper.notifyApprovalRequest(this@RemoteKeepAliveService, ev.approval)
+                    }
+
+                    is WsEvent.ApprovalResolved -> {
+                        NotificationHelper.cancelApprovalNotification(this@RemoteKeepAliveService, ev.approvalId)
+                    }
+
+                    is WsEvent.AgentCompletedAlert -> {
+                        val prefix = if (ev.succeeded) "✅ " else "⚠️ "
+                        NotificationHelper.notifyAgentEvent(
+                            this@RemoteKeepAliveService,
+                            ev.sessionId,
+                            "$prefix${ev.title.ifBlank { "AI 任务已结束" }}",
+                            ev.summary.ifBlank { "点击查看执行详情" }
                         )
                     }
-                    is SseEvent.Disconnected -> {
-                        mgr.notify(
-                            NotificationHelper.KEEP_ALIVE_NOTIFICATION_ID,
-                            NotificationHelper.buildKeepAliveNotification(
-                                this@RemoteKeepAliveService,
-                                "连接已断开，自动重连中…"
-                            )
-                        )
+
+                    is WsEvent.AgentFinished -> {
+                        val sess = ev.session
+                        if (sess != null) {
+                            val title = if (sess.status == "completed") "✅ ${sess.title} 已完成" else "⚠️ ${sess.title} 已结束 (${sess.status})"
+                            val body = sess.lastSummary.ifBlank { "点击查看详细输出与 Git Diff" }
+                            NotificationHelper.notifyAgentEvent(this@RemoteKeepAliveService, ev.sessionId, title, body)
+                        }
                     }
-                    is SseEvent.AgentFinished -> {
-                        val s = ev.session
-                        val ok = s?.status == "completed"
-                        val title = if (ok) "✅ ${s?.title ?: "Agent 任务"} 已完成" else "⚠️ ${s?.title ?: "Agent 任务"} 已结束"
-                        val summary = s?.lastSummary?.ifBlank { null } ?: "点击查看实时输出与 Git Diff"
-                        NotificationHelper.notifyAgentEvent(this@RemoteKeepAliveService, ev.sessionId, title, summary)
-                    }
-                    is SseEvent.Unauthorized -> {
+
+                    is WsEvent.Unauthorized -> {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
+
                     else -> Unit
                 }
             }
+        }
+    }
+
+    private fun updateKeepAliveStatus(text: String) {
+        try {
+            val notif = NotificationHelper.buildKeepAliveNotification(this, text)
+            NotificationManagerCompat.from(this).notify(NotificationHelper.KEEP_ALIVE_NOTIFICATION_ID, notif)
+        } catch (_: Exception) {
         }
     }
 
@@ -107,14 +128,12 @@ class RemoteKeepAliveService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, RemoteKeepAliveService::class.java)
-            runCatching {
-                ContextCompat.startForegroundService(context, intent)
-            }
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
             val intent = Intent(context, RemoteKeepAliveService::class.java).apply { action = ACTION_STOP }
-            runCatching { context.startService(intent) }
+            context.startService(intent)
         }
     }
 }

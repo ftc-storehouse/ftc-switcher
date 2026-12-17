@@ -20,8 +20,8 @@ android {
         applicationId = "com.ftcswitcher.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 260
-        versionName = "2.6"
+        versionCode = 340
+        versionName = "3.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

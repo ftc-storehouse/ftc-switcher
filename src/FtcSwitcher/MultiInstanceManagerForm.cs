@@ -101,7 +101,7 @@ internal sealed class MultiInstanceManagerForm : ModernFormBase
         var footer = new Panel { Bounds = new Rectangle(S(20), ClientSize.Height - S(90), ClientSize.Width - S(40), S(76)), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BackColor = Palette.Surface, Tag = "themed_surface" };
         _statusLabel.SetBounds(0, S(2), footer.Width, S(22)); _statusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _statusLabel.ForeColor = Palette.TextSecondary; _statusLabel.Font = UiPaintCache.PixelFont(11.6, false, DeviceDpi); _statusLabel.Tag = "themed_sub";
-        _statusLabel.Text = "提示：每个实例均使用独立 --user-data-dir 与独立凭据目录，可同时登录不同账号并排运行。";
+        _statusLabel.Text = "合规提醒：官方服务条款对多账号并行与高频切换有明确限制，保持单主账号稳定使用最安全。";
 
         _btnLaunch.SetBounds(0, S(32), S(126), S(34)); _btnLaunch.Click += async (_, _) => await LaunchSelectedAsync();
         _btnStop.SetBounds(S(136), S(32), S(108), S(34)); _btnStop.Click += (_, _) => StopSelected();

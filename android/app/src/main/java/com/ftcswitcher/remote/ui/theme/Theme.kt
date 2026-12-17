@@ -17,6 +17,8 @@ object FtcColors {
     val Border = Color(0xFF26334D)
     val Text = Color(0xFFEEF2FF)
     val Muted = Color(0xFF94A3B8)
+    val TextSub = Color(0xFF94A3B8)
+    val TextDim = Color(0xFF64748B)
     val Accent = Color(0xFF3B82F6)
     val Ag = Color(0xFF8B5CF6)
     val AgSoft = Color(0xFFC4B5FD)

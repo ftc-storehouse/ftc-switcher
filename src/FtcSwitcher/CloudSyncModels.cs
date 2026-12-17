@@ -97,6 +97,7 @@ internal sealed class CloudSyncConfig
     public bool SyncNativeMemories { get; set; } = true;
     public bool SyncRulesAndHooks { get; set; } = true;
     public bool SyncAccounts { get; set; } = true;
+    public bool SyncAntigravityAccounts { get; set; } = false;
 
     // Optional End-to-End Encryption for MCP / secrets
     public bool EncryptMcpSecrets { get; set; } = false;

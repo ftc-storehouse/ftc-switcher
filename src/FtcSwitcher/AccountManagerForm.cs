@@ -30,6 +30,9 @@ internal sealed class AccountManagerForm : ModernFormBase
         public bool IsPendingOAuth { get; init; }
         public bool IsForbidden { get; init; }
         public string? ForbiddenReason { get; init; }
+        public bool AuthLocked { get; init; }
+        public DateTime? BackoffUntilUtc { get; init; }
+        public string? BackoffReason { get; init; }
         public bool NeedsWebValidation { get; init; }
         public string? ValidationUrl { get; init; }
         public string? LastQuotaError { get; init; }
@@ -259,15 +262,27 @@ internal sealed class AccountManagerForm : ModernFormBase
         var valUrl = !string.IsNullOrWhiteSpace(rec.ValidationUrl) ? rec.ValidationUrl : (!string.IsNullOrWhiteSpace(q?.ValidationUrl) ? AntigravityQuotaService.FormatGoogleValidationUrl(q.ValidationUrl, rec.Email) : null);
         var tier = (rec.SubscriptionTier ?? q?.SubscriptionTier)?.Trim().ToUpperInvariant();
 
+        var guardSnap = QuotaRequestGuard.GetAccountStateSnapshot("antigravity", rec.AccountKey);
+        var isLocked = rec.AuthLocked || guardSnap.IsHardLocked;
+        var lockReason = rec.EffectiveLockReason ?? guardSnap.HardLockReason;
+        var backoffUntil = guardSnap.IsInBackoff(QuotaRequestGuard.UtcNow) ? guardSnap.BackoffUntilUtc : null;
+
         return new AccountCardViewModel
         {
             Platform = AccountManagerPlatform.Antigravity, AccountKey = rec.AccountKey,
             Email = string.IsNullOrWhiteSpace(rec.Email) ? rec.DisplayLabel : rec.Email, DisplayName = rec.DisplayName,
             Tier = rec.IsPendingAuthorization ? null : (string.IsNullOrWhiteSpace(tier) ? "FREE" : tier),
             IsActive = isActive, IsPendingOAuth = rec.IsPendingAuthorization,
-            IsForbidden = rec.IsForbidden || q?.IsForbidden == true, ForbiddenReason = rec.ForbiddenReason ?? q?.ForbiddenReason,
+            IsForbidden = rec.IsForbidden || q?.IsForbidden == true || isLocked,
+            ForbiddenReason = lockReason ?? rec.ForbiddenReason ?? q?.ForbiddenReason,
+            AuthLocked = isLocked,
+            BackoffUntilUtc = backoffUntil,
+            BackoffReason = backoffUntil.HasValue ? guardSnap.BackoffReason : null,
             NeedsWebValidation = rec.NeedsWebValidation || !string.IsNullOrWhiteSpace(valUrl), ValidationUrl = valUrl,
-            LastQuotaError = rec.LastQuotaError, Notes = rec.Notes, Tags = rec.Tags ?? [],
+            LastQuotaError = backoffUntil.HasValue
+                ? $"限流退避中，{backoffUntil.Value.ToLocalTime():HH:mm:ss} 后可重试"
+                : rec.LastQuotaError,
+            Notes = rec.Notes, Tags = rec.Tags ?? [],
             AvailableAiCredits = rec.AvailableAiCredits ?? q?.AvailableAiCredits,
             RefreshedAtUtc = q?.SampledAtUtc ?? rec.LastQuotaErrorAtUtc,
             QuotaCells = cells, PrimaryPercent = primaryCell?.Percent, PrimaryResetText = primaryCell?.ResetText,
@@ -300,7 +315,9 @@ internal sealed class AccountManagerForm : ModernFormBase
     }
 
     private static bool IsAttention(AccountCardViewModel a) =>
-        a.IsPendingOAuth || a.IsForbidden || a.NeedsWebValidation || !string.IsNullOrWhiteSpace(a.LastQuotaError) || a.PrimaryPercent is < 15.0;
+        a.IsPendingOAuth || a.IsForbidden || a.AuthLocked || a.NeedsWebValidation
+        || (a.BackoffUntilUtc.HasValue && a.BackoffUntilUtc.Value > QuotaRequestGuard.UtcNow)
+        || !string.IsNullOrWhiteSpace(a.LastQuotaError) || a.PrimaryPercent is < 15.0;
 
     private void ApplyFilterAndSort()
     {
@@ -407,10 +424,29 @@ internal sealed class AccountManagerForm : ModernFormBase
         g.FillEllipse(UiPaintCache.Brush(running ? Palette.HealthyDot : Palette.TextSecondary), cRect.Left + ScalePx(8), cy - d / 2, d, d);
         UiTypography.DrawCrispText(g, cText, tinyFont, new Rectangle(cRect.Left + ScalePx(18), cRect.Top, cRect.Width - ScalePx(22), cRect.Height), Palette.TextSecondary, Palette.CardBackground, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
+        // Compliance refresh policy pill
+        var cfg = SwitcherSettings.Load(_appDataOverride);
+        var (lockedCnt, boCnt) = QuotaRequestGuard.GetStatusCounts(_platform == AccountManagerPlatform.Antigravity ? "antigravity" : "codex");
+        var pLabel = cfg.QuotaPollMode switch
+        {
+            QuotaPollMode.ManualOnly => "仅手动 ▾",
+            QuotaPollMode.PassiveOnly => "仅被动 ▾",
+            _ => $"低频 {cfg.QuotaAutoPollIntervalMinutes}m ▾"
+        };
+        if (lockedCnt > 0 || boCnt > 0) pLabel += $" · 护{lockedCnt + boCnt}";
+        var pw = TextRenderer.MeasureText(pLabel, tinyBold).Width + ScalePx(18);
+        var pRect = new Rectangle(cRect.Left - ScalePx(8) - pw, cy - ScalePx(12), pw, ScalePx(24));
+        var pWarn = lockedCnt > 0 || boCnt > 0;
+        var pBg = _hoveredChromeKey == "act_policy" ? Palette.SurfaceHover : (pWarn ? Palette.GetSoftTint(Palette.WarningDot) : Palette.CardBackground);
+        var pFg = pWarn ? Palette.WarningDot : Palette.AccentGateway;
+        UiPaintCache.DrawRounded(g, pRect, pBg, pWarn ? Palette.WarningDot : Palette.Border, ScalePx(12));
+        UiTypography.DrawCrispText(g, pLabel, tinyBold, pRect, pFg, pBg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        _chromeHits.Add(new(pRect, "act_policy", null, "配置配额刷新策略（低频/被动/仅手动）、熔断状态与合规提醒"));
+
         // Transient status feedback
         var msg = DateTime.UtcNow < _statusFeedbackUntilUtc || _batchRefreshing ? _statusFeedback : null;
-        if (!string.IsNullOrWhiteSpace(msg) && cRect.Left - segRect.Right > ScalePx(100))
-            UiTypography.DrawCrispText(g, msg, tinyFont, new Rectangle(segRect.Right + ScalePx(12), _headerRect.Top, cRect.Left - segRect.Right - ScalePx(24), _headerRect.Height), Palette.AccentGateway, Palette.Surface, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        if (!string.IsNullOrWhiteSpace(msg) && pRect.Left - segRect.Right > ScalePx(100))
+            UiTypography.DrawCrispText(g, msg, tinyFont, new Rectangle(segRect.Right + ScalePx(12), _headerRect.Top, pRect.Left - segRect.Right - ScalePx(24), _headerRect.Height), Palette.AccentGateway, Palette.Surface, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
     private void DrawMinimalToolbar(Graphics g)
@@ -463,14 +499,14 @@ internal sealed class AccountManagerForm : ModernFormBase
         _chromeHits.Add(new(ckR, "act_cockpit", null, "从本机 Cockpit Tools 一键导入"));
         rx = ckR.Left - ScalePx(6);
 
-        var refText = _batchRefreshing ? "停止刷新" : "刷新全部";
+        var refText = _batchRefreshing ? "停止刷新" : "串行刷新";
         var refW = TextRenderer.MeasureText(refText, tinyBold).Width + ScalePx(30);
         var refR = new Rectangle(rx - refW, cy - bh / 2, refW, bh);
         var refBg = _batchRefreshing ? Palette.GetSoftTint(Palette.AccentGateway) : (_hoveredChromeKey == "act_refresh_all" ? Palette.SurfaceHover : Palette.Surface);
         UiPaintCache.DrawRounded(g, refR, refBg, _batchRefreshing ? Palette.AccentGateway : Palette.Border, ScalePx(8));
         UiIcons.RefreshRotated(g, new Rectangle(refR.Left + ScalePx(7), cy - ScalePx(6), ScalePx(12), ScalePx(12)), _batchRefreshing ? Palette.AccentGateway : Palette.TextSecondary, _batchRefreshing ? _refreshSpinDeg : 0f);
         UiTypography.DrawCrispText(g, refText, tinyBold, new Rectangle(refR.Left + ScalePx(22), refR.Top, refR.Width - ScalePx(26), refR.Height), _batchRefreshing ? Palette.AccentGateway : Palette.TextPrimary, refBg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        _chromeHits.Add(new(refR, "act_refresh_all", null, _batchRefreshing ? "取消批量刷新" : "刷新全部账号配额 (F5)"));
+        _chromeHits.Add(new(refR, "act_refresh_all", null, _batchRefreshing ? "取消串行刷新" : "单路串行按需刷新缓存已过期的未受限账号 (F5，自动跳过冷却与熔断账号)"));
         rx = refR.Left - ScalePx(6);
 
         var addW = TextRenderer.MeasureText("添加账号", tinyBold).Width + ScalePx(28);
@@ -551,6 +587,7 @@ internal sealed class AccountManagerForm : ModernFormBase
             case "flt_Healthy": _statusFilter = StatusFilter.Healthy; ApplyFilterAndSort(); break;
             case "flt_Attention": _statusFilter = StatusFilter.Attention; ApplyFilterAndSort(); break;
             case "act_privacy": _privacyMode = !_privacyMode; _viewport.Invalidate(); Invalidate(hit.Rect); break;
+            case "act_policy": ShowRefreshPolicyMenu(hit.Rect); break;
             case "act_cockpit": ImportCockpitToolsRequested?.Invoke(this, _platform); break;
             case "act_refresh_all": if (_batchRefreshing) _batchRefreshCts?.Cancel(); else _ = TriggerBatchRefreshAsync(); break;
             case "act_add":
@@ -558,6 +595,76 @@ internal sealed class AccountManagerForm : ModernFormBase
                 else ShowCodexAddMenu(hit.Rect);
                 break;
         }
+    }
+
+    private void ShowRefreshPolicyMenu(Rectangle anchor)
+    {
+        var cfg = SwitcherSettings.Load(_appDataOverride);
+        var (lockedCnt, boCnt) = QuotaRequestGuard.GetStatusCounts();
+        _popupMenu.Items.Clear();
+        _popupMenu.Items.Add(new ToolStripMenuItem("合规提醒：建议保持单一主账号稳定使用，降低高频切号") { Enabled = false });
+        _popupMenu.Items.Add(new ToolStripSeparator());
+
+        void AddMode(string text, QuotaPollMode mode)
+        {
+            var it = new ToolStripMenuItem(text) { Checked = cfg.QuotaPollMode == mode };
+            it.Click += (_, _) =>
+            {
+                cfg.QuotaPollMode = mode;
+                cfg.TrySave(_appDataOverride);
+                Invalidate(_headerRect);
+                SetTransientStatus($"已切换刷新策略：{text}");
+            };
+            _popupMenu.Items.Add(it);
+        }
+        AddMode("低频自动刷新（推荐）", QuotaPollMode.LowFrequency);
+        AddMode("仅被动读本地缓存与日志", QuotaPollMode.PassiveOnly);
+        AddMode("仅手动刷新（零自动联网）", QuotaPollMode.ManualOnly);
+        _popupMenu.Items.Add(new ToolStripSeparator());
+
+        foreach (var mins in new[] { 15, 30, 60, 120 })
+        {
+            var m = mins;
+            var it = new ToolStripMenuItem(m == 30 ? $"自动刷新间隔：{m} 分钟（推荐）" : $"自动刷新间隔：{m} 分钟")
+            {
+                Checked = cfg.QuotaAutoPollIntervalMinutes == m
+            };
+            it.Click += (_, _) =>
+            {
+                cfg.QuotaAutoPollIntervalMinutes = m;
+                cfg.TrySave(_appDataOverride);
+                Invalidate(_headerRect);
+                SetTransientStatus($"自动刷新间隔已调整为 {m} 分钟");
+            };
+            _popupMenu.Items.Add(it);
+        }
+        _popupMenu.Items.Add(new ToolStripSeparator());
+
+        var onlyRun = new ToolStripMenuItem("仅在客户端运行时自动刷新") { Checked = cfg.PollOnlyWhenClientRunning };
+        onlyRun.Click += (_, _) => { cfg.PollOnlyWhenClientRunning = !cfg.PollOnlyWhenClientRunning; cfg.TrySave(_appDataOverride); Invalidate(_headerRect); };
+        _popupMenu.Items.Add(onlyRun);
+
+        var preferCli = new ToolStripMenuItem("优先官方 agy CLI 查活跃额度") { Checked = cfg.AntigravityPreferOfficialCliQuota };
+        preferCli.Click += (_, _) => { cfg.AntigravityPreferOfficialCliQuota = !cfg.AntigravityPreferOfficialCliQuota; cfg.TrySave(_appDataOverride); Invalidate(_headerRect); };
+        _popupMenu.Items.Add(preferCli);
+
+        if (boCnt > 0 || lockedCnt > 0)
+        {
+            _popupMenu.Items.Add(new ToolStripSeparator());
+            _popupMenu.Items.Add(new ToolStripMenuItem($"当前保护态：熔断锁定 {lockedCnt} / 限流退避 {boCnt}") { Enabled = false });
+            if (boCnt > 0)
+            {
+                _popupMenu.Items.Add("清除全部临时限流退避", null, (_, _) =>
+                {
+                    QuotaRequestGuard.ClearAllBackoffs();
+                    ReloadAccountsFromStore();
+                    Invalidate(_headerRect);
+                    SetTransientStatus("已清除全部临时限流退避计时。");
+                });
+            }
+        }
+        ModernMenuStyling.Apply(_popupMenu, Palette, CornerStyle);
+        _popupMenu.Show(this, new Point(anchor.Left, anchor.Bottom + 4));
     }
 
     private void ShowCodexAddMenu(Rectangle anchor)
@@ -572,7 +679,7 @@ internal sealed class AccountManagerForm : ModernFormBase
 
     // ==================== Account Actions ====================
 
-    private async Task RefreshSingleAccountAsync(AccountCardViewModel vm)
+    private async Task RefreshSingleAccountAsync(AccountCardViewModel vm, bool bypassManualDebounce = false)
     {
         if (_isPreviewFixture) return;
         if (vm.IsPendingOAuth) { AddAntigravityAccountRequested?.Invoke(this, (vm.Email, vm.Notes)); return; }
@@ -582,15 +689,27 @@ internal sealed class AccountManagerForm : ModernFormBase
         SetTransientStatus($"正在刷新 {MaskEmail(vm.Email)}…", 15);
         try
         {
+            var settings = SwitcherSettings.Load(_appDataOverride);
             var rec = AntigravityVault.LoadAccount(vm.AccountKey, _appDataOverride) ?? vm.RawAntigravity;
             if (rec is null) return;
-            var (_, _, err) = await Task.Run(() => AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(rec, _appDataOverride));
+            var (_, _, err) = await Task.Run(() => AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(
+                rec, _appDataOverride, CancellationToken.None,
+                isManual: true, bypassManualDebounce: bypassManualDebounce,
+                isActiveDesktopAccount: vm.IsActive, settings: settings));
             if (IsDisposed) return;
             ReloadAccountsFromStore();
             AccountsMutated?.Invoke(this, EventArgs.Empty);
-            SetTransientStatus(string.IsNullOrWhiteSpace(err) ? $"已刷新：{MaskEmail(vm.Email)}" : $"{MaskEmail(vm.Email)}：{err}");
+            SetTransientStatus(string.IsNullOrWhiteSpace(err) ? $"已刷新：{MaskEmail(vm.Email)}" : $"{MaskEmail(vm.Email)}：{err}", 8);
         }
-        finally { _refreshingKeys.Remove(vm.AccountKey); if (!IsDisposed) _viewport.Invalidate(); }
+        finally { _refreshingKeys.Remove(vm.AccountKey); if (!IsDisposed) { Invalidate(_headerRect); _viewport.Invalidate(); } }
+    }
+
+    private async Task UnlockAndRetryAccountAsync(AccountCardViewModel vm)
+    {
+        if (_isPreviewFixture || vm.Platform != AccountManagerPlatform.Antigravity) return;
+        AntigravitySwitchCoordinator.UnlockAccountForRetry(vm.AccountKey, _appDataOverride);
+        ReloadAccountsFromStore();
+        await RefreshSingleAccountAsync(vm, bypassManualDebounce: true);
     }
 
     private async Task TriggerBatchRefreshAsync()
@@ -614,48 +733,68 @@ internal sealed class AccountManagerForm : ModernFormBase
         });
         Invalidate(_toolbarRect);
 
-        int done = 0, ok = 0;
-        long lastUiTick = 0;
-        using var sem = new SemaphoreSlim(6, 6);
+        // Stage 4: Strictly serial single-concurrency refresh, hard-skipping locked/cooling accounts.
+        int done = 0, ok = 0, skipped = 0;
+        var settings = SwitcherSettings.Load(_appDataOverride);
         try
         {
-            SetTransientStatus($"刷新中 0/{targets.Count}…", 60);
-            foreach (var t in targets) _refreshingKeys.Add(t.AccountKey);
-            _viewport.Invalidate();
-
-            await Task.WhenAll(targets.Select(async vm =>
+            SetTransientStatus($"串行按需刷新中 0/{targets.Count}…", 60);
+            foreach (var vm in targets)
             {
-                await sem.WaitAsync(ct);
+                if (IsDisposed || ct.IsCancellationRequested) break;
+                var rec = AntigravityVault.LoadAccount(vm.AccountKey, _appDataOverride) ?? vm.RawAntigravity;
+                if (rec is null) { done++; continue; }
+
+                if (rec.IsCircuitLocked)
+                {
+                    skipped++;
+                    done++;
+                    SetTransientStatus($"串行刷新 {done}/{targets.Count}（跳过受限/锁定 {skipped}）…", 30);
+                    continue;
+                }
+
+                var preDec = QuotaRequestGuard.EvaluateAccountProbe(
+                    "antigravity", rec.AccountKey, isManual: false,
+                    (AntigravityQuotaService.GetCachedQuota(rec.AccountKey) ?? rec.PersistedQuota)?.SampledAtUtc,
+                    rec.IsCircuitLocked, rec.EffectiveLockReason);
+                if (!preDec.Allowed)
+                {
+                    skipped++;
+                    done++;
+                    SetTransientStatus($"串行刷新 {done}/{targets.Count}（跳过冷却/退避 {skipped}）…", 30);
+                    continue;
+                }
+
+                _refreshingKeys.Add(vm.AccountKey);
+                _viewport.Invalidate();
                 try
                 {
-                    if (IsDisposed || ct.IsCancellationRequested) return;
-                    var rec = AntigravityVault.LoadAccount(vm.AccountKey, _appDataOverride) ?? vm.RawAntigravity;
-                    if (rec is not null)
-                    {
-                        var (_, _, err) = await AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(rec, _appDataOverride, ct);
-                        if (string.IsNullOrWhiteSpace(err)) Interlocked.Increment(ref ok);
-                    }
+                    var (_, _, err) = await Task.Run(() => AntigravitySwitchCoordinator.RefreshAccountTokenAndQuotaAsync(
+                        rec, _appDataOverride, ct,
+                        isManual: false, isActiveDesktopAccount: vm.IsActive, settings: settings), ct);
+                    if (string.IsNullOrWhiteSpace(err)) ok++;
                 }
-                catch (OperationCanceledException) { }
+                catch (OperationCanceledException) { break; }
                 finally
                 {
-                    sem.Release();
-                    var cur = Interlocked.Increment(ref done);
-                    var now = Environment.TickCount64;
-                    if (!IsDisposed && (cur == targets.Count || now - Volatile.Read(ref lastUiTick) >= 120))
+                    _refreshingKeys.Remove(vm.AccountKey);
+                    done++;
+                    if (!IsDisposed)
                     {
-                        Volatile.Write(ref lastUiTick, now);
-                        BeginInvoke(() => { _refreshingKeys.Remove(vm.AccountKey); ReloadAccountsFromStore(); SetTransientStatus($"刷新中 {cur}/{targets.Count}…", 30); });
+                        ReloadAccountsFromStore();
+                        SetTransientStatus($"串行刷新 {done}/{targets.Count}（成功 {ok} / 跳过 {skipped}）…", 30);
                     }
                 }
-            }));
+            }
 
             if (!IsDisposed)
             {
                 _refreshingKeys.Clear();
                 ReloadAccountsFromStore();
                 AccountsMutated?.Invoke(this, EventArgs.Empty);
-                SetTransientStatus(ct.IsCancellationRequested ? $"已停止（{done}/{targets.Count}）" : $"刷新完成：{ok}/{targets.Count} 正常");
+                SetTransientStatus(ct.IsCancellationRequested
+                    ? $"已停止（{done}/{targets.Count}，成功 {ok}，跳过 {skipped}）"
+                    : $"串行刷新完成：{ok} 正常，跳过 {skipped}（冷却/受限）", 8);
             }
         }
         finally { _batchRefreshing = false; _refreshingKeys.Clear(); if (!IsDisposed) { Invalidate(_toolbarRect); Invalidate(_headerRect); } }
@@ -674,7 +813,12 @@ internal sealed class AccountManagerForm : ModernFormBase
         _popupMenu.Items.Add(vm.IsPendingOAuth ? "继续 Google OAuth 授权…" : (vm.IsActive ? "重新应用当前账号" : "切换到此账号"), null, (_, _) => TriggerPrimaryCardAction(vm));
         if (!vm.IsPendingOAuth)
         {
-            _popupMenu.Items.Add("刷新配额", null, (_, _) => _ = RefreshSingleAccountAsync(vm));
+            _popupMenu.Items.Add("刷新配额（防抖 60s）", null, (_, _) => _ = RefreshSingleAccountAsync(vm));
+            if (vm.Platform == AccountManagerPlatform.Antigravity
+                && (vm.IsForbidden || vm.AuthLocked || vm.NeedsWebValidation || (vm.BackoffUntilUtc.HasValue && vm.BackoffUntilUtc.Value > QuotaRequestGuard.UtcNow)))
+            {
+                _popupMenu.Items.Add("🔓 解除锁定并重试", null, (_, _) => _ = UnlockAndRetryAccountAsync(vm));
+            }
             _popupMenu.Items.Add("以此账号独立多开窗口", null, (_, _) => { if (vm.Platform == AccountManagerPlatform.Antigravity) MultiOpenAntigravityRequested?.Invoke(this, vm.AccountKey); else MultiOpenCodexRequested?.Invoke(this, vm.AccountKey); });
         }
         _popupMenu.Items.Add(new ToolStripSeparator());
@@ -707,9 +851,14 @@ internal sealed class AccountManagerForm : ModernFormBase
         if (vm.AvailableAiCredits.HasValue) sb.AppendLine($"可用 AI 积分：{vm.AvailableAiCredits.Value:N0}");
         if (vm.RawAntigravity is { } ag && !string.IsNullOrWhiteSpace(ag.ProjectId)) sb.AppendLine($"GCP Project：{ag.ProjectId}（Enterprise ToS: {(ag.IsGcpTos ? "是" : "否")}）");
         if (vm.NeedsWebValidation) sb.AppendLine($"\n【网页验证链接】\n{vm.ValidationUrl ?? "暂无"}");
+        if (vm.AuthLocked || vm.IsForbidden)
+            sb.AppendLine($"\n【熔断保护】已锁定自动探测（原因：{vm.ForbiddenReason ?? "账号受限/授权失效"}）。完成官方处理后请右键「解除锁定并重试」。");
+        if (vm.BackoffUntilUtc is { } bo && bo > QuotaRequestGuard.UtcNow)
+            sb.AppendLine($"\n【限流退避】{vm.BackoffReason ?? "429/5xx"}，下次允许刷新时间：{bo.ToLocalTime():HH:mm:ss}");
         if (!string.IsNullOrWhiteSpace(vm.LastQuotaError)) sb.AppendLine($"\n【最近错误】{vm.LastQuotaError}");
         if (vm.QuotaCells.Count > 0) { sb.AppendLine("\n【配额明细】"); foreach (var c in vm.QuotaCells) sb.AppendLine($"  • {c.FullLabel}：{c.Percent:0.#}%（重置：{c.ResetText}）"); }
         if (vm.RefreshedAtUtc.HasValue) sb.AppendLine($"\n最后刷新：{vm.RefreshedAtUtc.Value.ToLocalTime():yyyy/MM/dd HH:mm:ss}");
+        sb.AppendLine("\n【合规提示】官方服务条款对多账号并行与高频切换有明确限制，保持单一主账号稳定使用并降低自动化频率最安全。");
 
         using var dlg = new AccountDetailsDialog(Palette, vm, sb.ToString(),
             onEditNotes: () => EditNotes(vm),

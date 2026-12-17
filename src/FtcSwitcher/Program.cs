@@ -325,7 +325,7 @@ internal static class Program
         {
             var iso = !string.IsNullOrWhiteSpace(options.AntigravityHome);
             var ag = await AntigravitySwitchCoordinator.QueryStatusAsync(settings, options.AntigravityHome, options.AppDataRoot,
-                probeQuotaLive: !options.SkipQuotaProbe && !iso, checkRealProcesses: !iso).ConfigureAwait(false);
+                probeQuotaLive: !options.SkipQuotaProbe && !iso, checkRealProcesses: !iso, isManualProbe: true).ConfigureAwait(false);
             WriteJson(w, new
             {
                 isDesktopRunning = ag.IsDesktopRunning, clientLabel = ag.ClientLabel, isHealthy = ag.IsHealthy, hasUsableLocalCredential = ag.HasUsableLocalCredential,

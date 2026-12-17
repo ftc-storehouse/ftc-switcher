@@ -9,7 +9,16 @@ using System.Text.Json;
 namespace FtcSwitcher;
 
 internal sealed record AntigravityQuotaBucket(string BucketId, string Window, double RemainingPercent, long? ResetsAtUnix, string? DisplayName);
-internal sealed record AntigravityProjectMetadata(string? ProjectId, string? SubscriptionTier, bool? IsGcpTos, long? AvailableAiCredits = null, string? ValidationUrl = null, string? IneligibleReason = null);
+internal sealed record AntigravityProjectMetadata(
+    string? ProjectId,
+    string? SubscriptionTier,
+    bool? IsGcpTos,
+    long? AvailableAiCredits = null,
+    string? ValidationUrl = null,
+    string? IneligibleReason = null,
+    HttpStatusCode? ErrorStatusCode = null,
+    TimeSpan? RetryAfter = null,
+    bool IsForbidden = false);
 
 internal sealed record AntigravityQuotaSnapshot(
     double? FiveHourRemainingPercent, long? FiveHourResetsAtUnix, double? WeeklyRemainingPercent, long? WeeklyResetsAtUnix,
@@ -203,39 +212,146 @@ internal static class AntigravityQuotaService
 {
     public const string OfficialHubUserAgent = "antigravity/2.25.0 (aidev_client; os_type=windows; arch=amd64; cl=1003475615)";
     public const string LoadCodeAssistUserAgent = "antigravity/2.25.0 windows/amd64 google-api-nodejs-client/10.3.0";
-    private const string DailyBaseUrl = "https://daily-cloudcode-pa.googleapis.com", ProdBaseUrl = "https://cloudcode-pa.googleapis.com", SandboxBaseUrl = "https://daily-cloudcode-pa.sandbox.googleapis.com";
+    private const string DailyBaseUrl = "https://daily-cloudcode-pa.googleapis.com", ProdBaseUrl = "https://cloudcode-pa.googleapis.com";
 
     private static readonly ConcurrentDictionary<string, AntigravityQuotaSnapshot> CachedByKey = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), UseProxy = true, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }) { Timeout = TimeSpan.FromSeconds(18) };
+    internal static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TestHttpHandlerOverride { get; set; }
+
+    private static Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct) =>
+        TestHttpHandlerOverride is { } h ? h(req, ct) : SharedHttp.SendAsync(req, ct);
 
     public static AntigravityQuotaSnapshot? GetCachedQuota(string? key) => !string.IsNullOrWhiteSpace(key) && CachedByKey.TryGetValue(key, out var q) ? q : null;
     public static AntigravityQuotaSnapshot UpdateCachedQuota(string? key, AntigravityQuotaSnapshot s) => string.IsNullOrWhiteSpace(key) ? s : (CachedByKey[key] = s);
 
-    public static async Task<AntigravityQuotaSnapshot?> ProbeLiveQuotaAsync(string accessToken, string? cachedProjectId = null, string? cachedTier = null, CancellationToken ct = default, bool? cachedIsGcpTos = null)
+    public static Task<AntigravityQuotaSnapshot?> ProbeLiveQuotaAsync(
+        string accessToken,
+        string? cachedProjectId = null,
+        string? cachedTier = null,
+        CancellationToken ct = default,
+        bool? cachedIsGcpTos = null) =>
+        ProbeLiveQuotaWithDetailsAsync(accessToken, cachedProjectId, cachedTier, ct, cachedIsGcpTos, null, null, false)
+            .ContinueWith(t => t.Result.Snapshot, TaskContinuationOptions.ExecuteSynchronously);
+
+    internal sealed record AntigravityQuotaProbeOutcome(
+        AntigravityQuotaSnapshot? Snapshot,
+        bool MetadataRefreshed,
+        HttpStatusCode? ErrorStatusCode = null,
+        TimeSpan? RetryAfter = null,
+        string? ErrorMessage = null);
+
+    internal static async Task<AntigravityQuotaProbeOutcome> ProbeLiveQuotaWithDetailsAsync(
+        string accessToken,
+        string? cachedProjectId = null,
+        string? cachedTier = null,
+        CancellationToken ct = default,
+        bool? cachedIsGcpTos = null,
+        DateTime? metadataSyncedAtUtc = null,
+        string? accountKeyForGuard = null,
+        bool forceMetadataRefresh = false)
     {
-        if (string.IsNullOrWhiteSpace(accessToken)) return null;
+        if (string.IsNullOrWhiteSpace(accessToken)) return new(null, false);
         var normCachedProj = AntigravityVault.NormalizeProjectId(cachedProjectId);
-        var meta = await FetchProjectMetadataAsync(accessToken, normCachedProj, cachedIsGcpTos ?? false, ct).ConfigureAwait(false);
-        var proj = AntigravityVault.NormalizeProjectId(meta.ProjectId) ?? normCachedProj;
-        var tier = !string.IsNullOrWhiteSpace(meta.SubscriptionTier) ? meta.SubscriptionTier : cachedTier;
-        var isGcp = meta.IsGcpTos ?? cachedIsGcpTos;
-        var credits = meta.AvailableAiCredits;
-        var valUrl = meta.ValidationUrl;
+        var hasFreshMetadata = !forceMetadataRefresh
+            && normCachedProj is not null
+            && !string.IsNullOrWhiteSpace(cachedTier)
+            && cachedIsGcpTos.HasValue
+            && metadataSyncedAtUtc.HasValue
+            && (QuotaRequestGuard.UtcNow - metadataSyncedAtUtc.Value) < QuotaRequestGuard.MetadataCacheTtl;
+
+        var proj = normCachedProj;
+        var tier = cachedTier;
+        var isGcp = cachedIsGcpTos;
+        long? credits = null;
+        string? valUrl = null;
+        string? ineligibleReason = null;
+        bool metadataRefreshed = false;
+
+        if (!hasFreshMetadata)
+        {
+            var meta = await FetchProjectMetadataAsync(accessToken, normCachedProj, cachedIsGcpTos ?? false, ct).ConfigureAwait(false);
+            if (meta.ErrorStatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests || (int?)meta.ErrorStatusCode >= 500)
+            {
+                RecordHttpGuardFeedback(accountKeyForGuard, meta.ErrorStatusCode, meta.RetryAfter, meta.IneligibleReason);
+                return new(null, false, meta.ErrorStatusCode, meta.RetryAfter, meta.IneligibleReason ?? $"HTTP {(int)meta.ErrorStatusCode.Value}");
+            }
+            if (meta.IsForbidden)
+            {
+                var forbSnap = new AntigravityQuotaSnapshot(0, null, 0, null, 0, null, tier, proj, true, meta.IneligibleReason ?? "403 Forbidden", QuotaRequestGuard.UtcNow, null, isGcp, meta.AvailableAiCredits, meta.ValidationUrl);
+                if (!string.IsNullOrWhiteSpace(accountKeyForGuard))
+                    QuotaRequestGuard.RecordHardLock("antigravity", accountKeyForGuard, forbSnap.ForbiddenReason ?? "403 Forbidden");
+                return new(forbSnap, false, HttpStatusCode.Forbidden, null, forbSnap.ForbiddenReason);
+            }
+            proj = AntigravityVault.NormalizeProjectId(meta.ProjectId) ?? normCachedProj;
+            tier = !string.IsNullOrWhiteSpace(meta.SubscriptionTier) ? meta.SubscriptionTier : cachedTier;
+            isGcp = meta.IsGcpTos ?? cachedIsGcpTos;
+            credits = meta.AvailableAiCredits;
+            valUrl = meta.ValidationUrl;
+            ineligibleReason = meta.IneligibleReason;
+            metadataRefreshed = proj is not null || !string.IsNullOrWhiteSpace(tier) || isGcp.HasValue;
+        }
 
         var sum = await FetchQuotaSummaryAsync(accessToken, proj, isGcp == true, ct).ConfigureAwait(false);
         valUrl ??= sum.ValUrl;
-        if (sum.Forbidden) return new(0, null, 0, null, 0, null, tier, proj, true, sum.Reason, DateTime.UtcNow, null, isGcp, credits, valUrl);
+        if (sum.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests || (int?)sum.StatusCode >= 500)
+        {
+            RecordHttpGuardFeedback(accountKeyForGuard, sum.StatusCode, sum.RetryAfter, sum.Reason);
+            return new(null, metadataRefreshed, sum.StatusCode, sum.RetryAfter, sum.Reason ?? $"HTTP {(int)sum.StatusCode.Value}");
+        }
+        if (sum.Forbidden)
+        {
+            var snap = new AntigravityQuotaSnapshot(0, null, 0, null, 0, null, tier, proj, true, sum.Reason, QuotaRequestGuard.UtcNow, null, isGcp, credits, valUrl);
+            if (!string.IsNullOrWhiteSpace(accountKeyForGuard))
+                QuotaRequestGuard.RecordHardLock("antigravity", accountKeyForGuard, snap.ForbiddenReason ?? "403 Forbidden");
+            return new(snap, metadataRefreshed, HttpStatusCode.Forbidden, null, snap.ForbiddenReason);
+        }
 
-        var mods = await FetchAvailableModelsQuotaAsync(accessToken, proj, isGcp == true, ct).ConfigureAwait(false);
-        valUrl ??= mods.ValUrl;
-        if (mods.Forbidden) return new(0, null, 0, null, 0, null, tier, proj, true, mods.Reason, DateTime.UtcNow, null, isGcp, credits, valUrl);
+        // Only call fetchAvailableModels when retrieveUserQuotaSummary did NOT return buckets!
+        // Compresses standard single quota probe from 3 requests down to 1 request.
+        double? modPct = null;
+        long? modReset = null;
+        if (sum.Buckets.Count == 0)
+        {
+            var mods = await FetchAvailableModelsQuotaAsync(accessToken, proj, isGcp == true, ct).ConfigureAwait(false);
+            valUrl ??= mods.ValUrl;
+            if (mods.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests || (int?)mods.StatusCode >= 500)
+            {
+                RecordHttpGuardFeedback(accountKeyForGuard, mods.StatusCode, mods.RetryAfter, mods.Reason);
+                return new(null, metadataRefreshed, mods.StatusCode, mods.RetryAfter, mods.Reason ?? $"HTTP {(int)mods.StatusCode.Value}");
+            }
+            if (mods.Forbidden)
+            {
+                var snap = new AntigravityQuotaSnapshot(0, null, 0, null, 0, null, tier, proj, true, mods.Reason, QuotaRequestGuard.UtcNow, null, isGcp, credits, valUrl);
+                if (!string.IsNullOrWhiteSpace(accountKeyForGuard))
+                    QuotaRequestGuard.RecordHardLock("antigravity", accountKeyForGuard, snap.ForbiddenReason ?? "403 Forbidden");
+                return new(snap, metadataRefreshed, HttpStatusCode.Forbidden, null, snap.ForbiddenReason);
+            }
+            modPct = mods.Pct;
+            modReset = mods.Reset;
+        }
 
         if (!string.IsNullOrWhiteSpace(valUrl))
-            return new(null, null, null, null, null, null, tier, proj, true, meta.IneligibleReason ?? "需要人机验证", DateTime.UtcNow, sum.Buckets.Count > 0 ? sum.Buckets : null, isGcp, credits, valUrl);
-        if (sum.Buckets.Count == 0 && mods.Pct is null && tier is null && proj is null && isGcp is null) return null;
+        {
+            var snap = new AntigravityQuotaSnapshot(null, null, null, null, null, null, tier, proj, true, ineligibleReason ?? "需要人机验证", QuotaRequestGuard.UtcNow, sum.Buckets.Count > 0 ? sum.Buckets : null, isGcp, credits, valUrl);
+            if (!string.IsNullOrWhiteSpace(accountKeyForGuard))
+                QuotaRequestGuard.RecordHardLock("antigravity", accountKeyForGuard, snap.ForbiddenReason ?? "需要人机验证");
+            return new(snap, metadataRefreshed, HttpStatusCode.Forbidden, null, snap.ForbiddenReason);
+        }
+        if (sum.Buckets.Count == 0 && modPct is null && tier is null && proj is null && isGcp is null)
+            return new(null, metadataRefreshed);
 
         var (fh, fhR, wk, wkR) = SummarizeBuckets(sum.Buckets);
-        return new(fh, fhR, wk, wkR, mods.Pct, mods.Reset, tier, proj, false, null, DateTime.UtcNow, sum.Buckets, isGcp, credits, valUrl);
+        var okSnap = new AntigravityQuotaSnapshot(fh, fhR, wk, wkR, modPct, modReset, tier, proj, false, null, QuotaRequestGuard.UtcNow, sum.Buckets, isGcp, credits, valUrl);
+        return new(okSnap, metadataRefreshed);
+    }
+
+    private static void RecordHttpGuardFeedback(string? accountKey, HttpStatusCode? status, TimeSpan? retryAfter, string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey) || status is null) return;
+        if (status == HttpStatusCode.Unauthorized)
+            QuotaRequestGuard.RecordHardLock("antigravity", accountKey, reason ?? "访问令牌未授权 (HTTP 401)");
+        else if (status == HttpStatusCode.TooManyRequests || (int)status.Value >= 500)
+            QuotaRequestGuard.RecordRateLimitOrTransientFailure("antigravity", accountKey, status, retryAfter, reason);
     }
 
     public static async Task<AntigravityProjectMetadata> FetchProjectMetadataAsync(string accessToken, string? preferredProj = null, bool isGcpHint = false, CancellationToken ct = default)
@@ -248,68 +364,105 @@ internal static class AntigravityQuotaService
         if (validProj is not null) pay["cloudaicompanionProject"] = validProj;
         var body = JsonSerializer.Serialize(pay);
 
+        HttpStatusCode? lastTransientStatus = null;
+        TimeSpan? lastRetryAfter = null;
         foreach (var url in ResolveBaseUrls(isGcpHint, validProj))
         {
             try
             {
                 using var req = BuildReq($"{url}/v1internal:loadCodeAssist", accessToken, body, loadCodeAssist: true);
-                using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) continue;
+                using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
                 var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (resp.StatusCode == HttpStatusCode.Forbidden)
+                    return new(null, null, null, null, ExtractValUrl(json), ClassifyForbidden(json) ?? "403 Forbidden", HttpStatusCode.Forbidden, null, true);
+                if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests)
+                    return new(null, null, null, null, null, resp.StatusCode == HttpStatusCode.TooManyRequests ? "请求过于频繁 (HTTP 429)" : "令牌未授权 (HTTP 401)", resp.StatusCode, QuotaRequestGuard.ParseRetryAfter(resp.Headers));
+                if ((int)resp.StatusCode >= 500)
+                {
+                    lastTransientStatus = resp.StatusCode;
+                    lastRetryAfter = QuotaRequestGuard.ParseRetryAfter(resp.Headers);
+                    continue;
+                }
+                if (!resp.IsSuccessStatusCode) continue;
                 if (TryParseLoadCodeAssistResponse(json, out var pid, out var tier, out var gcp, out var cred, out var vu, out var ir))
                     return new(pid, tier, gcp, cred, vu, ir);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch { }
         }
-        return new(null, null, null);
+        return lastTransientStatus is not null
+            ? new(null, null, null, null, null, $"服务暂不可用 (HTTP {(int)lastTransientStatus.Value})", lastTransientStatus, lastRetryAfter)
+            : new(null, null, null);
     }
 
-    private static string[] ResolveBaseUrls(bool isGcp, string? validProj) => isGcp && !string.IsNullOrWhiteSpace(validProj) ? [ProdBaseUrl, DailyBaseUrl, SandboxBaseUrl] : [DailyBaseUrl, ProdBaseUrl, SandboxBaseUrl];
+    internal static string[] ResolveBaseUrls(bool isGcp, string? validProj) =>
+        isGcp && !string.IsNullOrWhiteSpace(validProj) ? [ProdBaseUrl, DailyBaseUrl] : [DailyBaseUrl, ProdBaseUrl];
 
-    private static async Task<(List<AntigravityQuotaBucket> Buckets, bool Forbidden, string? Reason, string? ValUrl)> FetchQuotaSummaryAsync(string tok, string? proj, bool isGcp, CancellationToken ct)
+    private static async Task<(List<AntigravityQuotaBucket> Buckets, bool Forbidden, string? Reason, string? ValUrl, HttpStatusCode? StatusCode, TimeSpan? RetryAfter)> FetchQuotaSummaryAsync(string tok, string? proj, bool isGcp, CancellationToken ct)
     {
         var vp = AntigravityVault.NormalizeProjectId(proj);
         var body = vp is null ? "{}" : JsonSerializer.Serialize(new { project = vp });
+        HttpStatusCode? lastTransientStatus = null;
+        TimeSpan? lastRetryAfter = null;
         foreach (var url in ResolveBaseUrls(isGcp, vp))
         {
             try
             {
                 using var req = BuildReq($"{url}/v1internal:retrieveUserQuotaSummary", tok, body, false);
-                using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+                using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
                 var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.Forbidden)
                 {
                     var vu = ExtractValUrl(text); var r = ClassifyForbidden(text);
-                    if (r is not null || vu is not null) return ([], true, r ?? "需要网页验证", vu);
+                    return ([], true, r ?? (vu is not null ? "需要网页验证" : "403 Forbidden"), vu, HttpStatusCode.Forbidden, null);
+                }
+                if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests)
+                    return ([], false, resp.StatusCode == HttpStatusCode.TooManyRequests ? "请求过于频繁 (HTTP 429)" : "令牌未授权 (HTTP 401)", null, resp.StatusCode, QuotaRequestGuard.ParseRetryAfter(resp.Headers));
+                if ((int)resp.StatusCode >= 500)
+                {
+                    lastTransientStatus = resp.StatusCode;
+                    lastRetryAfter = QuotaRequestGuard.ParseRetryAfter(resp.Headers);
                     continue;
                 }
-                if (resp.IsSuccessStatusCode && ParseQuotaSummaryResponse(text) is { Count: > 0 } b) return (b, false, null, null);
+                if (resp.IsSuccessStatusCode && ParseQuotaSummaryResponse(text) is { Count: > 0 } b)
+                    return (b, false, null, null, resp.StatusCode, null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch { }
         }
-        return ([], false, null, null);
+        return ([], false, lastTransientStatus is not null ? $"服务暂不可用 (HTTP {(int)lastTransientStatus.Value})" : null, null, lastTransientStatus, lastRetryAfter);
     }
 
-    private static async Task<(double? Pct, long? Reset, bool Forbidden, string? Reason, string? ValUrl)> FetchAvailableModelsQuotaAsync(string tok, string? proj, bool isGcp, CancellationToken ct)
+    private static async Task<(double? Pct, long? Reset, bool Forbidden, string? Reason, string? ValUrl, HttpStatusCode? StatusCode, TimeSpan? RetryAfter)> FetchAvailableModelsQuotaAsync(string tok, string? proj, bool isGcp, CancellationToken ct)
     {
         var vp = AntigravityVault.NormalizeProjectId(proj);
         var body = vp is null ? "{}" : JsonSerializer.Serialize(new { project = vp });
+        HttpStatusCode? lastTransientStatus = null;
+        TimeSpan? lastRetryAfter = null;
         foreach (var url in ResolveBaseUrls(isGcp, vp))
         {
             try
             {
                 using var req = BuildReq($"{url}/v1internal:fetchAvailableModels", tok, body, false);
-                using var resp = await SharedHttp.SendAsync(req, ct).ConfigureAwait(false);
+                using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
                 var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.Forbidden) return (null, null, true, ClassifyForbidden(text) ?? "403 Forbidden", ExtractValUrl(text));
-                if (resp.IsSuccessStatusCode && TryParseAvailableModelsResponse(text, out var pct, out var rst)) return (pct, rst, false, null, null);
+                if (resp.StatusCode == HttpStatusCode.Forbidden)
+                    return (null, null, true, ClassifyForbidden(text) ?? "403 Forbidden", ExtractValUrl(text), HttpStatusCode.Forbidden, null);
+                if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests)
+                    return (null, null, false, resp.StatusCode == HttpStatusCode.TooManyRequests ? "请求过于频繁 (HTTP 429)" : "令牌未授权 (HTTP 401)", null, resp.StatusCode, QuotaRequestGuard.ParseRetryAfter(resp.Headers));
+                if ((int)resp.StatusCode >= 500)
+                {
+                    lastTransientStatus = resp.StatusCode;
+                    lastRetryAfter = QuotaRequestGuard.ParseRetryAfter(resp.Headers);
+                    continue;
+                }
+                if (resp.IsSuccessStatusCode && TryParseAvailableModelsResponse(text, out var pct, out var rst))
+                    return (pct, rst, false, null, null, resp.StatusCode, null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch { }
         }
-        return (null, null, false, null, null);
+        return (null, null, false, lastTransientStatus is not null ? $"服务暂不可用 (HTTP {(int)lastTransientStatus.Value})" : null, null, lastTransientStatus, lastRetryAfter);
     }
 
     internal static bool TryParseLoadCodeAssistResponse(string json, out string? projectId, out string? tier) => TryParseLoadCodeAssistResponse(json, out projectId, out tier, out _, out _, out _, out _);

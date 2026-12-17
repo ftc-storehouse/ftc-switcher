@@ -22,3 +22,5 @@
 -dontwarn com.google.zxing.**
 -dontwarn com.journeyapps.barcodescanner.**
 -keep class com.ftcswitcher.remote.ui.QrCaptureActivity { *; }
+-keep class com.ftcswitcher.remote.service.ApprovalActionReceiver { *; }
+-keep class com.ftcswitcher.remote.service.RemoteKeepAliveService { *; }

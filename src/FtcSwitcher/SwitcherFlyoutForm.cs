@@ -838,7 +838,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
         if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _agUsage, accent);
         if (clip.IntersectsWith(_check1Rect)) DrawCompactToggleChip(g, _check1Rect, "自动重启", _agAutoRestartChecked, _hoverZone == HoverZone.CheckRow1, accent);
-        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, "0%自动切号", _agAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
+        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, _agAutoFailoverChecked ? "0%缓存切号" : "0%仅提醒", _agAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
     }
 
     private void PaintCodexSection(Graphics g, Rectangle clip)
@@ -896,7 +896,7 @@ internal sealed class SwitcherFlyoutForm : ModernFormBase
 
         if (clip.IntersectsWith(_usageStripRect)) PaintUsageSummaryStrip(g, _codexUsage, accent);
         if (clip.IntersectsWith(_check1Rect)) DrawCompactToggleChip(g, _check1Rect, "自动重启", _codexAutoRestartChecked, _hoverZone == HoverZone.CheckRow1, accent);
-        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, "0%自动切号", _codexAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
+        if (clip.IntersectsWith(_check2Rect)) DrawCompactToggleChip(g, _check2Rect, _codexAutoFailoverChecked ? "0%缓存切号" : "0%仅提醒", _codexAutoFailoverChecked, _hoverZone == HoverZone.CheckRow2, accent);
     }
 
     private void PaintMultiInstanceSection(Graphics g, Rectangle clip)

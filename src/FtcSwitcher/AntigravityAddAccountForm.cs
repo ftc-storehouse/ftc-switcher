@@ -43,6 +43,7 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     private uint _clipboardSequence;
     private long _pastedAt;
     private bool _shown;
+    private bool _nativeLinkDelivered;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
@@ -737,6 +738,7 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         _oauthTimer.Stop();
         _nativeStartCts?.Cancel();
         _nativeStartCts = null;
+        _nativeLinkDelivered = false;
         _oauthSession?.Dispose(); _oauthSession = null;
         _nativeLoginSession?.Dispose(); _nativeLoginSession = null;
         _oauthUrlBox.Clear();
@@ -773,13 +775,21 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     private async Task HandleCopyAuthorizationLinkAsync()
     {
         if (_isBusy || _nativeStartCts is not null) return;
-        if (_useNativeCliOAuth && _nativeLoginSession is null) await PrepareNativeAsync();
+        if (_useNativeCliOAuth)
+        {
+            // Refresh stale pre-generated session so the user always gets a full 60s window after copying.
+            if (_nativeLoginSession is not null && !_nativeLinkDelivered && _nativeLoginSession.SecondsLeft < 52)
+                ResetPreparedOAuthSession();
+            if (_nativeLoginSession is null) await PrepareNativeAsync();
+        }
         else EnsurePreparedOAuthSession();
         if (IsDisposed || _oauthUrlBox.TextLength == 0) return;
         try
         {
             Clipboard.SetText(_oauthUrlBox.Text);
-            SetStatus(_oauthStatusLabel, "已复制，支持其他浏览器。登录后自动识别，也可复制页面显示的授权码。", isSuccess: true);
+            _clipboardSequence = GetClipboardSequenceNumber();
+            _nativeLinkDelivered = true;
+            SetStatus(_oauthStatusLabel, "已复制，支持其他浏览器。登录后复制页面授权码即可自动提交。", isSuccess: true);
             _manualCodeBox.Focus();
         }
         catch { SetStatus(_oauthStatusLabel, "剪贴板暂时不可用。", isError: true); }
@@ -788,16 +798,22 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     private async Task HandleStartOAuthAsync()
     {
         if (_isBusy || _nativeStartCts is not null) return;
-        if (_useNativeCliOAuth && _nativeLoginSession is null) await PrepareNativeAsync();
+        if (_useNativeCliOAuth)
+        {
+            // Refresh stale idle session before opening browser so the user always starts with the full 60s window.
+            if (_nativeLoginSession is not null && !_nativeLinkDelivered && _nativeLoginSession.SecondsLeft < 52)
+                ResetPreparedOAuthSession();
+            if (_nativeLoginSession is null) await PrepareNativeAsync();
+        }
         else EnsurePreparedOAuthSession();
         if (IsDisposed) return;
         if (_needsOAuthClientConfig) { OpenOAuthClientConfigDialog(); return; }
         try
         {
-            if (_nativeLoginSession is not null) _nativeLoginSession.OpenInDefaultBrowser();
+            if (_nativeLoginSession is not null) { _nativeLoginSession.OpenInDefaultBrowser(); _nativeLinkDelivered = true; }
             else if (_oauthSession is not null) _oauthSession.OpenInDefaultBrowser();
             else return;
-            SetStatus(_oauthStatusLabel, "浏览器已打开。登录后自动识别，若显示授权码，复制即可。");
+            SetStatus(_oauthStatusLabel, "浏览器已打开。登录后点击页面复制授权码，软件将自动完成添加。");
             _manualCodeBox.Focus();
         }
         catch { SetStatus(_oauthStatusLabel, "打开浏览器失败，请复制链接手动打开。", isError: true); }
@@ -818,10 +834,10 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         var capture = native?.PollLogin();
         if (capture is { Success: false })
         {
-            bool expired = native!.SecondsLeft <= 1 && !native.CodeSubmitted;
+            bool idleExpired = !_nativeLinkDelivered && !native!.CodeSubmitted;
             ResetPreparedOAuthSession();
-            if (expired) await PrepareNativeAsync("上个链接已过期，已更换链接，请重新复制。");
-            else SetStatus(_oauthStatusLabel, capture.Message + " 点击开始授权重试。", isError: true);
+            if (idleExpired) await PrepareNativeAsync("上个未使用的链接已过期，已自动刷新链接。");
+            else await PrepareNativeAsync(capture.Message + " 已重新生成链接，点击开始授权重试。");
             return;
         }
         if (capture?.Token is not null || local?.HasCompletedCallback == true)
