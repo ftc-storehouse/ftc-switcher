@@ -971,7 +971,7 @@ function renderMultiTab(){
 
 function renderSettingsTab(){
   const info = state.remoteInfo || {};
-  document.getElementById('connInfoCard').innerHTML = `<div class="card-hdr"><div class="card-title">🌐 远程网关信息</div><span class="badge ok">v${esc(info.version||'3.1.0')}</span></div>
+  document.getElementById('connInfoCard').innerHTML = `<div class="card-hdr"><div class="card-title">🌐 远程网关信息</div><span class="badge ok">v${esc(info.version||'3.2.0')}</span></div>
     <div class="meta">公网隧道：${esc(info.publicUrl||'未开启 Cloudflare 隧道')}</div>
     <div class="meta" style="margin-top:4px">局域网地址：${esc(info.lanUrl||'仅本机')}</div>
     <div class="meta" style="margin-top:4px">当前已配对设备数：${info.pairedDeviceCount||0} 台</div>`;

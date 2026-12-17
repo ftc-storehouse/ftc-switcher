@@ -8,7 +8,7 @@ namespace FtcSwitcher;
 /// Dual-pane zero-flicker layout: fixed left live animated preview & Look Code card,
 /// right 7-category procedural asset picker + 16 fine-tuning sliders + full software theme studio.
 /// </summary>
-internal sealed class StyleStudioForm : ModernFormBase
+internal sealed partial class StyleStudioForm : ModernFormBase
 {
     private static readonly (string Name, Color Color)[] ThemeAccentSwatches =
     [
@@ -24,33 +24,61 @@ internal sealed class StyleStudioForm : ModernFormBase
 
     private static readonly string[] SkinPaletteHex =
     [
-        "#FFFFFF", "#FFF5EC", "#FFEAD8", "#F7DCC4", "#ECC7A6",
-        "#DFB18B", "#C68B59", "#9F6B43", "#FDEBF3", "#E6F4FE"
+        "#FFFFFF", "#FFF7F2", "#FFF2E6", "#FFEAD8", "#F7DCC4", "#ECC7A6",
+        "#DFB18B", "#C68B59", "#9F6B43", "#FDEBF3", "#FFF3EC", "#E6F4FE"
     ];
 
     private static readonly string[] HairPaletteHex =
     [
-        "#2E8B57", "#1F242D", "#E9EEF8", "#F48FB1", "#F59E0B",
-        "#DC2626", "#0EA5E9", "#8B5CF6", "#A16207", "#0D9488"
+        "#181C26", "#2D2520", "#3E1B22", "#E9EEF8", "#2E8B57", "#2DD4BF",
+        "#FACC15", "#F9A8D4", "#F48FB1", "#DC2626", "#0EA5E9", "#8B5CF6"
     ];
 
     private static readonly string[] FeaturePaletteHex =
     [
-        "#1F2937", "#16A34A", "#DC2626", "#2563EB", "#8B5CF6",
-        "#F5B82E", "#EC4899", "#06B6D4", "#F97316", "#F8FAFC"
+        "#1E2235", "#184E3B", "#DC2626", "#2563EB", "#8B5CF6", "#F5B82E",
+        "#EC4899", "#14B8A6", "#F97316", "#10B981", "#CBD5E1", "#F8FAFC"
     ];
 
     private static readonly string[] BlushPaletteHex =
     [
-        "#FF88AE", "#FB7185", "#FDA4AF", "#F97316", "#C084FC",
-        "#38BDF8", "#F43F5E", "#FBBF24", "#A78BFA", "#FCA5A5"
+        "#FF88AE", "#FB7185", "#FDA4AF", "#F43F5E", "#F97316", "#C084FC",
+        "#38BDF8", "#FBBF24", "#A78BFA", "#FCA5A5", "#EF4444", "#F472B6"
     ];
 
     private static readonly string[] OrbBgPaletteHex =
     [
-        "#FFFFFF", "#E8F7EE", "#EEF2FF", "#FFF1F5", "#FEF9C3",
-        "#E0F2FE", "#1E293B", "#0F172A", "#27272A", "#F5F3FF"
+        "#FFFFFF", "#E8F7EE", "#EEF2FF", "#FFF1F5", "#FEF9C3", "#E0F2FE",
+        "#F0FDFA", "#FFF7ED", "#1E293B", "#0F172A", "#18181B", "#2E1065"
     ];
+
+    private static readonly Dictionary<string, (AvatarStyleTag[] Tags, string Keywords)> PresetFilterMeta = new(StringComparer.Ordinal)
+    {
+        ["三刀流剑士(索隆)"] = ([AvatarStyleTag.Anime], "索隆 zoro 海贼王 one piece 剑士 三刀流 绿发 刀 头巾 刀疤"),
+        ["奶油麻薯猫"] = ([AvatarStyleTag.Cute, AvatarStyleTag.Daily], "猫 麻薯 萌宠 治愈 奶油 白猫 极简"),
+        ["樱花软糖兔"] = ([AvatarStyleTag.Cute], "兔子 樱花 粉发 双马尾 水手服 甜萌 软糖"),
+        ["白发眼罩术师"] = ([AvatarStyleTag.Anime], "五条悟 gojo 咒术回战 白发 眼罩 术师 六眼 高专"),
+        ["草帽冒险家"] = ([AvatarStyleTag.Anime], "路飞 luffy 草帽 海贼王 one piece 橡胶 冒险家 红马甲"),
+        ["竹筒鬼杀少女"] = ([AvatarStyleTag.Anime, AvatarStyleTag.Cute], "祢豆子 nezuko 鬼灭之刃 竹筒 麻叶纹 和服 羽织 鬼杀"),
+        ["赛博霓虹极客"] = ([AvatarStyleTag.CyberTrend], "赛博 霓虹 极客 朋克 耳机 科技 蓝发 机能"),
+        ["焦糖蜂蜜熊"] = ([AvatarStyleTag.Cute, AvatarStyleTag.Daily], "小熊 蜂蜜 焦糖 围巾 萌宠 治愈"),
+        ["日轮炭火剑士"] = ([AvatarStyleTag.Anime], "炭治郎 tanjiro 鬼灭之刃 市松 格纹 羽织 日轮 斑纹 花札"),
+        ["金发九尾忍者"] = ([AvatarStyleTag.Anime], "鸣人 naruto 火影忍者 九尾 木叶 护额 金发 夹克"),
+        ["红瞳晓袍忍者"] = ([AvatarStyleTag.Anime, AvatarStyleTag.DarkFantasy], "宇智波鼬 itachi 佐助 晓组织 火影 写轮眼 万花筒 红云"),
+        ["银发精灵魔法师"] = ([AvatarStyleTag.Anime, AvatarStyleTag.DarkFantasy], "芙莉莲 frieren 葬送的芙莉莲 精灵 魔法师 银发 披肩 条纹"),
+        ["读心粉发萌娃"] = ([AvatarStyleTag.Anime, AvatarStyleTag.Cute], "阿尼亚 anya 间谍过家家 粉发 萌娃 读心 伊甸 花生 尖角"),
+        ["苍翠双马尾歌姬"] = ([AvatarStyleTag.Anime, AvatarStyleTag.CyberTrend], "初音未来 miku hatsune 歌姬 双马尾 葱绿 虚拟歌姬 领带"),
+        ["红角樱粉少女"] = ([AvatarStyleTag.Anime], "02 zerotwo zero two 国家队 红角 粉发 军装 棒棒糖"),
+        ["自由之翼兵长"] = ([AvatarStyleTag.Anime], "利威尔 levi 兵长 进击的巨人 调查兵团 自由之翼 斗篷 领巾"),
+        ["红莲魔童战神"] = ([AvatarStyleTag.Anime, AvatarStyleTag.Guofeng], "哪吒 nezha 魔童 乾坤圈 莲花 国漫 混天绫 战神"),
+        ["青衫御剑仙尊"] = ([AvatarStyleTag.Guofeng], "仙侠 汉服 魏无羡 蓝忘机 青衫 御剑 玉佩 古风"),
+        ["樱华和风巫女"] = ([AvatarStyleTag.Guofeng, AvatarStyleTag.Cute], "巫女 和风 神社 狐面 姬发 樱花 红白"),
+        ["暗夜哥特人偶"] = ([AvatarStyleTag.DarkFantasy], "哥特 洛丽塔 lolita 人偶 蕾丝 吸血鬼 暗黑"),
+        ["白礼帽月光怪盗"] = ([AvatarStyleTag.Anime, AvatarStyleTag.Daily], "怪盗基德 kaito kid 柯南 白礼帽 单片眼镜 扑克牌 西装"),
+        ["暗红诅咒之王"] = ([AvatarStyleTag.Anime, AvatarStyleTag.DarkFantasy], "两面宿傩 sukuna 咒术回战 诅咒 粉发 面纹 和服"),
+        ["奶油垂耳软糖兔"] = ([AvatarStyleTag.Cute, AvatarStyleTag.Daily], "垂耳兔 奶油 泡泡糖 露肩毛衣 甜萌 治愈"),
+        ["千禧辣妹 Y2K"] = ([AvatarStyleTag.CyberTrend], "y2k 辣妹 千禧 港风 皮衣 墨镜 机车 潮流")
+    };
 
     private static readonly (OrbMascotKind Kind, string Label)[] ClassicMascotChoices =
     [
@@ -77,7 +105,9 @@ internal sealed class StyleStudioForm : ModernFormBase
     private Panel _filterRow = null!;
     private TextBox _partSearchInput = null!;
     private Panel _partSearchWrap = null!;
+    private Label _partSearchClearBtn = null!;
     private UiCanvasPanel _styleTagStrip = null!;
+    private UiCanvasPanel _themeLivePreviewPanel = null!;
     private AvatarStyleTag _selectedStyleTag = AvatarStyleTag.All;
     private string _partSearchQuery = string.Empty;
     private int _hoveredStyleTagIdx = -1;
@@ -91,6 +121,8 @@ internal sealed class StyleStudioForm : ModernFormBase
     private CheckBox _orbAlwaysVisibleCheck = null!;
     private Label _codeStatusLabel = null!;
 
+    private ModernRoundedButton _undoBtn = null!;
+    private ModernRoundedButton _redoBtn = null!;
     private ModernRoundedButton _orbModeBtn = null!;
     private ModernRoundedButton _pillModeBtn = null!;
     private ModernRoundedButton _randomBtn = null!;
@@ -108,18 +140,29 @@ internal sealed class StyleStudioForm : ModernFormBase
     private readonly List<Label> _themeSectionLabels = [];
     private readonly List<Action> _activeTabRefreshers = [];
     private readonly List<Control> _activeTabCards = [];
+    private readonly List<string> _undoHistory = [];
+    private readonly List<string> _redoHistory = [];
+    private const int MaxUndoHistory = 40;
 
+    private AvatarRecipe? _hoverPreviewRecipe;
+    private string? _hoverPreviewLabel;
     private int _mainTabIndex;
     private int _avatarSubTabIndex;
     private float _mainTabSlideX, _mainTabSlideVel;
     private bool _mainTabSlideReady;
     private bool _stageDarkBackdrop;
+    private bool _stageShowOuterRing = true;
     private bool _stageHovered;
     private float _stageHoverT, _stageBlinkT, _stageBlinkPhase;
+    private float _stageTiltX, _stageTiltY, _stageTargetTiltX, _stageTargetTiltY;
     private bool _stageBlinking;
     private Rectangle _stageBgToggleRect;
-    private bool _committingStyle, _syncingInputs;
+    private Rectangle _stageRingToggleRect;
+    private Rectangle _stageExportPngRect;
+    private bool _committingStyle, _syncingInputs, _sliderUndoCaptured;
     private long _lastLiveCommitTicks;
+
+    internal AvatarRecipe CurrentRecipeForTest => _recipe;
 
     private readonly System.Windows.Forms.Timer _blinkTimer = new() { Interval = 3900 };
 
@@ -140,14 +183,111 @@ internal sealed class StyleStudioForm : ModernFormBase
         ShowInTaskbar = true;
         DragHeaderHeight = 56;
         Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
-        Size = new Size(ScalePx(892), ScalePx(652));
+        Size = new Size(ScalePx(948), ScalePx(688));
 
         _blinkTimer.Tick += (_, _) => TriggerStageBlink();
         BuildUi();
         SyncCodeBoxAndName();
         RebuildAvatarSubTab();
+        if (_recipe.IsAnimePortrait) SelectMainTab(1);
         RefreshAllVisuals();
         _blinkTimer.Start();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Prevent initial blue full-text highlight on the character name TextBox
+        ActiveControl = null;
+        if (_nameInput is not null)
+        {
+            _nameInput.SelectionStart = _nameInput.TextLength;
+            _nameInput.SelectionLength = 0;
+        }
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (ActiveControl is not TextBox)
+        {
+            if (keyData == (Keys.Control | Keys.Z))
+            {
+                if (TryUndo()) return true;
+            }
+            else if (keyData == (Keys.Control | Keys.Y) || keyData == (Keys.Control | Keys.Shift | Keys.Z))
+            {
+                if (TryRedo()) return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void PushUndoSnapshot()
+    {
+        var snap = System.Text.Json.JsonSerializer.Serialize(_recipe);
+        if (_undoHistory.Count > 0 && string.Equals(_undoHistory[^1], snap, StringComparison.Ordinal)) return;
+        _undoHistory.Add(snap);
+        if (_undoHistory.Count > MaxUndoHistory) _undoHistory.RemoveAt(0);
+        _redoHistory.Clear();
+        UpdateUndoRedoButtons();
+    }
+
+    internal bool TryUndo()
+    {
+        if (_undoHistory.Count == 0) return false;
+        ClearHoverPreview();
+        _redoHistory.Add(System.Text.Json.JsonSerializer.Serialize(_recipe));
+        if (_redoHistory.Count > MaxUndoHistory) _redoHistory.RemoveAt(0);
+        var prev = _undoHistory[^1];
+        _undoHistory.RemoveAt(_undoHistory.Count - 1);
+        _recipe = (System.Text.Json.JsonSerializer.Deserialize<AvatarRecipe>(prev) ?? new AvatarRecipe()).Clamp();
+        ApplyRecipeMutation(commitImmediately: true);
+        SyncCodeBoxAndName();
+        RefreshAvatarEditorSelections();
+        RefreshPortraitGallerySelections();
+        RefreshPortraitAdjustControls();
+        UpdateUndoRedoButtons();
+        SetCodeStatus("已撤销上一步造型操作", isError: false);
+        return true;
+    }
+
+    internal bool TryRedo()
+    {
+        if (_redoHistory.Count == 0) return false;
+        ClearHoverPreview();
+        _undoHistory.Add(System.Text.Json.JsonSerializer.Serialize(_recipe));
+        var next = _redoHistory[^1];
+        _redoHistory.RemoveAt(_redoHistory.Count - 1);
+        _recipe = (System.Text.Json.JsonSerializer.Deserialize<AvatarRecipe>(next) ?? new AvatarRecipe()).Clamp();
+        ApplyRecipeMutation(commitImmediately: true);
+        SyncCodeBoxAndName();
+        RefreshAvatarEditorSelections();
+        RefreshPortraitGallerySelections();
+        RefreshPortraitAdjustControls();
+        UpdateUndoRedoButtons();
+        SetCodeStatus("已重做造型操作", isError: false);
+        return true;
+    }
+
+    private void UpdateUndoRedoButtons()
+    {
+        if (_undoBtn is not null) _undoBtn.Enabled = _undoHistory.Count > 0;
+        if (_redoBtn is not null) _redoBtn.Enabled = _redoHistory.Count > 0;
+    }
+
+    private void SetHoverPreview(AvatarRecipe? preview, string? label = null)
+    {
+        _hoverPreviewRecipe = preview;
+        _hoverPreviewLabel = label;
+        _liveStage?.Invalidate();
+    }
+
+    private void ClearHoverPreview()
+    {
+        if (_hoverPreviewRecipe is null) return;
+        _hoverPreviewRecipe = null;
+        _hoverPreviewLabel = null;
+        _liveStage?.Invalidate();
     }
 
     private static AvatarRecipe ResolveInitialRecipe(SwitcherSettings settings)
@@ -165,14 +305,42 @@ internal sealed class StyleStudioForm : ModernFormBase
 
     internal void SelectMainTab(int index)
     {
-        index = Math.Clamp(index, 0, 1);
-        if (_mainTabIndex == index && _rightAvatarScroll.Visible == (index == 0)) return;
+        index = Math.Clamp(index, 0, 2);
+        bool avatarVis = index == 0;
+        bool portraitVis = index == 1;
+        bool themeVis = index == 2;
+        if (_mainTabIndex == index
+            && _rightAvatarScroll.Visible == avatarVis
+            && _rightPortraitScroll.Visible == portraitVis
+            && _rightThemeScroll.Visible == themeVis)
+            return;
+
+        ClearHoverPreview();
         _mainTabIndex = index;
-        _subTabRow.Visible = index == 0;
+        _subTabRow.Visible = avatarVis;
         SyncRightAvatarLayoutForSubTab();
-        _rightAvatarScroll.Visible = index == 0;
-        _rightThemeScroll.Visible = index == 1;
-        RequestStudioMotion();
+        _rightAvatarScroll.Visible = avatarVis;
+
+        _portraitTopBar.Visible = portraitVis;
+        _rightPortraitScroll.Visible = portraitVis;
+        _portraitAdjustBar.Visible = portraitVis;
+        if (portraitVis)
+        {
+            RefreshPortraitGallerySelections();
+            RefreshPortraitAdjustControls();
+        }
+
+        _rightThemeScroll.Visible = themeVis;
+        if (!Visible)
+        {
+            _mainTabSlideX = _mainTabIndex;
+            _mainTabSlideVel = 0f;
+            _mainTabSlideReady = true;
+        }
+        else
+        {
+            RequestStudioMotion();
+        }
         _mainTabBar.Invalidate();
     }
 
@@ -202,13 +370,13 @@ internal sealed class StyleStudioForm : ModernFormBase
         int pad = S(16), w = ClientSize.Width, innerW = w - pad * 2;
 
         _headerPanel = CreateModernHeader(
-            "✦ 捏脸与外观样式工坊",
-            $"游戏级精细捏脸 · {AvatarCatalog.TotalPartCount} 部件自由拼搭 · {AvatarPresets.All.Count} 款热门动漫与多审美预设 · 「样子码」一键分享",
+            "✦ 捏脸与 3D 动漫真人样式工坊",
+            $"卡通 {AvatarCatalog.TotalPartCount} 部件自由捏脸 · {AnimePortraitLibrary.BuiltinEntries.Count} 款 3D 立体动漫真人 & 全网搜图 · 鼠标 3D 旋转",
             Palette.AccentAntigravity,
             heightDip: 56);
         Controls.Add(_headerPanel);
 
-        // Top Main Segmented Tab Bar
+        // Top Main Segmented Tab Bar (3 sections: 卡通捏脸 / 动漫真人 / 软件主题)
         _mainTabBar = new UiCanvasPanel
         {
             Bounds = new Rectangle(pad, S(62), innerW, S(34)),
@@ -219,37 +387,60 @@ internal sealed class StyleStudioForm : ModernFormBase
         _mainTabBar.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            SelectMainTab(e.X < _mainTabBar.Width / 2 ? 0 : 1);
+            var idx = Math.Clamp(e.X * 3 / Math.Max(1, _mainTabBar.Width), 0, 2);
+            SelectMainTab(idx);
         };
         Controls.Add(_mainTabBar);
 
         int bodyY = S(104), bodyH = ClientSize.Height - bodyY - S(14);
-        int leftW = S(268), gap = S(14);
+        int leftW = S(284), gap = S(14);
         int rightX = pad + leftW + gap, rightW = w - rightX - pad;
 
         BuildLeftColumn(pad, bodyY, leftW, bodyH);
         BuildRightAvatarPane(rightX, bodyY, rightW, bodyH);
+        BuildRightPortraitPane(rightX, bodyY, rightW, bodyH);
         BuildRightThemePane(rightX, bodyY, rightW, bodyH);
 
         _subTabRow.Visible = true;
         _rightAvatarScroll.Visible = true;
+        _portraitTopBar.Visible = false;
+        _rightPortraitScroll.Visible = false;
+        _portraitAdjustBar.Visible = false;
         _rightThemeScroll.Visible = false;
     }
 
     private void BuildLeftColumn(int x, int y, int w, int h)
     {
-        // 1. Live Interactive Preview Stage
-        int stageH = S(226);
+        // 1. Live Interactive Preview Stage (with backdrop toggle, pure-avatar ring toggle & 512px PNG export)
+        int stageH = S(242);
         _liveStage = new UiCanvasPanel
         {
             Bounds = new Rectangle(x, y, w, stageH),
             Cursor = Cursors.Hand,
             BackColor = Palette.Surface
         };
-        _stageBgToggleRect = new Rectangle(w - S(58), S(8), S(48), S(22));
+        _stageBgToggleRect = new Rectangle(w - S(50), S(8), S(42), S(22));
+        _stageRingToggleRect = new Rectangle(w - S(104), S(8), S(50), S(22));
+        _stageExportPngRect = new Rectangle(w - S(82), stageH - S(46), S(73), S(22));
         _liveStage.Paint += (_, e) => PaintLiveStage(e.Graphics, _liveStage.ClientRectangle);
         _liveStage.MouseEnter += (_, _) => { _stageHovered = true; RequestStudioMotion(); };
-        _liveStage.MouseLeave += (_, _) => { _stageHovered = false; RequestStudioMotion(); };
+        _liveStage.MouseMove += (_, e) =>
+        {
+            var cx = _liveStage.Width / 2f;
+            var cy = S(50) + S(68);
+            var rx = MathF.Max(S(78), 1f);
+            var ry = MathF.Max(S(78), 1f);
+            _stageTargetTiltX = Math.Clamp((e.X - cx) / rx, -1f, 1f);
+            _stageTargetTiltY = Math.Clamp((e.Y - cy) / ry, -1f, 1f);
+            RequestStudioMotion();
+        };
+        _liveStage.MouseLeave += (_, _) =>
+        {
+            _stageHovered = false;
+            _stageTargetTiltX = 0f;
+            _stageTargetTiltY = 0f;
+            RequestStudioMotion();
+        };
         _liveStage.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
@@ -258,6 +449,15 @@ internal sealed class StyleStudioForm : ModernFormBase
                 _stageDarkBackdrop = !_stageDarkBackdrop;
                 _liveStage.Invalidate();
             }
+            else if (_stageRingToggleRect.Contains(e.Location))
+            {
+                _stageShowOuterRing = !_stageShowOuterRing;
+                _liveStage.Invalidate();
+            }
+            else if (_stageExportPngRect.Contains(e.Location))
+            {
+                ExportAvatarPng();
+            }
             else
             {
                 TriggerStageBlink();
@@ -265,9 +465,9 @@ internal sealed class StyleStudioForm : ModernFormBase
         };
         Controls.Add(_liveStage);
 
-        // 2. Character Name + Random + Reset
+        // 2. Character Name + Undo / Redo
         int rowY = y + stageH + S(8);
-        int randW = S(52), resetW = S(52), nameW = w - randW - resetW - S(10);
+        int histBtnW = S(28), nameW = w - histBtnW * 2 - S(10);
         _nameInput = new TextBox
         {
             BorderStyle = BorderStyle.None,
@@ -287,46 +487,84 @@ internal sealed class StyleStudioForm : ModernFormBase
         _nameWrap = WrapRoundedInput(_nameInput);
         _nameWrap.Bounds = new Rectangle(x, rowY, nameW, S(28));
 
+        _undoBtn = MakeFlatButton("↶");
+        _undoBtn.Bounds = new Rectangle(x + nameW + S(5), rowY, histBtnW, S(28));
+        _undoBtn.Font = UiPaintCache.PixelFont(12.2, true, DeviceDpi);
+        _undoBtn.Enabled = false;
+        _undoBtn.Click += (_, _) => TryUndo();
+
+        _redoBtn = MakeFlatButton("↷");
+        _redoBtn.Bounds = new Rectangle(_undoBtn.Right + S(5), rowY, histBtnW, S(28));
+        _redoBtn.Font = UiPaintCache.PixelFont(12.2, true, DeviceDpi);
+        _redoBtn.Enabled = false;
+        _redoBtn.Click += (_, _) => TryRedo();
+        Controls.AddRange([_nameWrap, _undoBtn, _redoBtn]);
+
+        // 3. Random + Reset + Orb / Pill Mode in one crisp compact row
+        rowY += S(34);
+        int randW = S(66), resetW = S(48), orbW = S(84), pillW = w - randW - resetW - orbW - S(15);
         _randomBtn = MakeFlatButton("✦ 随机");
-        _randomBtn.Bounds = new Rectangle(x + nameW + S(5), rowY, randW, S(28));
-        _randomBtn.Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi);
+        _randomBtn.Bounds = new Rectangle(x, rowY, randW, S(27));
+        _randomBtn.Font = UiPaintCache.PixelFont(10.6, true, DeviceDpi);
         _randomBtn.Click += (_, _) =>
         {
-            _recipe = AvatarPresets.CreateRandom();
-            ApplyRecipeMutation(commitImmediately: true);
-            SyncCodeBoxAndName();
-            RefreshAvatarEditorSelections();
-            SetCodeStatus("已生成全新随机造型，可继续微调！", isError: false);
+            PushUndoSnapshot();
+            if (_mainTabIndex == 1)
+            {
+                var pool = AnimePortraitLibrary.FilterBuiltins(_selectedPortraitCategory, null);
+                if (pool.Count == 0) pool = AnimePortraitLibrary.BuiltinEntries;
+                var pick = pool[Random.Shared.Next(pool.Count)];
+                if (pool.Count > 1 && string.Equals(_recipe.PortraitId, AnimePortraitLibrary.BuiltinPrefix + pick.Id, StringComparison.OrdinalIgnoreCase))
+                    pick = pool[(pool.ToList().IndexOf(pick) + 1) % pool.Count];
+                _recipe = AnimePortraitLibrary.CreateRecipeFromBuiltin(pick, _recipe);
+                ApplyBundledThemeFromRecipe(_recipe);
+                ApplyRecipeMutation(commitImmediately: true);
+                SyncCodeBoxAndName();
+                RefreshPortraitGallerySelections();
+                RefreshPortraitAdjustControls();
+                SetCodeStatus($"★ 已随机抽取动漫真人「{pick.Name}」（{pick.Series}）！", isError: false);
+            }
+            else
+            {
+                _recipe = CreateStyledRandomRecipe(_selectedStyleTag);
+                ApplyRecipeMutation(commitImmediately: true);
+                SyncCodeBoxAndName();
+                RefreshAvatarEditorSelections();
+                var tagLabel = AvatarCatalog.StyleTags.FirstOrDefault(t => t.Tag == _selectedStyleTag).Label ?? "全部风格";
+                SetCodeStatus(_selectedStyleTag == AvatarStyleTag.All ? "已生成全新随机卡通造型，可继续微调！" : $"已按「{tagLabel}」风格生成随机卡通造型！", isError: false);
+            }
         };
 
         _resetAvatarBtn = MakeFlatButton("重置");
-        _resetAvatarBtn.Bounds = new Rectangle(_randomBtn.Right + S(5), rowY, resetW, S(28));
-        _resetAvatarBtn.Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi);
+        _resetAvatarBtn.Bounds = new Rectangle(_randomBtn.Right + S(5), rowY, resetW, S(27));
+        _resetAvatarBtn.Font = UiPaintCache.PixelFont(10.6, false, DeviceDpi);
         _resetAvatarBtn.Click += (_, _) =>
         {
+            if (_mainTabIndex == 1 && _recipe.IsAnimePortrait)
+            {
+                ResetPortraitFraming();
+                return;
+            }
+            PushUndoSnapshot();
             _recipe = AvatarPresets.CreateZoroSwordsman();
             ApplyRecipeMutation(commitImmediately: true);
             SyncCodeBoxAndName();
             RefreshAvatarEditorSelections();
-            SetCodeStatus("已重置为三刀流剑士模板", isError: false);
+            SetCodeStatus("已重置为三刀流剑士卡通模板", isError: false);
         };
-        Controls.AddRange([_nameWrap, _randomBtn, _resetAvatarBtn]);
 
-        // 3. Orb vs Pill Mode + Desktop Always Visible
-        rowY += S(35);
-        int halfW = (w - S(6)) / 2;
         _orbModeBtn = MakeFlatButton("◉ 悬浮球");
-        _orbModeBtn.Bounds = new Rectangle(x, rowY, halfW, S(28));
-        _orbModeBtn.Font = UiPaintCache.PixelFont(11.2, true, DeviceDpi);
+        _orbModeBtn.Bounds = new Rectangle(_resetAvatarBtn.Right + S(5), rowY, orbW, S(27));
+        _orbModeBtn.Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi);
         _orbModeBtn.Click += (_, _) => { _settings.BadgeStyle = BadgeVisualMode.CuteOrb; CommitStyleChange(); };
 
-        _pillModeBtn = MakeFlatButton("▭ 胶囊横条");
-        _pillModeBtn.Bounds = new Rectangle(x + halfW + S(6), rowY, w - halfW - S(6), S(28));
-        _pillModeBtn.Font = UiPaintCache.PixelFont(11.2, true, DeviceDpi);
+        _pillModeBtn = MakeFlatButton("▭ 横条");
+        _pillModeBtn.Bounds = new Rectangle(_orbModeBtn.Right + S(5), rowY, pillW, S(27));
+        _pillModeBtn.Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi);
         _pillModeBtn.Click += (_, _) => { _settings.BadgeStyle = BadgeVisualMode.PillBar; CommitStyleChange(); };
-        Controls.AddRange([_orbModeBtn, _pillModeBtn]);
+        Controls.AddRange([_randomBtn, _resetAvatarBtn, _orbModeBtn, _pillModeBtn]);
 
-        rowY += S(33);
+        rowY += S(32);
         _orbAlwaysVisibleCheck = new CheckBox
         {
             Text = "悬浮球桌面全局常驻（任意界面显示）",
@@ -346,7 +584,7 @@ internal sealed class StyleStudioForm : ModernFormBase
 
         // 4. Look Code (样子码) Export & Import Card
         rowY += S(24);
-        int cardH = Math.Max(S(186), (y + h) - rowY);
+        int cardH = Math.Max(S(196), (y + h) - rowY);
         _lookCodeCard = new UiCanvasPanel
         {
             Bounds = new Rectangle(x, rowY, w, cardH),
@@ -364,7 +602,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             PlaceholderText = "FTC1:...（粘贴好友样子码后点导入）"
         };
         _codeWrap = WrapRoundedInput(_codeInput);
-        _codeWrap.Bounds = new Rectangle(cp, S(28), cw, S(68));
+        _codeWrap.Bounds = new Rectangle(cp, S(28), cw, S(74));
 
         _bundleThemeCheck = new CheckBox
         {
@@ -372,7 +610,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             Checked = true,
             AutoSize = true,
             Font = UiPaintCache.PixelFont(10.5, false, DeviceDpi),
-            Location = new Point(cp, S(100))
+            Location = new Point(cp, S(106))
         };
         _bundleThemeCheck.CheckedChanged += (_, _) =>
         {
@@ -383,22 +621,22 @@ internal sealed class StyleStudioForm : ModernFormBase
 
         int btnW = (cw - S(6)) / 2;
         _copyCodeBtn = MakeFlatButton("◈ 复制样子码", primary: true);
-        _copyCodeBtn.Bounds = new Rectangle(cp, S(124), btnW, S(30));
+        _copyCodeBtn.Bounds = new Rectangle(cp, S(130), btnW, S(30));
         _copyCodeBtn.Font = UiPaintCache.PixelFont(11, true, DeviceDpi);
         _copyCodeBtn.Click += (_, _) => CopyLookCodeToClipboard();
 
         _importCodeBtn = MakeFlatButton("↓ 导入样子码");
-        _importCodeBtn.Bounds = new Rectangle(cp + btnW + S(6), S(124), cw - btnW - S(6), S(30));
+        _importCodeBtn.Bounds = new Rectangle(cp + btnW + S(6), S(130), cw - btnW - S(6), S(30));
         _importCodeBtn.Font = UiPaintCache.PixelFont(11, true, DeviceDpi);
         _importCodeBtn.Click += (_, _) => ImportLookCodeFromInputOrClipboard();
 
         _codeStatusLabel = new Label
         {
-            Text = "修改任意部位后样子码会实时自动生成",
+            Text = "悬停任意预设或部件可实时预览 · Ctrl+Z 撤销",
             Font = UiPaintCache.PixelFont(10, false, DeviceDpi),
             ForeColor = Palette.TextSecondary,
             AutoEllipsis = true,
-            Bounds = new Rectangle(cp, S(160), cw, S(18))
+            Bounds = new Rectangle(cp, S(168), cw, S(18))
         };
 
         _lookCodeCard.Controls.AddRange([_codeWrap, _bundleThemeCheck, _copyCodeBtn, _importCodeBtn, _codeStatusLabel]);
@@ -438,17 +676,36 @@ internal sealed class StyleStudioForm : ModernFormBase
         {
             BorderStyle = BorderStyle.None,
             Font = UiPaintCache.PixelFont(11.0, false, DeviceDpi),
-            PlaceholderText = "🔍 搜部件/动漫风格：如 五条 / 鬼灭 / 火影 / 芙莉莲 / 汉服 / 猫 / 墨镜 / 翅膀…"
+            PlaceholderText = "搜角色/部件/动漫：如 路飞 / 五条悟 / 炭治郎 / 芙莉莲 / 阿尼亚 / 初音 / 02 / 哪吒…"
         };
         _partSearchInput.TextChanged += (_, _) =>
         {
             var q = (_partSearchInput.Text ?? string.Empty).Trim();
+            if (_partSearchClearBtn is not null) _partSearchClearBtn.Visible = !string.IsNullOrEmpty(_partSearchInput.Text);
             if (string.Equals(q, _partSearchQuery, StringComparison.OrdinalIgnoreCase)) return;
             _partSearchQuery = q;
             RebuildAvatarSubTab();
         };
-        _partSearchWrap = WrapRoundedInput(_partSearchInput, radius: 7, pad: new Padding(8, 4, 8, 4));
+        _partSearchWrap = WrapRoundedInput(_partSearchInput, radius: 7, pad: new Padding(8, 4, 24, 4));
         _partSearchWrap.Bounds = new Rectangle(0, 0, w, S(26));
+        _partSearchClearBtn = new Label
+        {
+            Text = "×",
+            Visible = false,
+            Cursor = Cursors.Hand,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = UiPaintCache.PixelFont(12.2, true, DeviceDpi),
+            ForeColor = Palette.TextSecondary,
+            BackColor = Palette.CardBackground,
+            Bounds = new Rectangle(w - S(24), S(3), S(20), S(20))
+        };
+        _partSearchClearBtn.Click += (_, _) =>
+        {
+            _partSearchInput.Text = string.Empty;
+            _partSearchInput.Focus();
+        };
+        _partSearchWrap.Controls.Add(_partSearchClearBtn);
+        _partSearchClearBtn.BringToFront();
         _filterRow.Controls.Add(_partSearchWrap);
 
         _styleTagStrip = new UiCanvasPanel
@@ -530,17 +787,17 @@ internal sealed class StyleStudioForm : ModernFormBase
             BackColor = Palette.Surface
         };
 
-        int pad = S(2), innerW = w - S(22), cy = S(2);
+        int pad = S(2), innerW = w - S(22), cy = S(0);
 
         cy = AddThemeSectionTitle("1. 精选主题配色（点击即时换肤，全软件同步生效）", pad, cy);
-        int cols = 2, gap = S(8), cardW = (innerW - gap) / cols, cardH = S(46);
+        int cols = 2, gap = S(8), cardW = (innerW - gap) / cols, cardH = S(39);
         for (var i = 0; i < SwitcherPalette.Presets.Count; i++)
         {
             var preset = SwitcherPalette.Presets[i];
             int row = i / cols, col = i % cols;
             var card = new UiCanvasPanel
             {
-                Bounds = new Rectangle(pad + col * (cardW + gap), cy + row * (cardH + S(7)), cardW, cardH),
+                Bounds = new Rectangle(pad + col * (cardW + gap), cy + row * (cardH + S(5)), cardW, cardH),
                 Cursor = Cursors.Hand,
                 BackColor = Palette.Surface
             };
@@ -557,10 +814,10 @@ internal sealed class StyleStudioForm : ModernFormBase
             _rightThemeScroll.Controls.Add(card);
         }
         int presetRows = (SwitcherPalette.Presets.Count + cols - 1) / cols;
-        cy += presetRows * (cardH + S(7)) + S(12);
+        cy += presetRows * (cardH + S(5)) + S(6);
 
         cy = AddThemeSectionTitle("2. 自定义主题强调色", pad, cy);
-        int sx = pad, dotSz = S(26), dotGap = S(8);
+        int sx = pad, dotSz = S(24), dotGap = S(8);
         foreach (var (_, color) in ThemeAccentSwatches)
         {
             var dot = new UiCanvasPanel
@@ -582,8 +839,8 @@ internal sealed class StyleStudioForm : ModernFormBase
             sx += dotSz + dotGap;
         }
         _customColorBtn = MakeFlatButton("取色…");
-        _customColorBtn.Bounds = new Rectangle(sx + S(4), cy, S(68), S(30));
-        _customColorBtn.Font = UiPaintCache.PixelFont(11, true, DeviceDpi);
+        _customColorBtn.Bounds = new Rectangle(sx + S(4), cy, S(66), S(28));
+        _customColorBtn.Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi);
         _customColorBtn.Click += (_, _) =>
         {
             using var dlg = new ColorDialog
@@ -600,8 +857,8 @@ internal sealed class StyleStudioForm : ModernFormBase
             }
         };
         _resetAccentBtn = MakeFlatButton("默认");
-        _resetAccentBtn.Bounds = new Rectangle(_customColorBtn.Right + S(6), cy, S(56), S(30));
-        _resetAccentBtn.Font = UiPaintCache.PixelFont(11, false, DeviceDpi);
+        _resetAccentBtn.Bounds = new Rectangle(_customColorBtn.Right + S(6), cy, S(54), S(28));
+        _resetAccentBtn.Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi);
         _resetAccentBtn.Click += (_, _) =>
         {
             _settings.UiCustomAccentHex = null;
@@ -610,7 +867,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             CommitStyleChange();
         };
         _rightThemeScroll.Controls.AddRange([_customColorBtn, _resetAccentBtn]);
-        cy += S(44);
+        cy += S(35);
 
         cy = AddThemeSectionTitle("3. 窗口与卡片圆角风格", pad, cy);
         int cGap = S(8), cW = (innerW - cGap * 2) / 3;
@@ -624,8 +881,8 @@ internal sealed class StyleStudioForm : ModernFormBase
         {
             var (st, lbl) = cornerDefs[i];
             var btn = MakeFlatButton(lbl);
-            btn.Bounds = new Rectangle(pad + i * (cW + cGap), cy, cW, S(32));
-            btn.Font = UiPaintCache.PixelFont(11.4, true, DeviceDpi);
+            btn.Bounds = new Rectangle(pad + i * (cW + cGap), cy, cW, S(29));
+            btn.Font = UiPaintCache.PixelFont(11.2, true, DeviceDpi);
             btn.Click += (_, _) =>
             {
                 _settings.CornerStyle = st;
@@ -636,7 +893,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             _cornerButtons.Add((st, btn));
             _rightThemeScroll.Controls.Add(btn);
         }
-        cy += S(46);
+        cy += S(36);
 
         cy = AddThemeSectionTitle("4. 主面板与悬浮球不透明度", pad, cy);
         _opacitySlider = new UiFineSlider(
@@ -647,21 +904,32 @@ internal sealed class StyleStudioForm : ModernFormBase
                 _settings.UiWindowOpacityPercent = v;
                 var targetOp = Math.Clamp(v, 75, 100) / 100.0;
                 if (Math.Abs(Opacity - targetOp) > 0.004) Opacity = targetOp;
+                _themeLivePreviewPanel?.Invalidate();
                 if (final) CommitStyleChange();
             },
             () => Palette, () => CornerStyle, DeviceDpi)
         {
-            Bounds = new Rectangle(pad, cy, innerW, S(34))
+            Bounds = new Rectangle(pad, cy, innerW, S(32))
         };
         _rightThemeScroll.Controls.Add(_opacitySlider);
-        cy += S(48);
+        cy += S(38);
+
+        cy = AddThemeSectionTitle("5. 实时界面风格预览（主题 / 强调色 / 圆角 / 不透明度所见即所得）", pad, cy);
+        _themeLivePreviewPanel = new UiCanvasPanel
+        {
+            Bounds = new Rectangle(pad, cy, innerW, S(136)),
+            BackColor = Palette.Surface
+        };
+        _themeLivePreviewPanel.Paint += (_, e) => PaintThemeLivePreview(e.Graphics, _themeLivePreviewPanel.ClientRectangle);
+        _rightThemeScroll.Controls.Add(_themeLivePreviewPanel);
+        cy += S(142);
 
         var tipLbl = new Label
         {
             Text = "提示：勾选左侧「样子码附带当前软件主题配色」后，好友导入你的样子码时，会自动一并还原你搭配好的主题配色与圆角风格。",
-            Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi),
+            Font = UiPaintCache.PixelFont(10.2, false, DeviceDpi),
             ForeColor = Palette.TextSecondary,
-            Bounds = new Rectangle(pad, cy, innerW, S(42))
+            Bounds = new Rectangle(pad, cy, innerW, S(30))
         };
         _themeSectionLabels.Add(tipLbl);
         _rightThemeScroll.Controls.Add(tipLbl);
@@ -669,12 +937,81 @@ internal sealed class StyleStudioForm : ModernFormBase
         Controls.Add(_rightThemeScroll);
     }
 
+    private void PaintThemeLivePreview(Graphics g, Rectangle rect)
+    {
+        g.Clear(Palette.Surface);
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        var backdrop = Palette.IsDark ? Color.FromArgb(14, 18, 28) : Color.FromArgb(236, 242, 250);
+        UiPaintCache.DrawRounded(g, new Rectangle(0, 0, rect.Width - 1, rect.Height - 1), backdrop, Palette.Border, CardR);
+
+        // Left: miniature FTC Switcher flyout panel mockup reflecting live Palette & CornerStyle
+        int cardX = S(12), cardY = S(10), cardW = S(298), cardH = rect.Height - S(20);
+        var cardRect = new Rectangle(cardX, cardY, cardW, cardH);
+        UiPaintCache.DrawRounded(g, cardRect, Palette.Surface, Palette.Border, CardR, 1.2f);
+
+        // Mini header & opacity badge
+        UiTypography.DrawCrispText(g, "FTC Switcher", UiPaintCache.ExactPixelFont(10.8, true, DeviceDpi),
+            new Rectangle(cardX + S(10), cardY + S(5), S(110), S(16)), Palette.TextPrimary, Color.Transparent,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        var badgePill = new Rectangle(cardX + cardW - S(72), cardY + S(5), S(62), S(16));
+        UiPaintCache.DrawRounded(g, badgePill, Palette.GetSoftTint(Palette.AccentAntigravity), Color.Transparent, Math.Min(BtnR, S(8)));
+        UiTypography.DrawCrispText(g, $"透明度 {_settings.UiWindowOpacityPercent}%", UiPaintCache.ExactPixelFont(8.8, true, DeviceDpi),
+            badgePill, Palette.AccentAntigravity, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        // Mini active account card
+        var accRect = new Rectangle(cardX + S(10), cardY + S(25), cardW - S(20), S(48));
+        var accBg = Palette.GetSoftTint(Palette.AccentAntigravity);
+        UiPaintCache.DrawRounded(g, accRect, accBg, Palette.AccentAntigravity, BtnR, 1.3f);
+        g.FillEllipse(UiPaintCache.Brush(Palette.AccentAccount), accRect.X + S(8), accRect.Y + S(10), S(7), S(7));
+        UiTypography.DrawCrispText(g, "Antigravity · PRO", UiPaintCache.ExactPixelFont(10.2, true, DeviceDpi),
+            new Rectangle(accRect.X + S(19), accRect.Y + S(5), S(150), S(16)), Palette.TextPrimary, Color.Transparent,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        var curTag = new Rectangle(accRect.Right - S(56), accRect.Y + S(5), S(48), S(16));
+        UiPaintCache.DrawRounded(g, curTag, Palette.AccentAntigravity, Color.Transparent, Math.Min(BtnR, S(8)));
+        UiTypography.DrawCrispText(g, "当前使用", UiPaintCache.ExactPixelFont(8.8, true, DeviceDpi),
+            curTag, Color.White, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        // Mini quota bar
+        var barBg = new Rectangle(accRect.X + S(10), accRect.Bottom - S(13), accRect.Width - S(20), S(6));
+        UiPaintCache.DrawRounded(g, barBg, Palette.IsDark ? Color.FromArgb(55, 255, 255, 255) : Color.FromArgb(215, 224, 238), Color.Transparent, S(3));
+        UiPaintCache.DrawRounded(g, new Rectangle(barBg.X, barBg.Y, (int)(barBg.Width * 0.86), barBg.Height), Palette.AccentAntigravity, Color.Transparent, S(3));
+
+        // Mini footer buttons
+        var b1 = new Rectangle(cardX + S(10), cardRect.Bottom - S(29), (cardW - S(26)) / 2, S(21));
+        var b2 = new Rectangle(b1.Right + S(6), b1.Y, cardW - S(20) - b1.Width - S(6), S(21));
+        UiPaintCache.DrawRounded(g, b1, Palette.AccentAntigravity, Color.Transparent, BtnR);
+        UiTypography.DrawCrispText(g, "主操作按钮", UiPaintCache.ExactPixelFont(9.6, true, DeviceDpi), b1, Color.White, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        UiPaintCache.DrawRounded(g, b2, Palette.CardBackground, Palette.Border, BtnR);
+        UiTypography.DrawCrispText(g, "次要按钮", UiPaintCache.ExactPixelFont(9.6, false, DeviceDpi), b2, Palette.TextPrimary, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+        // Right: live floating pill bar + live custom orb mockup!
+        int rx = cardRect.Right + S(16);
+        int rw = rect.Right - rx - S(12);
+        var pillRect = new Rectangle(rx, cardY + S(2), Math.Max(S(120), rw), S(26));
+        UiPaintCache.DrawRounded(g, pillRect, Palette.CardBackground, Palette.Border, Math.Min(CardR, S(13)), 1.1f);
+        g.FillEllipse(UiPaintCache.Brush(Palette.AccentAntigravity), pillRect.X + S(10), pillRect.Y + S(9), S(8), S(8));
+        UiTypography.DrawCrispText(g, "反重力 · 5h 86%", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
+            new Rectangle(pillRect.X + S(22), pillRect.Y, pillRect.Width - S(28), pillRect.Height), Palette.TextPrimary, Color.Transparent,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+
+        var miniOrbD = S(68);
+        var orbCenterX = rx + rw / 2f;
+        var orbRect = new RectangleF(orbCenterX - miniOrbD / 2f, pillRect.Bottom + S(11), miniOrbD, miniOrbD);
+        AvatarRenderer.PaintAvatarOrb(g, orbRect, _recipe, 86, "86%", Palette.AccentAntigravity, Palette, true, false, false, DeviceDpi, appDataRoot: _appDataOverride);
+    }
+
     private int AddThemeSectionTitle(string text, int x, int y)
     {
         var lbl = new Label
         {
             Text = text,
-            Font = UiPaintCache.PixelFont(12, true, DeviceDpi),
+            Font = UiPaintCache.PixelFont(11.6, true, DeviceDpi),
             ForeColor = Palette.TextPrimary,
             AutoSize = true,
             UseMnemonic = false,
@@ -682,7 +1019,7 @@ internal sealed class StyleStudioForm : ModernFormBase
         };
         _themeSectionLabels.Add(lbl);
         _rightThemeScroll.Controls.Add(lbl);
-        return y + S(24);
+        return y + S(21);
     }
 
     // ==================== Dynamic 7-Tab Avatar Editor Builder ====================
@@ -726,66 +1063,112 @@ internal sealed class StyleStudioForm : ModernFormBase
         }
     }
 
+    internal static IReadOnlyList<AvatarRecipe> FilterPresets(AvatarStyleTag styleTag, string query)
+    {
+        var all = AvatarPresets.All;
+        var q = (query ?? string.Empty).Trim();
+        if (styleTag == AvatarStyleTag.All && string.IsNullOrEmpty(q)) return all;
+
+        return all.Where(p =>
+        {
+            var hasMeta = PresetFilterMeta.TryGetValue(p.Name, out var meta);
+            bool tagOk = styleTag == AvatarStyleTag.All
+                || (hasMeta && meta.Tags.Contains(styleTag));
+            bool queryOk = string.IsNullOrEmpty(q)
+                || p.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (hasMeta && meta.Keywords.Contains(q, StringComparison.OrdinalIgnoreCase));
+            return tagOk && queryOk;
+        }).ToList();
+    }
+
     private int BuildPresetsTab(int w, int y)
     {
+        ClearHoverPreview();
         var allPresets = AvatarPresets.All;
-        var filteredPresets = string.IsNullOrWhiteSpace(_partSearchQuery)
-            ? allPresets
-            : allPresets.Where(p => p.Name.Contains(_partSearchQuery, StringComparison.OrdinalIgnoreCase)).ToList();
+        var filteredPresets = FilterPresets(_selectedStyleTag, _partSearchQuery);
 
         var headerTxt = filteredPresets.Count == allPresets.Count
-            ? $"热门动漫与多审美捏脸模板（{allPresets.Count} 款 · 点击一键套用，再自由拼改）"
+            ? $"热门动漫与多审美捏脸模板（{allPresets.Count} 款 · 悬停实时预览，点击一键套用）"
             : $"热门动漫与多审美捏脸模板（匹配 {filteredPresets.Count} / {allPresets.Count} 款）";
         y = AddAvatarSectionHeader(headerTxt, y);
-        int cols = 4, gap = S(8), cw = (w - gap * (cols - 1)) / cols, ch = S(116);
-        var presets = filteredPresets;
-        for (var i = 0; i < presets.Count; i++)
+
+        int cols = 4, gap = S(8), cw = (w - gap * (cols - 1)) / cols, ch = S(124);
+        if (filteredPresets.Count == 0)
         {
-            var preset = presets[i];
-            int row = i / cols, col = i % cols;
-            var hovered = false;
-            var card = new UiCanvasPanel
+            var emptyLbl = new Label
             {
-                Bounds = new Rectangle(col * (cw + gap), y + row * (ch + gap), cw, ch),
-                Cursor = Cursors.Hand,
-                BackColor = Palette.Surface
+                Text = "当前风格标签或搜索词暂无匹配角色，点击「全部风格」或清空搜索框查看全部 24 套预设。",
+                Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi),
+                ForeColor = Palette.TextSecondary,
+                Bounds = new Rectangle(0, y, w, S(28))
             };
-            card.MouseEnter += (_, _) => { hovered = true; card.Invalidate(); };
-            card.MouseLeave += (_, _) => { hovered = false; card.Invalidate(); };
-            card.Paint += (_, e) =>
-            {
-                var g = e.Graphics;
-                g.Clear(Palette.Surface);
-                g.SmoothingMode = SmoothingMode.HighQuality;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                var sel = _settings.OrbMascot == OrbMascotKind.CustomAvatar && string.Equals(_recipe.Name, preset.Name, StringComparison.Ordinal);
-                var bg = sel ? Palette.GetSoftTint(Palette.AccentAntigravity) : (hovered ? Palette.CardHover : Palette.CardBackground);
-                var bd = sel ? Palette.AccentAntigravity : (hovered ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.55f) : Palette.Border);
-                UiPaintCache.DrawRounded(g, new Rectangle(0, 0, card.Width - 1, card.Height - 1), bg, bd, CardR, sel ? 1.8f : 1f);
-
-                var orbD = S(64);
-                var orbRect = new RectangleF((card.Width - orbD) / 2f, S(14), orbD, orbD);
-                AvatarRenderer.PaintAvatarOrb(g, orbRect, preset, 86, "86%", Palette.AccentAntigravity, Palette, true, false, sel || hovered, DeviceDpi, hoverT: hovered ? 0.8f : 0f);
-
-                UiTypography.DrawCrispText(g, preset.Name, UiPaintCache.PixelFont(10.6, sel || hovered, DeviceDpi),
-                    new Rectangle(S(4), card.Height - S(23), card.Width - S(8), S(18)),
-                    sel ? Palette.AccentAntigravity : Palette.TextPrimary, bg,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            };
-            card.Click += (_, _) =>
-            {
-                _recipe = preset.Clone();
-                ApplyBundledThemeFromRecipe(_recipe);
-                ApplyRecipeMutation(commitImmediately: true);
-                SyncCodeBoxAndName();
-                RefreshAvatarEditorSelections();
-                SetCodeStatus($"已套用模板「{_recipe.Name}」，可前往各分类继续细调！", isError: false);
-            };
-            _activeTabCards.Add(card);
-            _rightAvatarScroll.Controls.Add(card);
+            _activeTabRefreshers.Add(() => emptyLbl.ForeColor = Palette.TextSecondary);
+            _rightAvatarScroll.Controls.Add(emptyLbl);
+            y += S(34);
         }
-        int rows = (presets.Count + cols - 1) / cols;
-        y += rows * (ch + gap) + S(12);
+        else
+        {
+            var presets = filteredPresets;
+            for (var i = 0; i < presets.Count; i++)
+            {
+                var preset = presets[i];
+                int row = i / cols, col = i % cols;
+                var hovered = false;
+                var card = new UiCanvasPanel
+                {
+                    Bounds = new Rectangle(col * (cw + gap), y + row * (ch + gap), cw, ch),
+                    Cursor = Cursors.Hand,
+                    BackColor = Palette.Surface
+                };
+                card.MouseEnter += (_, _) =>
+                {
+                    hovered = true;
+                    card.Invalidate();
+                    SetHoverPreview(preset, preset.Name);
+                };
+                card.MouseLeave += (_, _) =>
+                {
+                    hovered = false;
+                    card.Invalidate();
+                    if (ReferenceEquals(_hoverPreviewRecipe, preset)) ClearHoverPreview();
+                };
+                card.Paint += (_, e) =>
+                {
+                    var g = e.Graphics;
+                    g.Clear(Palette.Surface);
+                    g.SmoothingMode = SmoothingMode.HighQuality;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    var sel = _settings.OrbMascot == OrbMascotKind.CustomAvatar && !_recipe.IsAnimePortrait && string.Equals(_recipe.Name, preset.Name, StringComparison.Ordinal);
+                    var bg = sel ? Palette.GetSoftTint(Palette.AccentAntigravity) : (hovered ? Palette.CardHover : Palette.CardBackground);
+                    var bd = sel ? Palette.AccentAntigravity : (hovered ? UiMotion.LerpColor(Palette.Border, Palette.AccentAntigravity, 0.55f) : Palette.Border);
+                    UiPaintCache.DrawRounded(g, new Rectangle(0, 0, card.Width - 1, card.Height - 1), bg, bd, CardR, sel ? 1.8f : 1f);
+
+                    var orbD = S(68);
+                    var orbRect = new RectangleF((card.Width - orbD) / 2f, S(16), orbD, orbD);
+                    AvatarRenderer.PaintAvatarOrb(g, orbRect, preset, 86, "86%", Palette.AccentAntigravity, Palette, true, false, sel || hovered, DeviceDpi, hoverT: hovered ? 0.8f : 0f);
+
+                    UiTypography.DrawCrispText(g, preset.Name, UiPaintCache.PixelFont(10.6, sel || hovered, DeviceDpi),
+                        new Rectangle(S(4), card.Height - S(23), card.Width - S(8), S(18)),
+                        sel ? Palette.AccentAntigravity : Palette.TextPrimary, bg,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                };
+                card.Click += (_, _) =>
+                {
+                    ClearHoverPreview();
+                    PushUndoSnapshot();
+                    _recipe = preset.Clone();
+                    ApplyBundledThemeFromRecipe(_recipe);
+                    ApplyRecipeMutation(commitImmediately: true);
+                    SyncCodeBoxAndName();
+                    RefreshAvatarEditorSelections();
+                    SetCodeStatus($"已套用模板「{_recipe.Name}」，可前往各分类继续细调！", isError: false);
+                };
+                _activeTabCards.Add(card);
+                _rightAvatarScroll.Controls.Add(card);
+            }
+            int rows = (presets.Count + cols - 1) / cols;
+            y += rows * (ch + gap) + S(12);
+        }
 
         y = AddAvatarSectionHeader("经典内置萌宠悬浮球（极简风格）", y);
         int mh = S(88);
@@ -836,57 +1219,70 @@ internal sealed class StyleStudioForm : ModernFormBase
 
     private int BuildFaceAndHairTab(int w, int y)
     {
-        y = AddEnumChoiceGrid("脸型轮廓", w, y, 4, () => _recipe.FaceShape, v => _recipe.FaceShape = v);
-        y = AddColorStrip("肤色", w, y, SkinPaletteHex, () => _recipe.SkinHex, hex => _recipe.SkinHex = hex);
-        y = AddEnumChoiceGrid("前发 / 刘海", w, y, 3, () => _recipe.FrontHair, v => _recipe.FrontHair = v);
-        y = AddEnumChoiceGrid("后发 / 廓形", w, y, 3, () => _recipe.BackHair, v => _recipe.BackHair = v);
-        y = AddColorStrip("主发色", w, y, HairPaletteHex, () => _recipe.HairHex, hex => _recipe.HairHex = hex);
-        y = AddColorStrip("发丝高光色", w, y, HairPaletteHex, () => _recipe.HairHighlightHex, hex => _recipe.HairHighlightHex = hex);
+        y = AddEnumChoiceGrid("脸型轮廓", w, y, 4, r => r.FaceShape, (r, v) => r.FaceShape = v);
+        y = AddColorStrip("肤色", w, y, SkinPaletteHex, r => r.SkinHex, (r, hex) => r.SkinHex = hex);
+        y = AddEnumChoiceGrid("前发 / 刘海", w, y, 3, r => r.FrontHair, (r, v) => r.FrontHair = v);
+        y = AddEnumChoiceGrid("后发 / 廓形", w, y, 3, r => r.BackHair, (r, v) => r.BackHair = v);
+        y = AddColorStrip("主发色", w, y, HairPaletteHex, r => r.HairHex, (r, hex) => r.HairHex = hex);
+        y = AddColorStrip("发丝高光色", w, y, HairPaletteHex, r => r.HairHighlightHex, (r, hex) => r.HairHighlightHex = hex,
+            customActionLabel: "配高光",
+            onCustomAction: () =>
+            {
+                PushUndoSnapshot();
+                var baseHair = SwitcherPalette.TryParseHexColor(_recipe.HairHex, out var c) ? c : Color.SteelBlue;
+                var lum = baseHair.R * 0.299 + baseHair.G * 0.587 + baseHair.B * 0.114;
+                var hi = lum > 180 ? Color.White : SwitcherPalette.BlendColor(baseHair, Color.White, 0.44);
+                _recipe.HairHighlightHex = SwitcherPalette.ToHexColor(hi);
+                ApplyRecipeMutation(commitImmediately: true);
+                SyncCodeBoxOnly();
+                RefreshAvatarEditorSelections();
+                SetCodeStatus("已根据当前主发色自动生成自然发丝高光", isError: false);
+            });
         return y;
     }
 
     private int BuildEyesAndBrowsTab(int w, int y)
     {
-        y = AddEnumChoiceGrid("睁眼 / 独眼 / 眼神状态", w, y, 4, () => _recipe.EyeState, v => _recipe.EyeState = v);
-        y = AddEnumChoiceGrid("眼型 / 瞳孔样式", w, y, 3, () => _recipe.EyeStyle, v => _recipe.EyeStyle = v);
-        y = AddColorStrip("瞳孔主色", w, y, FeaturePaletteHex, () => _recipe.EyeHex, hex => _recipe.EyeHex = hex);
-        y = AddEnumChoiceGrid("眉型", w, y, 4, () => _recipe.BrowStyle, v => _recipe.BrowStyle = v);
-        y = AddColorStrip("眉毛颜色", w, y, HairPaletteHex, () => _recipe.BrowHex, hex => _recipe.BrowHex = hex, allowEmptyLabel: "随发色");
+        y = AddEnumChoiceGrid("睁眼 / 独眼 / 眼神状态", w, y, 4, r => r.EyeState, (r, v) => r.EyeState = v);
+        y = AddEnumChoiceGrid("眼型 / 瞳孔样式", w, y, 3, r => r.EyeStyle, (r, v) => r.EyeStyle = v);
+        y = AddColorStrip("瞳孔主色", w, y, FeaturePaletteHex, r => r.EyeHex, (r, hex) => r.EyeHex = hex);
+        y = AddEnumChoiceGrid("眉型", w, y, 4, r => r.BrowStyle, (r, v) => r.BrowStyle = v);
+        y = AddColorStrip("眉毛颜色", w, y, HairPaletteHex, r => r.BrowHex, (r, hex) => r.BrowHex = hex, allowEmptyLabel: "随发色");
         return y;
     }
 
     private int BuildMouthAndMarksTab(int w, int y)
     {
-        y = AddEnumChoiceGrid("嘴型 / 咬物 / 口罩", w, y, 3, () => _recipe.MouthStyle, v => _recipe.MouthStyle = v);
-        y = AddEnumChoiceGrid("面部疤痕 / 印记 / 花钿", w, y, 3, () => _recipe.MarkStyle, v => _recipe.MarkStyle = v);
-        y = AddColorStrip("疤痕 / 印记颜色", w, y, FeaturePaletteHex, () => _recipe.MarkHex, hex => _recipe.MarkHex = hex);
-        y = AddEnumChoiceGrid("腮红 / 面妆样式", w, y, 3, () => _recipe.BlushStyle, v => _recipe.BlushStyle = v);
-        y = AddColorStrip("腮红颜色", w, y, BlushPaletteHex, () => _recipe.BlushHex, hex => _recipe.BlushHex = hex);
+        y = AddEnumChoiceGrid("嘴型 / 咬物 / 口罩", w, y, 3, r => r.MouthStyle, (r, v) => r.MouthStyle = v);
+        y = AddEnumChoiceGrid("面部疤痕 / 印记 / 花钿", w, y, 3, r => r.MarkStyle, (r, v) => r.MarkStyle = v);
+        y = AddColorStrip("疤痕 / 印记颜色", w, y, FeaturePaletteHex, r => r.MarkHex, (r, hex) => r.MarkHex = hex);
+        y = AddEnumChoiceGrid("腮红 / 面妆样式", w, y, 3, r => r.BlushStyle, (r, v) => r.BlushStyle = v);
+        y = AddColorStrip("腮红颜色", w, y, BlushPaletteHex, r => r.BlushHex, (r, hex) => r.BlushHex = hex);
         return y;
     }
 
     private int BuildHeadgearAndEyewearTab(int w, int y)
     {
-        y = AddEnumChoiceGrid("头饰 / 帽子 / 兽耳 / 护额 / 趴趴宠", w, y, 3, () => _recipe.Headgear, v => _recipe.Headgear = v);
-        y = AddColorStrip("头饰主色", w, y, FeaturePaletteHex, () => _recipe.HeadgearHex, hex => _recipe.HeadgearHex = hex);
-        y = AddColorStrip("头饰点缀 / 绑带色", w, y, FeaturePaletteHex, () => _recipe.HeadgearTrimHex, hex => _recipe.HeadgearTrimHex = hex);
-        y = AddEnumChoiceGrid("眼镜 / 眼罩 / 面饰", w, y, 3, () => _recipe.Eyewear, v => _recipe.Eyewear = v);
-        y = AddColorStrip("眼饰颜色", w, y, FeaturePaletteHex, () => _recipe.EyewearHex, hex => _recipe.EyewearHex = hex);
+        y = AddEnumChoiceGrid("头饰 / 帽子 / 兽耳 / 护额 / 趴趴宠", w, y, 3, r => r.Headgear, (r, v) => r.Headgear = v);
+        y = AddColorStrip("头饰主色", w, y, FeaturePaletteHex, r => r.HeadgearHex, (r, hex) => r.HeadgearHex = hex);
+        y = AddColorStrip("头饰点缀 / 绑带色", w, y, FeaturePaletteHex, r => r.HeadgearTrimHex, (r, hex) => r.HeadgearTrimHex = hex);
+        y = AddEnumChoiceGrid("眼镜 / 眼罩 / 面饰", w, y, 3, r => r.Eyewear, (r, v) => r.Eyewear = v);
+        y = AddColorStrip("眼饰颜色", w, y, FeaturePaletteHex, r => r.EyewearHex, (r, hex) => r.EyewearHex = hex);
         return y;
     }
 
     private int BuildOutfitAndPropsTab(int w, int y)
     {
-        y = AddEnumChoiceGrid("耳饰 / 耳骨夹", w, y, 3, () => _recipe.EarAccessory, v => _recipe.EarAccessory = v);
-        y = AddColorStrip("耳饰颜色", w, y, FeaturePaletteHex, () => _recipe.EarAccHex, hex => _recipe.EarAccHex = hex);
-        y = AddEnumChoiceGrid("服饰领口 / 羽织 / 汉服 / 制服", w, y, 3, () => _recipe.Outfit, v => _recipe.Outfit = v);
-        y = AddColorStrip("服饰主色", w, y, FeaturePaletteHex, () => _recipe.OutfitHex, hex => _recipe.OutfitHex = hex);
-        y = AddColorStrip("服饰内搭 / 腰带色", w, y, FeaturePaletteHex, () => _recipe.OutfitTrimHex, hex => _recipe.OutfitTrimHex = hex);
-        y = AddEnumChoiceGrid("背饰 / 武器 / 翅膀 / 光环 / 伙伴", w, y, 3, () => _recipe.BackProp, v => _recipe.BackProp = v);
-        y = AddColorStrip("背饰 / 武器光效色", w, y, FeaturePaletteHex, () => _recipe.BackPropHex, hex => _recipe.BackPropHex = hex);
-        y = AddEnumChoiceGrid("悬浮球进度环风格", w, y, 3, () => _recipe.RingStyle, v => _recipe.RingStyle = v);
-        y = AddColorStrip("进度环颜色", w, y, FeaturePaletteHex, () => _recipe.RingHex, hex => _recipe.RingHex = hex, allowEmptyLabel: "随主题");
-        y = AddColorStrip("球内背景底色", w, y, OrbBgPaletteHex, () => _recipe.OrbBgHex, hex => _recipe.OrbBgHex = hex, allowEmptyLabel: "随主题");
+        y = AddEnumChoiceGrid("耳饰 / 耳骨夹", w, y, 3, r => r.EarAccessory, (r, v) => r.EarAccessory = v);
+        y = AddColorStrip("耳饰颜色", w, y, FeaturePaletteHex, r => r.EarAccHex, (r, hex) => r.EarAccHex = hex);
+        y = AddEnumChoiceGrid("服饰领口 / 羽织 / 汉服 / 制服", w, y, 3, r => r.Outfit, (r, v) => r.Outfit = v);
+        y = AddColorStrip("服饰主色", w, y, FeaturePaletteHex, r => r.OutfitHex, (r, hex) => r.OutfitHex = hex);
+        y = AddColorStrip("服饰内搭 / 腰带色", w, y, FeaturePaletteHex, r => r.OutfitTrimHex, (r, hex) => r.OutfitTrimHex = hex);
+        y = AddEnumChoiceGrid("背饰 / 武器 / 翅膀 / 光环 / 伙伴", w, y, 3, r => r.BackProp, (r, v) => r.BackProp = v);
+        y = AddColorStrip("背饰 / 武器光效色", w, y, FeaturePaletteHex, r => r.BackPropHex, (r, hex) => r.BackPropHex = hex);
+        y = AddEnumChoiceGrid("悬浮球进度环风格", w, y, 3, r => r.RingStyle, (r, v) => r.RingStyle = v);
+        y = AddColorStrip("进度环颜色", w, y, FeaturePaletteHex, r => r.RingHex, (r, hex) => r.RingHex = hex, allowEmptyLabel: "随主题");
+        y = AddColorStrip("球内背景底色", w, y, OrbBgPaletteHex, r => r.OrbBgHex, (r, hex) => r.OrbBgHex = hex, allowEmptyLabel: "随主题");
         return y;
     }
 
@@ -924,9 +1320,15 @@ internal sealed class StyleStudioForm : ModernFormBase
                 d.Get,
                 (val, final) =>
                 {
+                    if (!_sliderUndoCaptured)
+                    {
+                        PushUndoSnapshot();
+                        _sliderUndoCaptured = true;
+                    }
                     d.Set(val);
                     ApplyRecipeMutation(commitImmediately: final);
                     SyncCodeBoxOnly();
+                    if (final) _sliderUndoCaptured = false;
                 },
                 () => Palette, () => CornerStyle, DeviceDpi)
             {
@@ -975,6 +1377,7 @@ internal sealed class StyleStudioForm : ModernFormBase
         resetFineBtn.Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi);
         resetFineBtn.Click += (_, _) =>
         {
+            PushUndoSnapshot();
             _recipe.HeadScale = 100; _recipe.EyeScale = 100; _recipe.EyeSpacing = 0; _recipe.EyeOffsetY = 0;
             _recipe.BrowOffsetY = 0; _recipe.BrowAngle = 0; _recipe.BrowThickness = 100;
             _recipe.MouthScale = 100; _recipe.MouthOffsetY = 0;
@@ -1020,7 +1423,7 @@ internal sealed class StyleStudioForm : ModernFormBase
         _ => Color.FromArgb(148, 163, 184)
     };
 
-    private int AddEnumChoiceGrid<T>(string title, int w, int y, int cols, Func<T> getter, Action<T> setter) where T : struct, Enum
+    private int AddEnumChoiceGrid<T>(string title, int w, int y, int cols, Func<AvatarRecipe, T> getter, Action<AvatarRecipe, T> setter) where T : struct, Enum
     {
         var allItems = AvatarCatalog.MetaItems<T>();
         var items = allItems.Where(m =>
@@ -1033,7 +1436,7 @@ internal sealed class StyleStudioForm : ModernFormBase
         }).ToArray();
 
         var sectionTitle = items.Length == allItems.Length
-            ? $"{title}（{allItems.Length} 款）"
+            ? $"{title}（{allItems.Length} 款 · 悬停实时预览）"
             : $"{title}（匹配 {items.Length} / {allItems.Length} 款）";
         y = AddAvatarSectionHeader(sectionTitle, y);
 
@@ -1080,11 +1483,27 @@ internal sealed class StyleStudioForm : ModernFormBase
         grid.MouseMove += (_, e) =>
         {
             int hit = HitTest(e.Location);
-            if (hit != hoveredIndex) { hoveredIndex = hit; grid.Invalidate(); }
+            if (hit != hoveredIndex)
+            {
+                hoveredIndex = hit;
+                grid.Invalidate();
+                if (hit >= 0 && hit < items.Length)
+                {
+                    var preview = _recipe.Clone();
+                    if (typeof(T) != typeof(AvatarRingStyle)) preview.ClearPortraitMode();
+                    setter(preview, items[hit].Value);
+                    SetHoverPreview(preview, items[hit].Label);
+                }
+                else
+                {
+                    ClearHoverPreview();
+                }
+            }
         };
         grid.MouseLeave += (_, _) =>
         {
             if (hoveredIndex != -1) { hoveredIndex = -1; grid.Invalidate(); }
+            ClearHoverPreview();
         };
         grid.MouseDown += (_, e) =>
         {
@@ -1092,10 +1511,14 @@ internal sealed class StyleStudioForm : ModernFormBase
             int hit = HitTest(e.Location);
             if (hit >= 0 && hit < items.Length)
             {
-                setter(items[hit].Value);
+                ClearHoverPreview();
+                PushUndoSnapshot();
+                if (typeof(T) != typeof(AvatarRingStyle)) _recipe.ClearPortraitMode();
+                setter(_recipe, items[hit].Value);
                 ApplyRecipeMutation(commitImmediately: true);
                 SyncCodeBoxOnly();
                 RefreshAvatarEditorSelections();
+                RefreshPortraitGallerySelections();
             }
         };
         grid.Paint += (_, e) =>
@@ -1104,7 +1527,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             g.Clear(Palette.Surface);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            var currentVal = getter();
+            var currentVal = getter(_recipe);
             var clip = e.ClipRectangle;
 
             int firstRow = Math.Max(0, clip.Top / (ch + gapY));
@@ -1145,40 +1568,54 @@ internal sealed class StyleStudioForm : ModernFormBase
         return y + totalH + S(10);
     }
 
-    private int AddColorStrip(string label, int w, int y, string[] paletteHex, Func<string> getter, Action<string> setter, string? allowEmptyLabel = null)
+    private int AddColorStrip(string label, int w, int y, string[] paletteHex, Func<AvatarRecipe, string> getter, Action<AvatarRecipe, string> setter,
+        string? allowEmptyLabel = null, string? customActionLabel = null, Action? onCustomAction = null)
     {
         var lbl = new Label
         {
             Text = label,
-            Font = UiPaintCache.PixelFont(11, true, DeviceDpi),
+            Font = UiPaintCache.PixelFont(10.8, true, DeviceDpi),
             ForeColor = Palette.TextSecondary,
             AutoSize = false,
             TextAlign = ContentAlignment.MiddleLeft,
-            Bounds = new Rectangle(0, y, S(86), S(26))
+            Bounds = new Rectangle(0, y, S(84), S(26))
         };
         _activeTabRefreshers.Add(() => lbl.ForeColor = Palette.TextSecondary);
         _rightAvatarScroll.Controls.Add(lbl);
 
-        int sx = S(90), dotSz = S(22), dotGap = S(6);
+        int sx = S(86), dotSz = S(20), dotGap = S(4);
         foreach (var hex in paletteHex)
         {
             var col = SwitcherPalette.TryParseHexColor(hex, out var parsed) ? parsed : Color.Gray;
             var hovered = false;
             var dot = new UiCanvasPanel
             {
-                Bounds = new Rectangle(sx, y + S(2), dotSz, dotSz),
+                Bounds = new Rectangle(sx, y + S(3), dotSz, dotSz),
                 Cursor = Cursors.Hand,
                 BackColor = Palette.Surface
             };
-            dot.MouseEnter += (_, _) => { hovered = true; dot.Invalidate(); };
-            dot.MouseLeave += (_, _) => { hovered = false; dot.Invalidate(); };
+            dot.MouseEnter += (_, _) =>
+            {
+                hovered = true;
+                dot.Invalidate();
+                var preview = _recipe.Clone();
+                if (!label.Contains("光环") && !label.Contains("底色")) preview.ClearPortraitMode();
+                setter(preview, hex);
+                SetHoverPreview(preview, $"{label} {hex}");
+            };
+            dot.MouseLeave += (_, _) =>
+            {
+                hovered = false;
+                dot.Invalidate();
+                ClearHoverPreview();
+            };
             dot.Paint += (_, e) =>
             {
                 var g = e.Graphics;
                 g.Clear(Palette.Surface);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                var curHex = getter();
+                var curHex = getter(_recipe);
                 var sel = !string.IsNullOrWhiteSpace(curHex) && SwitcherPalette.TryParseHexColor(curHex, out var curC) && curC.ToArgb() == col.ToArgb();
                 var inset = hovered ? 1 : 2;
                 var inner = Rectangle.Inflate(dot.ClientRectangle, -inset, -inset);
@@ -1193,10 +1630,14 @@ internal sealed class StyleStudioForm : ModernFormBase
             };
             dot.Click += (_, _) =>
             {
-                setter(hex);
+                ClearHoverPreview();
+                PushUndoSnapshot();
+                if (!label.Contains("光环") && !label.Contains("底色")) _recipe.ClearPortraitMode();
+                setter(_recipe, hex);
                 ApplyRecipeMutation(commitImmediately: true);
                 SyncCodeBoxOnly();
                 RefreshAvatarEditorSelections();
+                RefreshPortraitGallerySelections();
             };
             _activeTabCards.Add(dot);
             _rightAvatarScroll.Controls.Add(dot);
@@ -1204,18 +1645,19 @@ internal sealed class StyleStudioForm : ModernFormBase
         }
 
         var pickBtn = MakeFlatButton("取色…");
-        pickBtn.Bounds = new Rectangle(sx + S(4), y, S(58), S(26));
-        pickBtn.Font = UiPaintCache.PixelFont(10.5, true, DeviceDpi);
+        pickBtn.Bounds = new Rectangle(sx + S(4), y, S(54), S(26));
+        pickBtn.Font = UiPaintCache.PixelFont(10.4, true, DeviceDpi);
         pickBtn.Click += (_, _) =>
         {
             using var dlg = new ColorDialog
             {
                 FullOpen = true,
-                Color = SwitcherPalette.TryParseHexColor(getter(), out var c) ? c : Palette.AccentAntigravity
+                Color = SwitcherPalette.TryParseHexColor(getter(_recipe), out var c) ? c : Palette.AccentAntigravity
             };
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
-                setter(SwitcherPalette.ToHexColor(dlg.Color));
+                PushUndoSnapshot();
+                setter(_recipe, SwitcherPalette.ToHexColor(dlg.Color));
                 ApplyRecipeMutation(commitImmediately: true);
                 SyncCodeBoxOnly();
                 RefreshAvatarEditorSelections();
@@ -1227,28 +1669,100 @@ internal sealed class StyleStudioForm : ModernFormBase
         if (!string.IsNullOrEmpty(allowEmptyLabel))
         {
             var autoBtn = MakeFlatButton(allowEmptyLabel);
-            autoBtn.Bounds = new Rectangle(pickBtn.Right + S(5), y, Math.Max(S(52), w - pickBtn.Right - S(5)), S(26));
+            autoBtn.Bounds = new Rectangle(pickBtn.Right + S(5), y, Math.Max(S(56), w - pickBtn.Right - S(5)), S(26));
             autoBtn.Font = UiPaintCache.PixelFont(10.2, false, DeviceDpi);
             autoBtn.Click += (_, _) =>
             {
-                setter(string.Empty);
+                PushUndoSnapshot();
+                setter(_recipe, string.Empty);
                 ApplyRecipeMutation(commitImmediately: true);
                 SyncCodeBoxOnly();
                 RefreshAvatarEditorSelections();
             };
             _activeTabRefreshers.Add(() =>
             {
-                autoBtn.IsPrimary = string.IsNullOrWhiteSpace(getter());
+                autoBtn.IsPrimary = string.IsNullOrWhiteSpace(getter(_recipe));
                 autoBtn.AccentOverride = Palette.AccentAntigravity;
                 autoBtn.ApplyStyle(Palette, CornerStyle);
             });
-            autoBtn.IsPrimary = string.IsNullOrWhiteSpace(getter());
+            autoBtn.IsPrimary = string.IsNullOrWhiteSpace(getter(_recipe));
             autoBtn.AccentOverride = Palette.AccentAntigravity;
             autoBtn.ApplyStyle(Palette, CornerStyle);
             _rightAvatarScroll.Controls.Add(autoBtn);
         }
+        else if (!string.IsNullOrEmpty(customActionLabel) && onCustomAction is not null)
+        {
+            var actBtn = MakeFlatButton(customActionLabel);
+            actBtn.Bounds = new Rectangle(pickBtn.Right + S(5), y, Math.Max(S(56), w - pickBtn.Right - S(5)), S(26));
+            actBtn.Font = UiPaintCache.PixelFont(10.2, true, DeviceDpi);
+            actBtn.Click += (_, _) => onCustomAction();
+            _activeTabRefreshers.Add(() => actBtn.ApplyStyle(Palette, CornerStyle));
+            _rightAvatarScroll.Controls.Add(actBtn);
+        }
 
-        return y + S(34);
+        return y + S(33);
+    }
+
+    private static AvatarRecipe CreateStyledRandomRecipe(AvatarStyleTag tag)
+    {
+        if (tag == AvatarStyleTag.All) return AvatarPresets.CreateRandom();
+
+        var r = Random.Shared;
+        T Pick<T>(bool skipZero = false) where T : struct, Enum
+        {
+            var all = AvatarCatalog.MetaItems<T>();
+            var pool = all.Where(m => m.Tag == tag && (!skipZero || Convert.ToInt32(m.Value) != 0)).ToArray();
+            if (pool.Length == 0) pool = skipZero ? all.Where(m => Convert.ToInt32(m.Value) != 0).ToArray() : all;
+            return pool[r.Next(pool.Length)].Value;
+        }
+
+        var recipe = AvatarPresets.CreateRandom();
+        recipe.Name = $"{AvatarCatalog.StyleTags.FirstOrDefault(t => t.Tag == tag).Label ?? "灵感"}角色";
+        recipe.FaceShape = Pick<AvatarFaceShape>();
+        recipe.FrontHair = Pick<AvatarFrontHairStyle>(skipZero: true);
+        recipe.BackHair = Pick<AvatarBackHairStyle>();
+        recipe.EyeStyle = Pick<AvatarEyeStyle>();
+        recipe.BrowStyle = Pick<AvatarBrowStyle>();
+        recipe.MouthStyle = Pick<AvatarMouthStyle>();
+        recipe.BlushStyle = Pick<AvatarBlushStyle>();
+        recipe.Outfit = Pick<AvatarOutfitStyle>(skipZero: true);
+        recipe.Headgear = r.Next(3) != 0 ? Pick<AvatarHeadgearStyle>() : AvatarHeadgearStyle.None;
+        recipe.BackProp = r.Next(3) != 0 ? Pick<AvatarBackPropStyle>() : AvatarBackPropStyle.None;
+        recipe.RingStyle = Pick<AvatarRingStyle>();
+        return recipe.Clamp();
+    }
+
+    private void ExportAvatarPng()
+    {
+        var safeName = string.IsNullOrWhiteSpace(_recipe.Name) ? "ftc-avatar" : string.Concat(_recipe.Name.Split(Path.GetInvalidFileNameChars()));
+        using var sfd = new SaveFileDialog
+        {
+            Title = "导出高清透明头像 PNG (512×512)",
+            Filter = "PNG 图像 (*.png)|*.png",
+            FileName = $"{safeName}.png",
+            DefaultExt = "png"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            using var bmp = new Bitmap(512, 512, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                var stagePal = _stageDarkBackdrop ? SwitcherPalette.ObsidianAurora : Palette;
+                var orbRect = new RectangleF(84f, 96f, 344f, 344f);
+                AvatarRenderer.PaintAvatarOrb(g, orbRect, _recipe, 86, _stageShowOuterRing ? "86%" : "",
+                    Palette.AccentAntigravity, stagePal, healthy: true, busy: false, hovered: false, dpi: 192,
+                    showOuterRing: _stageShowOuterRing, appDataRoot: _appDataOverride);
+            }
+            bmp.Save(sfd.FileName, System.Drawing.Imaging.ImageFormat.Png);
+            SetCodeStatus($"✓ 已导出 512×512 透明头像：{Path.GetFileName(sfd.FileName)}", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetCodeStatus($"导出失败：{ex.Message}", isError: true);
+        }
     }
 
     // ==================== Look Code Encode / Decode / Sync ====================
@@ -1342,11 +1856,15 @@ internal sealed class StyleStudioForm : ModernFormBase
             return;
         }
 
+        PushUndoSnapshot();
         _recipe = decoded.Clone();
         ApplyBundledThemeFromRecipe(_recipe);
         ApplyRecipeMutation(commitImmediately: true);
         SyncCodeBoxAndName();
         RefreshAvatarEditorSelections();
+        RefreshPortraitGallerySelections();
+        RefreshPortraitAdjustControls();
+        if (_recipe.IsAnimePortrait) SelectMainTab(1);
         SetCodeStatus($"✓ 已成功导入「{_recipe.Name}」并立即应用到悬浮球！", isError: false);
     }
 
@@ -1441,7 +1959,9 @@ internal sealed class StyleStudioForm : ModernFormBase
         if (_filterRow is not null) _filterRow.BackColor = Palette.Surface;
         if (_partSearchWrap is not null) { _partSearchWrap.BackColor = Palette.Surface; _partSearchWrap.Invalidate(); }
         if (_partSearchInput is not null) { _partSearchInput.BackColor = Palette.CardBackground; _partSearchInput.ForeColor = Palette.TextPrimary; }
+        if (_partSearchClearBtn is not null) { _partSearchClearBtn.BackColor = Palette.CardBackground; _partSearchClearBtn.ForeColor = Palette.TextSecondary; }
         if (_styleTagStrip is not null) { _styleTagStrip.BackColor = Palette.Surface; _styleTagStrip.Invalidate(); }
+        if (_themeLivePreviewPanel is not null) { _themeLivePreviewPanel.BackColor = Palette.Surface; _themeLivePreviewPanel.Invalidate(); }
         _rightAvatarScroll.BackColor = Palette.Surface;
         _rightThemeScroll.BackColor = Palette.Surface;
 
@@ -1465,6 +1985,9 @@ internal sealed class StyleStudioForm : ModernFormBase
         }
         finally { _syncingInputs = false; }
 
+        StyleToggleButton(_undoBtn, false);
+        StyleToggleButton(_redoBtn, false);
+        UpdateUndoRedoButtons();
         StyleToggleButton(_orbModeBtn, _settings.BadgeStyle == BadgeVisualMode.CuteOrb);
         StyleToggleButton(_pillModeBtn, _settings.BadgeStyle == BadgeVisualMode.PillBar);
         StyleToggleButton(_randomBtn, false);
@@ -1481,6 +2004,7 @@ internal sealed class StyleStudioForm : ModernFormBase
         foreach (var (_, dot) in _themeSwatchDots) { dot.BackColor = Palette.Surface; dot.Invalidate(); }
         _opacitySlider?.Invalidate();
         RefreshAvatarEditorSelections();
+        RefreshPortraitPaneTheme();
 
         if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         Invalidate(true);
@@ -1497,7 +2021,7 @@ internal sealed class StyleStudioForm : ModernFormBase
 
     private void TriggerStageBlink()
     {
-        if (IsDisposed || !Visible || (_settings.OrbMascot == OrbMascotKind.CustomAvatar && !_recipe.EnableBlink)) return;
+        if (IsDisposed || !Visible || (_settings.OrbMascot == OrbMascotKind.CustomAvatar && (!_recipe.EnableBlink || _recipe.IsAnimePortrait))) return;
         _stageBlinking = true;
         _stageBlinkPhase = 0f;
         _blinkTimer.Interval = Random.Shared.Next(3600, 5600);
@@ -1512,7 +2036,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             if (IsDisposed || !IsHandleCreated) return false;
             var alive = false;
 
-            var targetX = _mainTabIndex == 0 ? 0f : 1f;
+            var targetX = (float)_mainTabIndex;
             if (!_mainTabSlideReady) { _mainTabSlideX = targetX; _mainTabSlideReady = true; }
             if (UiMotion.Spring(ref _mainTabSlideX, ref _mainTabSlideVel, targetX, 460f, 30f, dt, 0.002f))
             {
@@ -1521,6 +2045,14 @@ internal sealed class StyleStudioForm : ModernFormBase
             }
 
             if (UiMotion.Damp(ref _stageHoverT, _stageHovered ? 1f : 0f, 14f, dt))
+            {
+                _liveStage.Invalidate();
+                alive = true;
+            }
+
+            var tiltMoved = UiMotion.Damp(ref _stageTiltX, _stageTargetTiltX, 13f, dt);
+            tiltMoved |= UiMotion.Damp(ref _stageTiltY, _stageTargetTiltY, 13f, dt);
+            if (tiltMoved)
             {
                 _liveStage.Invalidate();
                 alive = true;
@@ -1557,19 +2089,20 @@ internal sealed class StyleStudioForm : ModernFormBase
         var rad = Math.Min(BtnR + S(2), rect.Height / 2);
         UiPaintCache.DrawRounded(g, outer, Palette.CardBackground, Palette.Border, rad);
 
-        int pad = S(3), segW = (rect.Width - pad * 2) / 2, segH = rect.Height - pad * 2;
+        int pad = S(3), segW = (rect.Width - pad * 2) / 3, segH = rect.Height - pad * 2;
         if (!_mainTabSlideReady) { _mainTabSlideX = _mainTabIndex; _mainTabSlideReady = true; }
         var pillX = (int)MathF.Round(pad + _mainTabSlideX * segW);
-        var pillRect = new Rectangle(pillX, pad, segW, segH);
+        var pillW = _mainTabIndex == 2 ? (rect.Width - pad - pillX) : segW;
+        var pillRect = new Rectangle(pillX, pad, Math.Max(segW, pillW), segH);
         UiPaintCache.DrawRounded(g, pillRect, Palette.AccentAntigravity, Color.Transparent, Math.Max(S(6), rad - S(2)));
 
-        string[] labels = ["✦ 角色捏脸与悬浮球工坊", "◈ 软件主题与界面样式"];
-        for (var i = 0; i < 2; i++)
+        string[] labels = ["✦ 卡通捏脸", "★ 3D 动漫真人", "◈ 软件主题"];
+        for (var i = 0; i < 3; i++)
         {
-            var tr = new Rectangle(pad + i * segW, pad, segW, segH);
+            var tr = new Rectangle(pad + i * segW, pad, i == 2 ? (rect.Width - pad - (pad + i * segW)) : segW, segH);
             var active = i == _mainTabIndex;
-            UiTypography.DrawCrispText(g, labels[i], UiPaintCache.PixelFont(12, active, DeviceDpi), tr,
-                active ? Color.White : Palette.TextSecondary, active ? Palette.AccentAntigravity : Palette.CardBackground,
+            UiTypography.DrawCrispText(g, labels[i], UiPaintCache.ExactPixelFont(12, active, DeviceDpi), tr,
+                active ? Color.White : Palette.TextSecondary, Color.Transparent,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
     }
@@ -1592,7 +2125,7 @@ internal sealed class StyleStudioForm : ModernFormBase
             g.FillPath(grad, path);
             g.DrawPath(UiPaintCache.Pen(Palette.Border, 1f), path);
 
-            // Subtle studio dot grid
+            // Subtle studio dot grid + soft radial spotlight behind the main avatar orb
             var oldClip = g.Save();
             g.SetClip(path);
             var dotCol = _stageDarkBackdrop ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(22, 100, 116, 139);
@@ -1600,58 +2133,97 @@ internal sealed class StyleStudioForm : ModernFormBase
             for (int gx = S(12); gx < rect.Width; gx += step)
                 for (int gy = S(12); gy < rect.Height; gy += step)
                     g.FillEllipse(UiPaintCache.Brush(dotCol), gx, gy, 2f, 2f);
+            using (var spotPath = new GraphicsPath())
+            {
+                var spotD = S(204);
+                spotPath.AddEllipse((rect.Width - spotD) / 2f, S(24), spotD, spotD);
+                using var spotBr = new PathGradientBrush(spotPath)
+                {
+                    CenterColor = _stageDarkBackdrop ? Color.FromArgb(46, Palette.AccentAntigravity) : Color.FromArgb(42, Color.White),
+                    SurroundColors = [Color.FromArgb(0, Color.White)]
+                };
+                g.FillPath(spotBr, spotPath);
+            }
             g.Restore(oldClip);
         }
 
-        // Top-left live tag
-        var showCustom = _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0);
-        var modeTag = showCustom ? $"捏脸 · {(string.IsNullOrWhiteSpace(_recipe.Name) ? "未命名角色" : _recipe.Name)}" : "经典萌宠预览";
-        var tagBg = _stageDarkBackdrop ? Color.FromArgb(44, 255, 255, 255) : Palette.GetSoftTint(Palette.AccentAntigravity);
-        var tagFg = _stageDarkBackdrop ? Color.FromArgb(236, 244, 255) : Palette.AccentAntigravity;
-        var tagRect = new Rectangle(S(9), S(8), rect.Width - S(76), S(22));
+        // Top-left live tag (shows highlighted amber pill while hovering a preset / part / swatch!)
+        var previewing = _hoverPreviewRecipe is not null;
+        var activeRecipe = _hoverPreviewRecipe ?? _recipe;
+        var showCustom = previewing || _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0) || _mainTabIndex == 1;
+        var modeTag = previewing
+            ? $"预览 · {_hoverPreviewLabel ?? activeRecipe.Name}"
+            : (showCustom
+                ? (activeRecipe.IsAnimePortrait
+                    ? $"3D 真人 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}"
+                    : $"卡通 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}")
+                : "经典萌宠预览");
+        var tagBg = previewing
+            ? Color.FromArgb(_stageDarkBackdrop ? 95 : 225, 254, 243, 199)
+            : (_stageDarkBackdrop ? Color.FromArgb(44, 255, 255, 255) : Palette.GetSoftTint(Palette.AccentAntigravity));
+        var tagFg = previewing
+            ? (_stageDarkBackdrop ? Color.FromArgb(254, 240, 138) : Color.FromArgb(180, 83, 9))
+            : (_stageDarkBackdrop ? Color.FromArgb(236, 244, 255) : Palette.AccentAntigravity);
+        var tagRect = new Rectangle(S(9), S(8), _stageRingToggleRect.Left - S(15), S(22));
         UiPaintCache.DrawRounded(g, tagRect, tagBg, Color.Transparent, S(10));
-        UiTypography.DrawCrispText(g, modeTag, UiPaintCache.ExactPixelFont(10.8, true, DeviceDpi),
-            Rectangle.Inflate(tagRect, -S(8), 0), tagFg, _stageDarkBackdrop ? Color.Transparent : tagBg,
+        UiTypography.DrawCrispText(g, modeTag, UiPaintCache.ExactPixelFont(10.5, true, DeviceDpi),
+            Rectangle.Inflate(tagRect, -S(8), 0), tagFg, Color.Transparent,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
-        // Top-right light/dark backdrop toggle pill
+        // Top-right toggles: Pure-Avatar (hide ring) & Light/Dark Backdrop
         var togBg = _stageDarkBackdrop ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(238, 255, 255, 255);
+        var ringBg = !_stageShowOuterRing ? Palette.AccentAntigravity : togBg;
+        var ringFg = !_stageShowOuterRing ? Color.White : (_stageDarkBackdrop ? Color.White : Palette.TextPrimary);
+        UiPaintCache.DrawRounded(g, _stageRingToggleRect, ringBg, !_stageShowOuterRing ? Palette.AccentAntigravity : Palette.Border, S(10));
+        UiTypography.DrawCrispText(g, _stageShowOuterRing ? "纯头像" : "显示环", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
+            _stageRingToggleRect, ringFg, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
         UiPaintCache.DrawRounded(g, _stageBgToggleRect, togBg, Palette.Border, S(10));
-        UiTypography.DrawCrispText(g, _stageDarkBackdrop ? "浅底" : "深底", UiPaintCache.ExactPixelFont(10.4, true, DeviceDpi),
+        UiTypography.DrawCrispText(g, _stageDarkBackdrop ? "浅底" : "深底", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
             _stageBgToggleRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, Color.Transparent,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         // Main large live avatar orb
-        var mainD = S(128) * (1f + _stageHoverT * 0.035f);
-        var mainRect = new RectangleF((rect.Width - mainD) / 2f, S(50) - _stageHoverT * S(2.5), mainD, mainD);
+        var mainD = S(136) * (1f + _stageHoverT * 0.03f);
+        var mainRect = new RectangleF((rect.Width - mainD) / 2f, S(50) - _stageHoverT * S(2.2), mainD, mainD);
         var stagePal = _stageDarkBackdrop ? SwitcherPalette.ObsidianAurora : Palette;
 
+        Action onAsyncLoaded = () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(() => _liveStage?.Invalidate()); };
         if (showCustom)
-            AvatarRenderer.PaintAvatarOrb(g, mainRect, _recipe, 86, "86%", Palette.AccentAntigravity, stagePal,
-                healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT);
+            AvatarRenderer.PaintAvatarOrb(g, mainRect, activeRecipe, 86, _stageShowOuterRing ? "86%" : "", Palette.AccentAntigravity, stagePal,
+                healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT, showOuterRing: _stageShowOuterRing,
+                appDataRoot: _appDataOverride, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY);
         else
             ModeBadgeForm.PaintOrbMascot(g, mainRect, _settings.OrbMascot, 86, "86%", Palette.AccentAntigravity, stagePal,
                 healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT);
 
-        // Bottom-left 1:1 desktop mini preview bubble (raised comfortably above bottom caption with zero overlap!)
+        // Bottom-left 1:1 desktop mini preview bubble (comfortable breathing room above caption)
         var miniD = S(32);
-        var miniRect = new RectangleF(S(24), rect.Height - miniD - S(29), miniD, miniD);
+        var miniRect = new RectangleF(S(24), rect.Height - miniD - S(33), miniD, miniD);
         if (showCustom)
-            AvatarRenderer.PaintAvatarOrb(g, miniRect, _recipe, 86, "86%", Palette.AccentAntigravity, stagePal, true, false, false, DeviceDpi, blinkT: _stageBlinkT);
+            AvatarRenderer.PaintAvatarOrb(g, miniRect, activeRecipe, 86, "86%", Palette.AccentAntigravity, stagePal, true, false, false, DeviceDpi, blinkT: _stageBlinkT,
+                appDataRoot: _appDataOverride, preferPortraitThumb: true, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY);
         else
             ModeBadgeForm.PaintOrbMascot(g, miniRect, _settings.OrbMascot, 86, "86%", Palette.AccentAntigravity, stagePal, true, false, false, DeviceDpi, blinkT: _stageBlinkT);
+
+        // Bottom-right PNG Export pill
+        UiPaintCache.DrawRounded(g, _stageExportPngRect, togBg, Palette.Border, S(10));
+        UiTypography.DrawCrispText(g, "↓ 导出 PNG", UiPaintCache.ExactPixelFont(10.0, true, DeviceDpi),
+            _stageExportPngRect, _stageDarkBackdrop ? Color.White : Palette.TextPrimary, Color.Transparent,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
         var captionColor = _stageDarkBackdrop
             ? Color.FromArgb(196, 212, 236)
             : SwitcherPalette.BlendColor(Palette.TextSecondary, Palette.TextPrimary, 0.25);
 
-        // Generous unclipped bounds + crisp grid-fitted anti-aliased text on gradient backdrop
-        UiTypography.DrawCrispText(g, "1:1 桌面实寸", UiPaintCache.ExactPixelFont(10.5, false, DeviceDpi),
+        UiTypography.DrawCrispText(g, "1:1 桌面实寸", UiPaintCache.ExactPixelFont(10.4, false, DeviceDpi),
             new Rectangle(S(8), rect.Height - S(19), S(82), S(16)),
             captionColor, Color.Transparent,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
-        UiTypography.DrawCrispText(g, "点击眨眼 · 实时同步桌面悬浮球", UiPaintCache.ExactPixelFont(10.5, false, DeviceDpi),
+        var stageRightCaption = activeRecipe.IsAnimePortrait ? "移动鼠标 3D 旋转 · 实时同步悬浮球" : "点击眨眼 · 实时同步桌面悬浮球";
+        UiTypography.DrawCrispText(g, stageRightCaption, UiPaintCache.ExactPixelFont(10.4, false, DeviceDpi),
             new Rectangle(S(92), rect.Height - S(19), rect.Width - S(100), S(16)),
             captionColor, Color.Transparent,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
@@ -1686,11 +2258,11 @@ internal sealed class StyleStudioForm : ModernFormBase
         g.DrawEllipse(UiPaintCache.Pen(Color.White, 1f), S(21), sy, sw, sw);
 
         var tx = S(44);
-        UiTypography.DrawCrispText(g, preset.DisplayName, UiPaintCache.PixelFont(12, true, DeviceDpi),
-            new Rectangle(tx, S(5), rect.Width - tx - S(6), S(18)), Palette.TextPrimary, bg,
+        UiTypography.DrawCrispText(g, preset.DisplayName, UiPaintCache.PixelFont(11.4, true, DeviceDpi),
+            new Rectangle(tx, S(3), rect.Width - tx - S(6), S(16)), Palette.TextPrimary, bg,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-        UiTypography.DrawCrispText(g, preset.Tagline, UiPaintCache.PixelFont(10.2, false, DeviceDpi),
-            new Rectangle(tx, S(24), rect.Width - tx - S(6), S(16)), Palette.TextSecondary, bg,
+        UiTypography.DrawCrispText(g, preset.Tagline, UiPaintCache.PixelFont(9.8, false, DeviceDpi),
+            new Rectangle(tx, S(20), rect.Width - tx - S(6), S(15)), Palette.TextSecondary, bg,
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
@@ -1713,6 +2285,10 @@ internal sealed class StyleStudioForm : ModernFormBase
     {
         if (disposing)
         {
+            _onlineSearchCts?.Cancel();
+            _onlineSearchCts?.Dispose();
+            _onlineSearchCts = null;
+            AnimePortraitLibrary.ClearStudioThumbnailCache();
             UiMotionClock.Cancel(this);
             _blinkTimer.Stop();
             _blinkTimer.Dispose();

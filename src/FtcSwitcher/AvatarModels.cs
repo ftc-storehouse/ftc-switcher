@@ -240,7 +240,9 @@ internal enum AvatarOutfitStyle
     VintageDenimJacket = 42, OutdoorShellZipper = 43, SportJerseyVNeck = 44, HoodieSilverChain = 45,
     PlushKigurumiCollar = 46, FurTrimWinterCoat = 47, KnightSilverPauldron = 48, VampireHighCape = 49,
     StarryMageCloak = 50, PirateRuffleShirt = 51, DenimOverallStraps = 52, DetectivePlaidCape = 53,
-    RacerStandSuit = 54, SummerYukataFirework = 55
+    RacerStandSuit = 54, SummerYukataFirework = 55,
+    // +5 dedicated iconic anime outfits (total 61) — appended at end for full FTC1 backwards compatibility
+    NezukoKimonoHaori = 56, NarutoShippudenJacket = 57, FrierenMageCape = 58, ZeroTwoRedUniform = 59, NezhaLotusArmor = 60
 }
 
 internal enum AvatarBackPropStyle
@@ -274,6 +276,14 @@ internal enum AvatarRingStyle
     RadarScanRing = 13, SweetBowRing = 14, GothicThornRing = 15, CandyStripeRing = 16,
     RunicArcaneRing = 17, HeartbeatPulseRing = 18, GoldLaurelRing = 19, PearlBeadsRing = 20,
     NeonDualGradient = 21, InkBrushStrokeRing = 22, MinimalHairlineRing = 23, DiamondFacetRing = 24
+}
+
+internal enum AvatarPortrait3DStyle
+{
+    CrystalSphere3D = 0,
+    FigurePopOut3D = 1,
+    Hologram3D = 2,
+    StudioRelief3D = 3
 }
 
 /// <summary>
@@ -342,6 +352,30 @@ internal sealed class AvatarRecipe
     [JsonPropertyName("ta")] public string? BundledCustomAccentHex { get; set; }
     [JsonPropertyName("tc")] public UiCornerStyle? BundledCornerStyle { get; set; }
 
+    // Official Anime Portrait ("动漫真人") mode fields — all nullable for 100% FTC1 backwards compatibility
+    [JsonPropertyName("pt")] public string? PortraitId { get; set; }
+    [JsonPropertyName("pu")] public string? PortraitUrl { get; set; }
+    [JsonPropertyName("ps")] public string? PortraitSeries { get; set; }
+    [JsonPropertyName("pz")] public int? PortraitZoom { get; set; }
+    [JsonPropertyName("px")] public int? PortraitOffsetX { get; set; }
+    [JsonPropertyName("py")] public int? PortraitOffsetY { get; set; }
+    [JsonPropertyName("p3")] public AvatarPortrait3DStyle? Portrait3DStyle { get; set; }
+    [JsonPropertyName("pd")] public int? Portrait3DDepth { get; set; }
+
+    [JsonIgnore] public bool IsAnimePortrait => !string.IsNullOrWhiteSpace(PortraitId);
+
+    public void ClearPortraitMode()
+    {
+        PortraitId = null;
+        PortraitUrl = null;
+        PortraitSeries = null;
+        PortraitZoom = null;
+        PortraitOffsetX = null;
+        PortraitOffsetY = null;
+        Portrait3DStyle = null;
+        Portrait3DDepth = null;
+    }
+
     public AvatarRecipe Clone()
     {
         var json = JsonSerializer.Serialize(this);
@@ -400,6 +434,25 @@ internal sealed class AvatarRecipe
         HairOffsetY = Math.Clamp(HairOffsetY, -10, 10);
         HeadgearOffsetY = Math.Clamp(HeadgearOffsetY, -12, 12);
         OutlineScale = Math.Clamp(OutlineScale, 70, 150);
+
+        PortraitId = string.IsNullOrWhiteSpace(PortraitId) ? null : PortraitId.Trim()[..Math.Min(PortraitId.Trim().Length, 64)];
+        if (string.IsNullOrWhiteSpace(PortraitUrl))
+        {
+            PortraitUrl = null;
+        }
+        else
+        {
+            var trimmedUrl = PortraitUrl.Trim();
+            PortraitUrl = Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                ? trimmedUrl[..Math.Min(trimmedUrl.Length, 512)]
+                : null;
+        }
+        PortraitSeries = string.IsNullOrWhiteSpace(PortraitSeries) ? null : PortraitSeries.Trim()[..Math.Min(PortraitSeries.Trim().Length, 24)];
+        PortraitZoom = PortraitZoom.HasValue ? Math.Clamp(PortraitZoom.Value, 80, 180) : null;
+        PortraitOffsetX = PortraitOffsetX.HasValue ? Math.Clamp(PortraitOffsetX.Value, -45, 45) : null;
+        PortraitOffsetY = PortraitOffsetY.HasValue ? Math.Clamp(PortraitOffsetY.Value, -45, 45) : null;
+        Portrait3DStyle = Portrait3DStyle.HasValue && Enum.IsDefined(Portrait3DStyle.Value) ? Portrait3DStyle.Value : null;
+        Portrait3DDepth = Portrait3DDepth.HasValue ? Math.Clamp(Portrait3DDepth.Value, 0, 100) : null;
         return this;
     }
 
@@ -570,7 +623,7 @@ internal static class AvatarPresets
         BrowStyle = AvatarBrowStyle.SharpSword, BrowHex = "#1E5E3A", BrowAngle = 10, BrowThickness = 120,
         MouthStyle = AvatarMouthStyle.ConfidentGrin, BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         MarkStyle = AvatarMarkStyle.LeftEyeVerticalScar, MarkHex = "#993B3B",
-        Headgear = AvatarHeadgearStyle.ForeheadBandana, HeadgearHex = "#1B2028", HeadgearTrimHex = "#374151",
+        Headgear = AvatarHeadgearStyle.ForeheadBandana, HeadgearHex = "#1B2028", HeadgearTrimHex = "#374151", HeadgearOffsetY = 2,
         Eyewear = AvatarEyewearStyle.None, EarAccessory = AvatarEarAccessoryStyle.ZoroThreeGold, EarAccHex = "#F5B82E",
         Outfit = AvatarOutfitStyle.SamuraiKimono, OutfitHex = "#184E3B", OutfitTrimHex = "#B91C1C",
         BackProp = AvatarBackPropStyle.ThreeKatanaHilts, BackPropHex = "#10B981",
@@ -616,10 +669,10 @@ internal static class AvatarPresets
         FrontHair = AvatarFrontHairStyle.SuperSpiky, BackHair = AvatarBackHairStyle.FluffyShort,
         HairHex = "#E9EEF8", HairHighlightHex = "#FFFFFF",
         EyeStyle = AvatarEyeStyle.SixEyesNebula, EyeHex = "#38BDF8",
-        BrowStyle = AvatarBrowStyle.FlatCool, MouthStyle = AvatarMouthStyle.ConfidentGrin,
+        BrowStyle = AvatarBrowStyle.FlatCool, MouthStyle = AvatarMouthStyle.ConfidentGrin, MouthScale = 112,
         BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         Eyewear = AvatarEyewearStyle.FullBlindfold, EyewearHex = "#141824",
-        Outfit = AvatarOutfitStyle.JujutsuGoldButton, OutfitHex = "#1E2235", OutfitTrimHex = "#818CF8",
+        Outfit = AvatarOutfitStyle.JujutsuGoldButton, OutfitHex = "#1A1E2E", OutfitTrimHex = "#818CF8",
         BackProp = AvatarBackPropStyle.HollowPurpleOrbs, BackPropHex = "#8B5CF6",
         RingStyle = AvatarRingStyle.DoubleTech, RingHex = "#8B5CF6", OrbBgHex = "#EEF2FF",
         BundledThemePreset = "taro_mist", BundledCornerStyle = UiCornerStyle.Refined
@@ -631,8 +684,8 @@ internal static class AvatarPresets
         FaceShape = AvatarFaceShape.RoundChibi, SkinHex = "#F9DEC5",
         FrontHair = AvatarFrontHairStyle.LuffyTousledShort, BackHair = AvatarBackHairStyle.ShortCrop,
         HairHex = "#1E222B", HairHighlightHex = "#475569",
-        EyeStyle = AvatarEyeStyle.SparkleRound, EyeHex = "#1E293B",
-        BrowStyle = AvatarBrowStyle.ThickHero, MouthStyle = AvatarMouthStyle.HappyOpen,
+        EyeStyle = AvatarEyeStyle.SparkleRound, EyeHex = "#1E293B", EyeScale = 108,
+        BrowStyle = AvatarBrowStyle.ThickHero, MouthStyle = AvatarMouthStyle.HappyOpen, MouthScale = 112,
         BlushStyle = AvatarBlushStyle.AnimeSlash, BlushAlpha = 35,
         MarkStyle = AvatarMarkStyle.UnderEyeStitch, MarkHex = "#5A3328",
         Headgear = AvatarHeadgearStyle.StrawHat, HeadgearHex = "#F3C653", HeadgearTrimHex = "#DC2626",
@@ -648,11 +701,11 @@ internal static class AvatarPresets
         FaceShape = AvatarFaceShape.SoftOval, SkinHex = "#FFF1E6",
         FrontHair = AvatarFrontHairStyle.CurtainAir, BackHair = AvatarBackHairStyle.LongWavy,
         HairHex = "#1F1A24", HairHighlightHex = "#EA7B3C",
-        EyeStyle = AvatarEyeStyle.SparkleRound, EyeHex = "#F472B6",
+        EyeStyle = AvatarEyeStyle.SparkleRound, EyeHex = "#F472B6", EyeScale = 108,
         BrowStyle = AvatarBrowStyle.SoftDroop, MouthStyle = AvatarMouthStyle.BiteBamboo,
         BlushStyle = AvatarBlushStyle.SoftOval, BlushHex = "#FF9BB8", BlushAlpha = 60,
         Headgear = AvatarHeadgearStyle.RibbonBow, HeadgearHex = "#F472B6", HeadgearTrimHex = "#FDF2F8",
-        Outfit = AvatarOutfitStyle.SamuraiKimono, OutfitHex = "#F472B6", OutfitTrimHex = "#B91C1C",
+        Outfit = AvatarOutfitStyle.NezukoKimonoHaori, OutfitHex = "#F48FB1", OutfitTrimHex = "#1F181D",
         BackProp = AvatarBackPropStyle.SakuraPetals, BackPropHex = "#FB7185",
         RingStyle = AvatarRingStyle.SakuraWreathRing,
         BundledThemePreset = "sakura_mochi", BundledCornerStyle = UiCornerStyle.CuteRound
@@ -721,7 +774,7 @@ internal static class AvatarPresets
         BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         MarkStyle = AvatarMarkStyle.NarutoSageWhiskers, MarkHex = "#5A3B28",
         Headgear = AvatarHeadgearStyle.KonohaHeadband, HeadgearHex = "#1E293B", HeadgearTrimHex = "#CBD5E1",
-        Outfit = AvatarOutfitStyle.HighCollarCoat, OutfitHex = "#F97316", OutfitTrimHex = "#1E293B",
+        Outfit = AvatarOutfitStyle.NarutoShippudenJacket, OutfitHex = "#F97316", OutfitTrimHex = "#1E222B",
         BackProp = AvatarBackPropStyle.NineTailsChakra, BackPropHex = "#F97316",
         RingStyle = AvatarRingStyle.LightningJaggedRing, RingHex = "#F97316", OrbBgHex = "#FFF7ED",
         BundledThemePreset = "cloud_cream", BundledCustomAccentHex = "#F97316", BundledCornerStyle = UiCornerStyle.Refined
@@ -731,7 +784,7 @@ internal static class AvatarPresets
     {
         Name = "红瞳晓袍忍者",
         FaceShape = AvatarFaceShape.CoolAngular, SkinHex = "#F9EAE1",
-        FrontHair = AvatarFrontHairStyle.SasukeLongFrames, BackHair = AvatarBackHairStyle.SasukeDucktailSpikes,
+        FrontHair = AvatarFrontHairStyle.SasukeLongFrames, BackHair = AvatarBackHairStyle.LowPonytail,
         HairHex = "#181C26", HairHighlightHex = "#475569",
         EyeStyle = AvatarEyeStyle.MangekyoPinwheel, EyeHex = "#DC2626",
         BrowStyle = AvatarBrowStyle.FlatCool, MouthStyle = AvatarMouthStyle.CoolFlat,
@@ -755,7 +808,7 @@ internal static class AvatarPresets
         BlushStyle = AvatarBlushStyle.SoftOval, BlushHex = "#FDA4AF", BlushAlpha = 35,
         Headgear = AvatarHeadgearStyle.ElfFlowerCrown, HeadgearHex = "#93C5FD", HeadgearTrimHex = "#FDE047",
         EarAccessory = AvatarEarAccessoryStyle.CrystalTeardrop, EarAccHex = "#EF4444",
-        Outfit = AvatarOutfitStyle.RoyalCape, OutfitHex = "#F8FAFC", OutfitTrimHex = "#EAB308",
+        Outfit = AvatarOutfitStyle.FrierenMageCape, OutfitHex = "#F8FAFC", OutfitTrimHex = "#EAB308",
         BackProp = AvatarBackPropStyle.FrierenCrescentStaff, BackPropHex = "#60A5FA",
         RingStyle = AvatarRingStyle.RunicArcaneRing, RingHex = "#38BDF8", OrbBgHex = "#F0F9FF",
         BundledThemePreset = "cloud_cream", BundledCornerStyle = UiCornerStyle.Refined
@@ -767,11 +820,11 @@ internal static class AvatarPresets
         FaceShape = AvatarFaceShape.BabyChubby, SkinHex = "#FFF3EC",
         FrontHair = AvatarFrontHairStyle.AnyaSoftMBangs, BackHair = AvatarBackHairStyle.BobCut,
         HairHex = "#F9A8B8", HairHighlightHex = "#FCE7F3",
-        EyeStyle = AvatarEyeStyle.AnyaSparkleShock, EyeHex = "#10B981",
+        EyeStyle = AvatarEyeStyle.AnyaSparkleShock, EyeHex = "#10B981", EyeScale = 108,
         BrowStyle = AvatarBrowStyle.CuteDot, MouthStyle = AvatarMouthStyle.AnyaHehSmirk,
         BlushStyle = AvatarBlushStyle.AnimeSlash, BlushHex = "#FB7185", BlushAlpha = 60,
         Headgear = AvatarHeadgearStyle.AnyaGoldCones, HeadgearHex = "#1E293B", HeadgearTrimHex = "#FACC15",
-        Outfit = AvatarOutfitStyle.JkBlazerPlaidBow, OutfitHex = "#1E293B", OutfitTrimHex = "#EF4444",
+        Outfit = AvatarOutfitStyle.JkBlazerPlaidBow, OutfitHex = "#181B24", OutfitTrimHex = "#DC2626",
         BackProp = AvatarBackPropStyle.AnyaFloatingPeanuts, BackPropHex = "#F59E0B",
         RingStyle = AvatarRingStyle.SweetBowRing, RingHex = "#F472B6", OrbBgHex = "#FFF1F2",
         BundledThemePreset = "sakura_mochi", BundledCornerStyle = UiCornerStyle.CuteRound
@@ -803,7 +856,7 @@ internal static class AvatarPresets
         BrowStyle = AvatarBrowStyle.CockyRaise, MouthStyle = AvatarMouthStyle.Lollipop,
         BlushStyle = AvatarBlushStyle.EyeUnderlineRed, BlushHex = "#EF4444", BlushAlpha = 65,
         Headgear = AvatarHeadgearStyle.ZeroTwoRedHornsBand, HeadgearHex = "#DC2626", HeadgearTrimHex = "#FFFFFF",
-        Outfit = AvatarOutfitStyle.HighCollarCoat, OutfitHex = "#DC2626", OutfitTrimHex = "#FFFFFF",
+        Outfit = AvatarOutfitStyle.ZeroTwoRedUniform, OutfitHex = "#DC2626", OutfitTrimHex = "#FFFFFF",
         BackProp = AvatarBackPropStyle.SakuraPetals, BackPropHex = "#F472B6",
         RingStyle = AvatarRingStyle.SakuraWreathRing, RingHex = "#EC4899", OrbBgHex = "#FDF2F8",
         BundledThemePreset = "sakura_mochi", BundledCornerStyle = UiCornerStyle.Refined
@@ -835,7 +888,7 @@ internal static class AvatarPresets
         BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         MarkStyle = AvatarMarkStyle.NezhaLotusMark, MarkHex = "#DC2626",
         Headgear = AvatarHeadgearStyle.NezhaGoldRings, HeadgearHex = "#DC2626", HeadgearTrimHex = "#FACC15",
-        Outfit = AvatarOutfitStyle.XianxiaWideSleeveJade, OutfitHex = "#DC2626", OutfitTrimHex = "#FACC15",
+        Outfit = AvatarOutfitStyle.NezhaLotusArmor, OutfitHex = "#DC2626", OutfitTrimHex = "#FACC15",
         BackProp = AvatarBackPropStyle.NezhaSilkFireWheels, BackPropHex = "#EF4444",
         RingStyle = AvatarRingStyle.FlameBlazeRing, RingHex = "#EF4444", OrbBgHex = "#FEF2F2",
         BundledThemePreset = "cloud_cream", BundledCustomAccentHex = "#EF4444", BundledCornerStyle = UiCornerStyle.Refined
@@ -905,7 +958,7 @@ internal static class AvatarPresets
         BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         Headgear = AvatarHeadgearStyle.KaitoWhiteTopHat, HeadgearHex = "#FFFFFF", HeadgearTrimHex = "#2563EB",
         Eyewear = AvatarEyewearStyle.Monocle, EyewearHex = "#E2E8F0",
-        Outfit = AvatarOutfitStyle.CeoSuitSilkCravat, OutfitHex = "#F8FAFC", OutfitTrimHex = "#2563EB",
+        Outfit = AvatarOutfitStyle.CeoSuitSilkCravat, OutfitHex = "#F8FAFC", OutfitTrimHex = "#DC2626",
         BackProp = AvatarBackPropStyle.CrescentNightSky, BackPropHex = "#60A5FA",
         RingStyle = AvatarRingStyle.DiamondFacetRing, RingHex = "#3B82F6", OrbBgHex = "#EFF6FF",
         BundledThemePreset = "cloud_cream", BundledCornerStyle = UiCornerStyle.Crisp
@@ -921,7 +974,7 @@ internal static class AvatarPresets
         BrowStyle = AvatarBrowStyle.AngryFurrow, MouthStyle = AvatarMouthStyle.SukunaSmirk,
         BlushStyle = AvatarBlushStyle.None, BlushAlpha = 0,
         MarkStyle = AvatarMarkStyle.SukunaFaceLines, MarkHex = "#1E1B24",
-        Outfit = AvatarOutfitStyle.SamuraiKimono, OutfitHex = "#F5F5F4", OutfitTrimHex = "#991B1B",
+        Outfit = AvatarOutfitStyle.SamuraiKimono, OutfitHex = "#F5F2EB", OutfitTrimHex = "#1C1917",
         BackProp = AvatarBackPropStyle.SukunaCrimsonSlashes, BackPropHex = "#DC2626",
         RingStyle = AvatarRingStyle.InkBrushStrokeRing, RingHex = "#DC2626", OrbBgHex = "#1F1215",
         BundledThemePreset = "obsidian_aurora", BundledCustomAccentHex = "#DC2626", BundledCornerStyle = UiCornerStyle.Crisp

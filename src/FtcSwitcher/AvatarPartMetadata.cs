@@ -704,6 +704,11 @@ internal static class AvatarCatalog
         AvatarOutfitStyle.DetectivePlaidCape => ("英伦复古侦探格纹斗篷", AvatarStyleTag.Daily, "侦探 福尔摩斯 格纹 英伦"),
         AvatarOutfitStyle.RacerStandSuit => ("极速赛车手拼色立领战服", AvatarStyleTag.CyberTrend, "赛车手 机车 炫酷"),
         AvatarOutfitStyle.SummerYukataFirework => ("夏日花火和风浴衣领", AvatarStyleTag.Guofeng, "浴衣 夏日 和风 花火"),
+        AvatarOutfitStyle.NezukoKimonoHaori => ("祢豆子麻叶纹和服羽织", AvatarStyleTag.Anime, "鬼灭 祢豆子 麻叶纹 和服 羽织"),
+        AvatarOutfitStyle.NarutoShippudenJacket => ("九尾黑橙立领忍者夹克", AvatarStyleTag.Anime, "火影 鸣人 夹克 忍者 黑橙"),
+        AvatarOutfitStyle.FrierenMageCape => ("精灵白金短披肩魔法装", AvatarStyleTag.Anime, "芙莉莲 精灵 披肩 条纹 魔法师"),
+        AvatarOutfitStyle.ZeroTwoRedUniform => ("红白双排扣驾驶员制服", AvatarStyleTag.Anime, "02 zerotwo 红色 制服 军装"),
+        AvatarOutfitStyle.NezhaLotusArmor => ("红莲魔童战甲配乾坤圈", AvatarStyleTag.Anime, "哪吒 魔童 乾坤圈 莲花 国漫"),
 
         // ==================== 14. BackPropStyle (70) ====================
         AvatarBackPropStyle.None => ("无背饰", AvatarStyleTag.Daily, "无背饰 简洁"),

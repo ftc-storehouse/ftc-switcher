@@ -9,11 +9,11 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FtcSwitcher</AssemblyName>
     <RootNamespace>FtcSwitcher</RootNamespace>
-    <Version>3.1.0</Version>
+    <Version>3.2.0</Version>
     <Authors>ftc-storehouse</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/ftc-storehouse/ftc-switcher</RepositoryUrl>
-    <Description>All-in-one Windows AI coding companion for OpenAI Codex &amp; Google Antigravity: multi-account switching, weekly-aware quota failover, Google Drive cloud sync (Skills/MCP/Memories/Accounts), Orca-style mobile remote IDE, 729-part anime avatar studio, and immersive OCR screen translation.</Description>
+    <Description>All-in-one Windows AI coding companion for OpenAI Codex &amp; Google Antigravity: multi-account switching, weekly-aware quota failover, Google Drive cloud sync (Skills/MCP/Memories/Accounts), Orca-style mobile remote IDE, 734-part cartoon &amp; 56-character 3D anime portrait studio, and immersive OCR screen translation.</Description>
     <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract Condition="'$(RuntimeIdentifier)' != ''">true</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
@@ -33,7 +33,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\FtcSwitcher.ico" LogicalName="FtcSwitcher.Assets.FtcSwitcher.ico" />
+    <EmbeddedResource Include="Assets\FtcSwitcher.png" LogicalName="FtcSwitcher.Assets.FtcSwitcher.png" />
     <EmbeddedResource Include="Assets\MobileRemoteApp.html" LogicalName="FtcSwitcher.Assets.MobileRemoteApp.html" />
+    <EmbeddedResource Include="Assets\AnimePortraits\*.jpg" LogicalName="FtcSwitcher.Assets.AnimePortraits.%(Filename)%(Extension)" />
     <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
     <EmbeddedResource Include="EmbeddedOAuthClients.json" LogicalName="FtcSwitcher.EmbeddedOAuthClients.json" Condition="Exists('EmbeddedOAuthClients.json')" />
     <InternalsVisibleTo Include="FtcSwitcher.Tests" />

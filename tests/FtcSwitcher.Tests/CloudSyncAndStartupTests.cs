@@ -581,7 +581,7 @@ internal static class CloudSyncAndStartupTests
 
     public static void RunAvatar570PartsAndStyleStudioRenderTest()
     {
-        Assert(AvatarCatalog.TotalPartCount >= 700, $"捏脸部件总数应 >= 700，实际 {AvatarCatalog.TotalPartCount}");
+        Assert(AvatarCatalog.TotalPartCount >= 734, $"捏脸部件总数应 >= 734，实际 {AvatarCatalog.TotalPartCount}");
         Assert(AvatarPresets.All.Count >= 24, $"预设形象应 >= 24 套，实际 {AvatarPresets.All.Count}");
 
         // 1. Round-trip every preset through FTC1 share code
@@ -626,10 +626,106 @@ internal static class CloudSyncAndStartupTests
 
         AssertEq(AvatarCatalog.TotalPartCount, renderedParts);
 
-        // 3. Instantiate StyleStudioForm and verify search/tag catalog metadata is populated
+        // 2b. Verify pure-avatar mode (showOuterRing: false) renders cleanly without throwing
+        AvatarRenderer.PaintAvatarOrb(g, new System.Drawing.RectangleF(8f, 6f, 60f, 60f), AvatarPresets.CreateFrierenElf(), 86, "", SwitcherPalette.CloudCream.AccentAntigravity, SwitcherPalette.CloudCream, healthy: true, busy: false, hovered: false, dpi: 96, showOuterRing: false);
+
+        // 3. Verify preset style-tag filtering & bilingual alias search
+        var animePresets = StyleStudioForm.FilterPresets(AvatarStyleTag.Anime, "");
+        Assert(animePresets.Count >= 12 && animePresets.Count < AvatarPresets.All.Count, $"热门动漫风格筛选结果异常：{animePresets.Count}");
+        var guofengPresets = StyleStudioForm.FilterPresets(AvatarStyleTag.Guofeng, "");
+        Assert(guofengPresets.Count >= 2, $"国风仙侠风格筛选结果异常：{guofengPresets.Count}");
+        Assert(StyleStudioForm.FilterPresets(AvatarStyleTag.All, "gojo").Any(p => p.Name.Contains("白发眼罩")), "英文别名 gojo 应匹配五条悟预设");
+        Assert(StyleStudioForm.FilterPresets(AvatarStyleTag.All, "芙莉莲").Any(p => p.Outfit == AvatarOutfitStyle.FrierenMageCape), "别名芙莉莲应匹配精灵魔法师预设");
+        Assert(StyleStudioForm.FilterPresets(AvatarStyleTag.All, "02").Any(p => p.Outfit == AvatarOutfitStyle.ZeroTwoRedUniform), "别名 02 应匹配红角樱粉少女预设");
+
+        // 4. Verify 56 embedded official anime portraits ("动漫真人"), FTC1 round-trip, filtering & local import
+        Assert(AnimePortraitLibrary.BuiltinEntries.Count >= 56, $"内置动漫真人应 >= 56 位，实际 {AnimePortraitLibrary.BuiltinEntries.Count}");
         using var studioDir = new TempDir();
+        foreach (var entry in AnimePortraitLibrary.BuiltinEntries)
+        {
+            Assert(AnimePortraitLibrary.HasEmbeddedPortrait(entry.Id), $"内置动漫真人资源缺失：{entry.Id}");
+            var pLook = AnimePortraitLibrary.CreateRecipeFromBuiltin(entry);
+            pLook.PortraitZoom = 120;
+            pLook.PortraitOffsetX = -6;
+            pLook.PortraitOffsetY = 5;
+            pLook.Portrait3DStyle = (AvatarPortrait3DStyle)(Math.Abs(entry.Id.GetHashCode()) % 4);
+            pLook.Portrait3DDepth = 90;
+            var pCode = AvatarCodeCodec.Encode(pLook);
+            Assert(AvatarCodeCodec.TryDecode(pCode, out var pDec, out var pErr) && pDec is not null, $"动漫真人 {entry.Name} 样子码解码失败：{pErr}");
+            AssertEq(pLook.PortraitId, pDec!.PortraitId);
+            AssertEq(120, pDec.PortraitZoom ?? 0);
+            AssertEq(-6, pDec.PortraitOffsetX ?? 0);
+            AssertEq(5, pDec.PortraitOffsetY ?? 0);
+            AssertEq(pLook.Portrait3DStyle, pDec.Portrait3DStyle);
+            AssertEq(90, pDec.Portrait3DDepth ?? 0);
+
+            g.Clear(System.Drawing.Color.Transparent);
+            AvatarRenderer.PaintAvatarOrb(g, new System.Drawing.RectangleF(8f, 6f, 60f, 60f), pLook, 86, "86%", SwitcherPalette.CloudCream.AccentAntigravity, SwitcherPalette.CloudCream,
+                healthy: true, busy: false, hovered: true, dpi: 96, appDataRoot: studioDir.Root, preferPortraitThumb: true, tiltX: 0.45f, tiltY: -0.35f);
+        }
+
+        // Verify all 4 3D portrait styles render cleanly at full studio size (136px) with interactive tilt
+        using (var big3d = new System.Drawing.Bitmap(180, 180))
+        using (var bg = System.Drawing.Graphics.FromImage(big3d))
+        {
+            var gojo3d = AnimePortraitLibrary.CreateRecipeFromBuiltin(AnimePortraitLibrary.BuiltinEntries[0]);
+            foreach (var st in Enum.GetValues<AvatarPortrait3DStyle>())
+            {
+                gojo3d.Portrait3DStyle = st;
+                gojo3d.Portrait3DDepth = 92;
+                bg.Clear(System.Drawing.Color.Transparent);
+                AvatarRenderer.PaintAvatarOrb(bg, new System.Drawing.RectangleF(22f, 22f, 136f, 136f), gojo3d, 86, "86%",
+                    SwitcherPalette.CloudCream.AccentAntigravity, SwitcherPalette.CloudCream, true, false, true, 96,
+                    showOuterRing: true, appDataRoot: studioDir.Root, preferPortraitThumb: false, tiltX: -0.55f, tiltY: 0.30f);
+            }
+        }
+
+        // Verify local image import crops & renders cleanly
+        var sampleLocalImg = Path.Combine(studioDir.Root, "sample_anime.png");
+        using (var srcBmp = new System.Drawing.Bitmap(120, 180))
+        using (var sg = System.Drawing.Graphics.FromImage(srcBmp))
+        {
+            sg.Clear(System.Drawing.Color.CornflowerBlue);
+            srcBmp.Save(sampleLocalImg, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        var localId = AnimePortraitLibrary.ImportLocalImage(sampleLocalImg, studioDir.Root);
+        Assert(localId.StartsWith(AnimePortraitLibrary.LocalPrefix, StringComparison.Ordinal), "本地导入 PortraitId 前缀异常");
+        var localRecipe = new AvatarRecipe { Name = "本地角色", PortraitId = localId, PortraitZoom = 110 };
+        AvatarRenderer.PaintAvatarOrb(g, new System.Drawing.RectangleF(8f, 6f, 60f, 60f), localRecipe, 86, "86%", SwitcherPalette.CloudCream.AccentAntigravity, SwitcherPalette.CloudCream,
+            healthy: true, busy: false, hovered: false, dpi: 96, showOuterRing: false, appDataRoot: studioDir.Root);
+
+        // Verify anime portrait category & keyword filtering
+        Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.Guoman, "").Count >= 6, "国漫顶流分类应 >= 6 位");
+        Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.All, "五条悟").Any(e => e.Id == "gojo"), "搜索五条悟应命中 gojo");
+        Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.All, "frieren").Any(e => e.Id == "frieren"), "英文搜索 frieren 应命中芙莉莲");
+        Assert(StyleStudioForm.FilterAnimePortraits(AnimePortraitCategory.All, "哪吒").Count >= 2, "搜索哪吒应命中魔童降世与魔童闹海");
+
+        // 5. Instantiate StyleStudioForm and verify size, 3-tab switching (卡通捏脸 / 动漫真人 / 软件主题), and undo stack
         using var form = new StyleStudioForm(new SwitcherSettings(), SwitcherPalette.CloudCream, () => { }, studioDir.Root);
-        Assert(form.Width >= 850 && form.Height >= 600, $"StyleStudioForm 尺寸应有效，实际 {form.Width}x{form.Height}");
+        Assert(form.Width >= 900 && form.Height >= 650, $"StyleStudioForm 尺寸应有效，实际 {form.Width}x{form.Height}");
+        form.SelectAvatarSubTab(1);
+        form.SelectMainTab(1); // 动漫真人
+        form.SelectMainTab(2); // 软件主题
+        form.SelectMainTab(0); // 卡通捏脸
+        Assert(!form.TryUndo(), "初始状态撤销栈应为空");
+        Assert(!form.TryRedo(), "初始状态重做栈应为空");
+        // 6. Verify unified bright porcelain app & tray icons (no legacy dark-navy fallback!) and notification PNG export
+        var winIcon = TrayIconFactory.GetAppWindowIcon();
+        using (var winBmp = winIcon.ToBitmap())
+        {
+            var topMid = winBmp.GetPixel(winBmp.Width / 2, Math.Max(2, winBmp.Height / 6));
+            Assert(topMid.R > 200 && topMid.G > 200 && topMid.B > 200, $"窗口图标应为全新瓷白图标，实际 RGB=({topMid.R},{topMid.G},{topMid.B})");
+        }
+        var trayIcon = TrayIconFactory.GetCachedAppIcon(SwitcherAppTarget.Codex, CodexModeKind.ChatGptAccount, healthy: true);
+        using (var trayBmp = trayIcon.ToBitmap())
+        {
+            var topMid = trayBmp.GetPixel(trayBmp.Width / 2, Math.Max(2, trayBmp.Height / 6));
+            Assert(topMid.R > 200 && topMid.G > 200 && topMid.B > 200, $"托盘图标应为全新瓷白图标，实际 RGB=({topMid.R},{topMid.G},{topMid.B})");
+        }
+        var notifPng = TrayIconFactory.EnsureNotificationIconPng(studioDir.Root);
+        Assert(!string.IsNullOrWhiteSpace(notifPng) && File.Exists(notifPng), "应生成 Windows 通知栏专用瓷白图标 PNG");
+
+        AnimePortraitLibrary.ClearAllCaches();
     }
 
     public static void RunSavedAccountsCloudSyncAndFastDedupTest()
@@ -975,7 +1071,7 @@ internal static class CloudSyncAndStartupTests
         var stateJson = http.GetStringAsync("/api/state").GetAwaiter().GetResult();
         using (var stDoc = JsonDocument.Parse(stateJson))
         {
-            AssertEq("3.1.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
+            AssertEq("3.2.0", stDoc.RootElement.GetProperty("remoteInfo").GetProperty("version").GetString());
             Assert(stDoc.RootElement.TryGetProperty("cloudSync", out _), "/api/state 应包含 cloudSync 状态段");
         }
 

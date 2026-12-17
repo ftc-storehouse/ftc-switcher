@@ -1728,14 +1728,100 @@ internal static class GraphicsPaths
 
 internal static class TrayIconFactory
 {
+    public const string AppUserModelId = "FtcSwitcher.Desktop";
     private const string EmbeddedIconResourceName = "FtcSwitcher.Assets.FtcSwitcher.ico";
-    private static readonly ConcurrentDictionary<(SwitcherAppTarget App, CodexModeKind Mode, bool Healthy), Icon> CachedIcons = new();
+    private const string EmbeddedPngResourceName = "FtcSwitcher.Assets.FtcSwitcher.png";
+    private static readonly ConcurrentDictionary<bool, Icon> CachedTrayIcons = new();
     private static readonly object AppIconGate = new();
     private static Icon? _cachedAppWindowIcon;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+    /// <summary>
+    /// Binds a clean AppUserModelID and fresh bright porcelain icon PNG for Windows 11 Taskbar &amp; Toast Notifications,
+    /// and repairs any stale legacy NotifyIconGeneratedAumid_* entries cached from older v1/v2 versions.
+    /// </summary>
+    public static void EnsureWindowsNotificationIdentity(string? appDataRoot = null)
+    {
+        try { _ = SetCurrentProcessExplicitAppUserModelID(AppUserModelId); } catch { }
+
+        try
+        {
+            var iconPngPath = EnsureNotificationIconPng(appDataRoot);
+            if (string.IsNullOrWhiteSpace(iconPngPath)) return;
+
+            using (var key = Registry.CurrentUser.CreateSubKey($@"Software\Classes\AppUserModelId\{AppUserModelId}"))
+            {
+                key?.SetValue("DisplayName", "FTC Switcher", RegistryValueKind.String);
+                key?.SetValue("IconUri", iconPngPath, RegistryValueKind.String);
+                key?.SetValue("IconBackgroundColor", "0", RegistryValueKind.String);
+            }
+
+            // Refresh any legacy Windows-generated NotifyIconGeneratedAumid_* cache still pointing to old green-C icon
+            using var root = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId", writable: true);
+            if (root is null) return;
+            foreach (var subName in root.GetSubKeyNames())
+            {
+                if (!subName.StartsWith("NotifyIconGeneratedAumid_", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    using var sub = root.OpenSubKey(subName, writable: true);
+                    var display = sub?.GetValue("DisplayName") as string;
+                    if (string.IsNullOrWhiteSpace(display)
+                        || (!display.Equals("FtcSwitcher", StringComparison.OrdinalIgnoreCase)
+                            && !display.Equals("FTC Switcher", StringComparison.OrdinalIgnoreCase)))
+                        continue;
+
+                    var oldUri = sub?.GetValue("IconUri") as string;
+                    sub?.SetValue("DisplayName", "FTC Switcher", RegistryValueKind.String);
+                    sub?.SetValue("IconUri", iconPngPath, RegistryValueKind.String);
+                    if (!string.IsNullOrWhiteSpace(oldUri)
+                        && !string.Equals(oldUri, iconPngPath, StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(oldUri)
+                        && oldUri.Contains("NotifyIconGeneratedAumid_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Copy(iconPngPath, oldUri, overwrite: true); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    internal static string? EnsureNotificationIconPng(string? appDataRoot = null)
+    {
+        try
+        {
+            var dir = SwitcherSettings.GetAppDataRoot(appDataRoot);
+            Directory.CreateDirectory(dir);
+            var target = Path.Combine(dir, "app-icon-v32.png");
+            if (File.Exists(target) && new FileInfo(target).Length > 1024) return target;
+
+            using var src = LoadEmbeddedBrandPng();
+            if (src is null) return null;
+            using var bmp = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.Clear(Color.Transparent);
+                g.DrawImage(src, new Rectangle(0, 0, 128, 128));
+            }
+            var tmp = target + ".tmp";
+            bmp.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
+            File.Move(tmp, target, overwrite: true);
+            return target;
+        }
+        catch { return null; }
+    }
 
     public static Icon GetAppWindowIcon()
     {
@@ -1748,75 +1834,63 @@ internal static class TrayIconFactory
                 if (stream is not null) return _cachedAppWindowIcon = new Icon(stream);
             }
             catch { }
-            return _cachedAppWindowIcon = BuildIcon(SwitcherAppTarget.Antigravity, CodexModeKind.ChatGptAccount, true);
+            return _cachedAppWindowIcon = BuildBrandIcon(healthy: true, targetSize: 48);
         }
     }
 
     public static Icon GetCachedModeIcon(CodexModeKind mode, bool healthy) => GetCachedAppIcon(SwitcherAppTarget.Codex, mode, healthy);
     public static Icon GetCachedAppIcon(SwitcherAppTarget app, CodexModeKind mode, bool healthy) =>
-        CachedIcons.GetOrAdd((app, mode, healthy), static k => BuildIcon(k.App, k.Mode, k.Healthy));
+        CachedTrayIcons.GetOrAdd(healthy, static h => BuildBrandIcon(healthy: h, targetSize: 32));
 
     public static void DisposeCachedIcons()
     {
-        foreach (var icon in CachedIcons.Values) try { icon.Dispose(); } catch { }
-        CachedIcons.Clear();
+        foreach (var icon in CachedTrayIcons.Values) try { icon.Dispose(); } catch { }
+        CachedTrayIcons.Clear();
         lock (AppIconGate) { try { _cachedAppWindowIcon?.Dispose(); } catch { } _cachedAppWindowIcon = null; }
         UiPaintCache.DisposeAll();
     }
 
-    private static Icon BuildIcon(SwitcherAppTarget app, CodexModeKind mode, bool healthy)
+    private static Bitmap? LoadEmbeddedBrandPng()
     {
-        const int hi = 128;
-        using var hiBmp = new Bitmap(hi, hi, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(hiBmp))
+        try
+        {
+            using var stream = typeof(TrayIconFactory).Assembly.GetManifestResourceStream(EmbeddedPngResourceName);
+            return stream is null ? null : new Bitmap(stream);
+        }
+        catch { return null; }
+    }
+
+    private static Icon BuildBrandIcon(bool healthy, int targetSize)
+    {
+        using var bmp = new Bitmap(targetSize, targetSize, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
             g.Clear(Color.Transparent);
 
-            var (topStart, topEnd, botStart, botEnd, rimStart, rimEnd) = app == SwitcherAppTarget.Antigravity
-                ? (Color.FromArgb(56, 206, 255), Color.FromArgb(37, 99, 235), Color.FromArgb(52, 211, 153), Color.FromArgb(14, 165, 233), Color.FromArgb(185, 56, 189, 248), Color.FromArgb(160, 52, 211, 153))
-                : mode == CodexModeKind.CustomGateway
-                    ? (Color.FromArgb(96, 165, 250), Color.FromArgb(59, 130, 246), Color.FromArgb(129, 140, 248), Color.FromArgb(37, 99, 235), Color.FromArgb(185, 96, 165, 250), Color.FromArgb(165, 129, 140, 248))
-                    : (Color.FromArgb(74, 232, 168), Color.FromArgb(16, 185, 129), Color.FromArgb(45, 212, 191), Color.FromArgb(13, 148, 136), Color.FromArgb(185, 52, 211, 153), Color.FromArgb(160, 45, 212, 191));
-
-            var sqRect = new Rectangle(4, 4, hi - 8, hi - 8);
-            using var sqPath = GraphicsPaths.RoundedRect(sqRect, 28);
-            using (var bgBrush = new LinearGradientBrush(new Point(4, 4), new Point(hi - 4, hi - 4), Color.FromArgb(9, 16, 32), Color.FromArgb(16, 28, 52)))
-                g.FillPath(bgBrush, sqPath);
-
-            const float cx = hi * 0.5f, cy = hi * 0.5f;
-            DrawOrbitalArrow(g, cx, cy, 35.5f, 14.5f, 196f, 132f, topStart, topEnd);
-            DrawOrbitalArrow(g, cx, cy, 35.5f, 14.5f, 16f, 132f, botStart, botEnd);
-
-            const float sR = 19f, iR = 5.6f;
-            using (var star = new GraphicsPath())
+            using var brand = LoadEmbeddedBrandPng();
+            if (brand is not null)
             {
-                star.AddBezier(new PointF(cx, cy - sR), new PointF(cx, cy - iR), new PointF(cx + iR, cy), new PointF(cx + sR, cy));
-                star.AddBezier(new PointF(cx + sR, cy), new PointF(cx + iR, cy), new PointF(cx, cy + iR), new PointF(cx, cy + sR));
-                star.AddBezier(new PointF(cx, cy + sR), new PointF(cx, cy + iR), new PointF(cx - iR, cy), new PointF(cx - sR, cy));
-                star.AddBezier(new PointF(cx - sR, cy), new PointF(cx - iR, cy), new PointF(cx, cy - iR), new PointF(cx, cy - sR));
-                star.CloseFigure();
-                g.FillPath(UiPaintCache.Brush(Color.White), star);
+                g.DrawImage(brand, new Rectangle(0, 0, targetSize, targetSize));
             }
-
-            using (var rimBrush = new LinearGradientBrush(new Point(4, 4), new Point(hi - 4, hi - 4), rimStart, rimEnd))
-            using (var rimPen = new Pen(rimBrush, 3.2f))
-                g.DrawPath(rimPen, sqPath);
+            else
+            {
+                // Bright porcelain fallback matching the B1 brand squircle (never falls back to legacy dark navy!)
+                DrawPorcelainFallback(g, targetSize);
+            }
 
             if (!healthy)
             {
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(15, 23, 42)), 80, 80, 44, 44);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(245, 158, 11)), 88, 88, 28, 28);
+                var dotD = MathF.Max(8f, targetSize * 0.34f);
+                var pad = MathF.Max(1f, targetSize * 0.04f);
+                var x = targetSize - dotD - pad;
+                var y = targetSize - dotD - pad;
+                g.FillEllipse(UiPaintCache.Brush(Color.White), x - 1.2f, y - 1.2f, dotD + 2.4f, dotD + 2.4f);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(245, 158, 11)), x, y, dotD, dotD);
             }
-        }
-
-        using var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (var fg = Graphics.FromImage(bmp))
-        {
-            fg.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            fg.DrawImage(hiBmp, new Rectangle(0, 0, 32, 32), new Rectangle(0, 0, hi, hi), GraphicsUnit.Pixel);
         }
 
         var hIcon = bmp.GetHicon();
@@ -1824,31 +1898,30 @@ internal static class TrayIconFactory
         finally { DestroyIcon(hIcon); }
     }
 
-    private static void DrawOrbitalArrow(Graphics g, float cx, float cy, float radius, float strokeW, float startDeg, float sweepDeg, Color cStart, Color cEnd)
+    private static void DrawPorcelainFallback(Graphics g, int sz)
     {
-        var startRad = startDeg * MathF.PI / 180f;
-        var endRad = (startDeg + sweepDeg) * MathF.PI / 180f;
-        var pStart = new PointF(cx + radius * MathF.Cos(startRad), cy + radius * MathF.Sin(startRad));
-        var pEnd = new PointF(cx + radius * MathF.Cos(endRad), cy + radius * MathF.Sin(endRad));
-        var (dx, dy) = (pEnd.X - pStart.X, pEnd.Y - pStart.Y);
-        var dLen = MathF.Max(1f, MathF.Sqrt(dx * dx + dy * dy));
-        var (ux, uy) = (dx / dLen, dy / dLen);
+        var pad = Math.Max(1, sz / 16);
+        var sqRect = new Rectangle(pad, pad, sz - pad * 2, sz - pad * 2);
+        using var sqPath = GraphicsPaths.RoundedRect(sqRect, Math.Max(4, sz / 4));
+        using (var bg = new LinearGradientBrush(new Point(0, 0), new Point(sz, sz), Color.FromArgb(255, 254, 252), Color.FromArgb(236, 250, 248)))
+            g.FillPath(bg, sqPath);
+        using (var rim = new Pen(Color.FromArgb(215, 224, 236), MathF.Max(1f, sz / 28f)))
+            g.DrawPath(rim, sqPath);
 
-        using var grad = new LinearGradientBrush(new PointF(pStart.X - ux * strokeW * 1.4f, pStart.Y - uy * strokeW * 1.4f), new PointF(pEnd.X + ux * strokeW * 1.4f, pEnd.Y + uy * strokeW * 1.4f), cStart, cEnd) { WrapMode = WrapMode.TileFlipXY };
-        using (var pen = new Pen(grad, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Flat })
-            g.DrawArc(pen, new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2), startDeg, sweepDeg - 10f);
+        float cx = sz * 0.5f, cy = sz * 0.5f, r = sz * 0.29f, sw = MathF.Max(2.2f, sz * 0.11f);
+        using (var p1 = new Pen(Color.FromArgb(245, 158, 11), sw) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(p1, cx - r, cy - r, r * 2, r * 2, 148, 128);
+        using (var p2 = new Pen(Color.FromArgb(14, 165, 233), sw) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(p2, cx - r, cy - r, r * 2, r * 2, -32, 128);
 
-        var (tx, ty, nx, ny) = (-MathF.Sin(endRad), MathF.Cos(endRad), MathF.Cos(endRad), MathF.Sin(endRad));
-        float hL = strokeW * 1.62f, wS = strokeW * 1.06f;
-        using var head = new GraphicsPath();
-        head.AddPolygon([
-            new PointF(pEnd.X + tx * hL * 0.42f, pEnd.Y + ty * hL * 0.42f),
-            new PointF(pEnd.X - tx * hL * 0.60f + nx * wS, pEnd.Y - ty * hL * 0.60f + ny * wS),
-            new PointF(pEnd.X - tx * hL * 0.34f, pEnd.Y - ty * hL * 0.34f),
-            new PointF(pEnd.X - tx * hL * 0.60f - nx * wS, pEnd.Y - ty * hL * 0.60f - ny * wS)
+        float sr = sz * 0.15f;
+        using var star = new GraphicsPath();
+        star.AddPolygon([
+            new PointF(cx + sr, cy - sr),
+            new PointF(cx + sr * 0.35f, cy + sr * 0.35f),
+            new PointF(cx - sr, cy + sr),
+            new PointF(cx - sr * 0.35f, cy - sr * 0.35f)
         ]);
-        using var joinPen = new Pen(grad, 2.2f) { LineJoin = LineJoin.Round };
-        g.FillPath(grad, head);
-        g.DrawPath(joinPen, head);
+        g.FillPath(UiPaintCache.Brush(Color.FromArgb(15, 23, 42)), star);
     }
 }

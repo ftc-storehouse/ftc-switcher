@@ -41,6 +41,7 @@ internal static class Program
                 return 0;
         }
 
+        TrayIconFactory.EnsureWindowsNotificationIdentity(parsed.AppDataRoot);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

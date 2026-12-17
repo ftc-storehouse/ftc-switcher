@@ -70,6 +70,7 @@ internal sealed class ModeBadgeForm : Form
 
     // Smooth micro-animation state (zero idle CPU via UiMotionClock)
     private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle;
+    private float _orbTiltX, _orbTiltY, _orbTargetTiltX, _orbTargetTiltY;
     private double? _displayQuotaPct;
     private bool _isBlinking;
     private readonly System.Windows.Forms.Timer _blinkScheduleTimer = new() { Interval = 4300 };
@@ -130,7 +131,7 @@ internal sealed class ModeBadgeForm : Form
         var shouldBlink = Visible
             && _visualMode == BadgeVisualMode.CuteOrb
             && _mascot != OrbMascotKind.MinimalRing
-            && (_mascot != OrbMascotKind.CustomAvatar || _customAvatar?.EnableBlink != false)
+            && (_mascot != OrbMascotKind.CustomAvatar || (_customAvatar?.EnableBlink != false && _customAvatar?.IsAnimePortrait != true))
             && !IsDisposed;
         if (shouldBlink && !_blinkScheduleTimer.Enabled) _blinkScheduleTimer.Start();
         else if (!shouldBlink && _blinkScheduleTimer.Enabled) _blinkScheduleTimer.Stop();
@@ -157,6 +158,8 @@ internal sealed class ModeBadgeForm : Form
         var alive = false;
         alive |= UiMotion.Damp(ref _hoverT, _isHovered ? 1f : 0f, 15f, dt);
         alive |= UiMotion.Damp(ref _toggleHoverT, _isToggleHovered ? 1f : 0f, 18f, dt);
+        alive |= UiMotion.Damp(ref _orbTiltX, _orbTargetTiltX, 14f, dt);
+        alive |= UiMotion.Damp(ref _orbTiltY, _orbTargetTiltY, 14f, dt);
 
         var targetScale = _mouseDown && !_isDragging ? 0.92f : (_isHovered ? 1.06f : 1f);
         alive |= UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f);
@@ -366,7 +369,14 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_isHovered || _isToggleHovered) { _isHovered = false; _isToggleHovered = false; RequestMotion(); }
+        _orbTargetTiltX = 0f;
+        _orbTargetTiltY = 0f;
+        if (_isHovered || _isToggleHovered || MathF.Abs(_orbTiltX) > 0.01f || MathF.Abs(_orbTiltY) > 0.01f)
+        {
+            _isHovered = false;
+            _isToggleHovered = false;
+            RequestMotion();
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -385,8 +395,21 @@ internal sealed class ModeBadgeForm : Form
         base.OnMouseMove(e);
         if (!_mouseDown)
         {
+            var needMotion = false;
             var tog = _styleToggleRect.Contains(e.Location);
-            if (tog != _isToggleHovered) { _isToggleHovered = tog; RequestMotion(); }
+            if (tog != _isToggleHovered) { _isToggleHovered = tog; needMotion = true; }
+            if (_visualMode == BadgeVisualMode.CuteOrb && _mascot == OrbMascotKind.CustomAvatar && _customAvatar?.IsAnimePortrait == true)
+            {
+                var ntx = Math.Clamp((e.X - Width / 2f) / MathF.Max(1f, Width * 0.42f), -1f, 1f);
+                var nty = Math.Clamp((e.Y - Height / 2f) / MathF.Max(1f, Height * 0.42f), -1f, 1f);
+                if (MathF.Abs(ntx - _orbTargetTiltX) > 0.02f || MathF.Abs(nty - _orbTargetTiltY) > 0.02f)
+                {
+                    _orbTargetTiltX = ntx;
+                    _orbTargetTiltY = nty;
+                    needMotion = true;
+                }
+            }
+            if (needMotion) RequestMotion();
             return;
         }
         var pt = PointToScreen(e.Location);
@@ -530,7 +553,9 @@ internal sealed class ModeBadgeForm : Form
         var shownPct = _displayQuotaPct ?? _quotaPercent;
 
         if (isCustom)
-            AvatarRenderer.PaintAvatarOrb(g, orbRect, _customAvatar!, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
+            AvatarRenderer.PaintAvatarOrb(g, orbRect, _customAvatar!, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT,
+                onPortraitAsyncLoaded: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(RenderLayeredOrb); },
+                tiltX: _orbTiltX, tiltY: _orbTiltY);
         else
             PaintOrbMascot(g, orbRect, _mascot, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
 

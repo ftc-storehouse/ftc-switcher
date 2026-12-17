@@ -24,9 +24,23 @@ internal static partial class AvatarRenderer
         double dpi,
         float blinkT = 0f,
         float busyAngleDeg = 0f,
-        float hoverT = 0f)
+        float hoverT = 0f,
+        bool showOuterRing = true,
+        string? appDataRoot = null,
+        bool preferPortraitThumb = false,
+        Action? onPortraitAsyncLoaded = null,
+        float tiltX = 0f,
+        float tiltY = 0f)
     {
         if (orbRect.Width < 12f || orbRect.Height < 12f) return;
+
+        if (recipe.IsAnimePortrait)
+        {
+            AnimePortrait3DEngine.Paint3DPortraitOrb(g, orbRect, recipe, quotaPct, shortChipText, themeAccent, palette,
+                healthy, busy, hovered, dpi, busyAngleDeg, hoverT, showOuterRing, tiltX, tiltY,
+                appDataRoot, preferPortraitThumb, onPortraitAsyncLoaded, DrawOuterQuotaRing);
+            return;
+        }
 
         g.SmoothingMode = SmoothingMode.HighQuality;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -62,14 +76,23 @@ internal static partial class AvatarRenderer
         var shadowRect = new RectangleF(orbRect.X + 0.8f * u, orbRect.Y + (2.0f + effHover * 0.9f) * u, orbRect.Width, orbRect.Height);
         g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(palette.IsDark ? 68 : (int)(28 + effHover * 14), 15, 23, 42)), shadowRect);
 
+        // Determine balanced anime bust composition (expands visible outfit height from ~2.2u to ~15u!)
+        var isMascotBall = recipe.FaceShape is AvatarFaceShape.PlumpMochi or AvatarFaceShape.FluffyDango;
+        var hasOutfit = recipe.Outfit != AvatarOutfitStyle.None;
+        var hasBust = !isMascotBall && hasOutfit;
+        var headCy = hasBust ? cy - 4.3f * u : (hasOutfit ? cy - 1.8f * u : cy + 0.6f * u);
+        var hr = (hasBust ? 14.8f : (hasOutfit ? 16.6f : 18.2f)) * u * headScale;
+        var outerHairLift = hasBust ? -2.8f * u : (hasOutfit ? -1.2f * u : 0f);
+        var rearHgLift = hasBust ? -1.8f * u : (hasOutfit ? -0.8f * u : 0f);
+
         // 2. Back props / weapons / aura behind the orb
         DrawBackProp(g, cx, cy, r, u, recipe.BackProp, bpCol, effHover);
 
         // 3. Outer animal ears / horns / halo behind orb top
-        DrawRearHeadgear(g, cx, cy, r, u, recipe.Headgear, hgCol, hgTrim, ringColor, effHover, recipe.HeadgearOffsetY * 0.35f * u);
+        DrawRearHeadgear(g, cx, cy, r, u, recipe.Headgear, hgCol, hgTrim, ringColor, effHover, recipe.HeadgearOffsetY * 0.35f * u + rearHgLift);
 
         // 4. Outer back hair silhouette peeking outside orb
-        DrawOuterBackHair(g, cx, cy, r, u, recipe.BackHair, hair, hairHi, ink, olScale, recipe.HairOffsetY * 0.35f * u);
+        DrawOuterBackHair(g, cx, cy, r, u, recipe.BackHair, hair, hairHi, ink, olScale, recipe.HairOffsetY * 0.35f * u + outerHairLift);
 
         // 5. Orb glass shell background
         var bgBase = string.IsNullOrWhiteSpace(recipe.OrbBgHex)
@@ -79,28 +102,31 @@ internal static partial class AvatarRenderer
         using (var bgGrad = new LinearGradientBrush(new PointF(orbRect.X, orbRect.Y), new PointF(orbRect.Right, orbRect.Bottom), bgBase, bgDeep))
             g.FillEllipse(bgGrad, orbRect);
 
-        // 6. Clipped inner portrait (back hair, outfit, face, features, front hair, eyewear, earrings, bandana)
-        var innerRingInset = MathF.Max(2.2f, 2.2f * u);
+        // 6. Clipped inner portrait (back hair, outfit, face, features, front hair, forehead marks, eyewear, bandana)
+        var innerRingInset = showOuterRing ? MathF.Max(2.2f, 2.2f * u) : MathF.Max(0.8f, 0.8f * u);
         var clipRect = RectangleF.Inflate(orbRect, -innerRingInset, -innerRingInset);
-        var headCy = cy + 0.6f * u;
-        var hr = 18.2f * u * headScale; // Head base radius
+        var isElf = recipe.FaceShape is AvatarFaceShape.FoxTapered or AvatarFaceShape.StarDropFace
+            || recipe.Headgear == AvatarHeadgearStyle.ElfFlowerCrown
+            || recipe.BackHair == AvatarBackHairStyle.FrierenHighTwinTails;
 
         using (var clipPath = new GraphicsPath())
+        using (var facePath = new GraphicsPath())
         {
+            BuildFacePath(facePath, cx, headCy, hr, u, recipe.FaceShape);
             clipPath.AddEllipse(clipRect);
             var st = g.Save();
             g.SetClip(clipPath);
 
             // 6a. Inner back hair behind neck/face
-            DrawInnerBackHair(g, cx, headCy, hr, u, recipe.BackHair, hair, recipe.HairOffsetY * 0.35f * u);
+            DrawInnerBackHair(g, cx, headCy, hr, u, recipe.BackHair, hair, hairHi, recipe.HairOffsetY * 0.35f * u);
 
-            // 6b. Outfit / collar & neck
+            // 6b. Outfit / collar & neck (sculpted sloped shoulders with clipped garment patterns)
             DrawOutfit(g, cx, headCy, hr, r, u, recipe.Outfit, ofCol, ofTrim, skin, ink, olScale);
 
-            // 6c. Face & ears
-            DrawHeadAndEars(g, cx, headCy, hr, u, recipe.FaceShape, skin, ink, olScale);
+            // 6c. Face & ears (smooth Bezier jawlines, warm skin shading, subtle nose)
+            DrawHeadAndEars(g, cx, headCy, hr, u, recipe.FaceShape, facePath, isElf, skin, ink, olScale);
 
-            // 6d. Earrings on ears (e.g. Zoro's 3 gold drop earrings on left ear!)
+            // 6d. Earrings on ears (e.g. Zoro's 3 gold drop earrings, Tanjiro's Hanafuda, Frieren's teardrops)
             DrawEarAccessories(g, cx, headCy, hr, u, recipe.EarAccessory, eaCol, ink, olScale);
 
             // 6e. Blush
@@ -108,64 +134,111 @@ internal static partial class AvatarRenderer
                 DrawBlush(g, cx, headCy, hr, u, recipe.BlushStyle, blushCol, recipe.BlushAlpha, effHover);
 
             // 6f. Eyes (independent left & right states + natural blinking)
-            var eyeDx = hr * 0.36f + recipe.EyeSpacing * 0.28f * u;
-            var eyeY = headCy - hr * 0.04f + recipe.EyeOffsetY * 0.32f * u;
+            var eyeDx = hr * 0.365f + recipe.EyeSpacing * 0.28f * u;
+            var eyeY = headCy - hr * 0.01f + recipe.EyeOffsetY * 0.32f * u;
             var eyeS = recipe.EyeScale / 100f;
             var effBlink = recipe.EnableBlink ? blinkT : 0f;
+            if (recipe.MarkStyle == AvatarMarkStyle.NezhaLotusMark)
+                DrawNezhaSmokyEyes(g, cx, eyeY, eyeDx, u, eyeS);
             DrawBothEyes(g, cx, eyeY, eyeDx, hr, u, recipe.EyeStyle, recipe.EyeState, eyeCol, ink, eyeS, olScale, effBlink);
 
             // 6g. Eyebrows
             if (recipe.BrowStyle != AvatarBrowStyle.None)
                 DrawEyebrows(g, cx, eyeY, eyeDx, hr, u, recipe.BrowStyle, browCol, recipe.BrowOffsetY * 0.30f * u, recipe.BrowAngle, recipe.BrowThickness / 100f * olScale);
 
-            // 6h. Face Marks / Scars (Zoro left-eye vertical scar drawn cleanly over closed eye!)
-            if (recipe.MarkStyle != AvatarMarkStyle.None)
+            // 6h. Face Marks / Scars (cheeks, eyes, nose, etc. drawn underneath bangs)
+            if (recipe.MarkStyle != AvatarMarkStyle.None && !IsForeheadOverlayMark(recipe.MarkStyle))
                 DrawFaceMark(g, cx, headCy, eyeY, eyeDx, hr, u, recipe.MarkStyle, markCol, recipe.MarkScale / 100f, recipe.MarkOffsetX * 0.32f * u, recipe.MarkOffsetY * 0.32f * u, olScale);
 
             // 6i. Mouth & mouth props (grins, sword hilt, bamboo, cat mouth...)
-            var mouthY = headCy + hr * 0.42f + recipe.MouthOffsetY * 0.30f * u;
+            var mouthY = headCy + hr * 0.43f + recipe.MouthOffsetY * 0.30f * u;
             DrawMouth(g, cx, mouthY, hr, u, recipe.MouthStyle, ink, skin, recipe.MouthScale / 100f, olScale);
 
-            // 6j. Front hair / bangs
+            // 6j. Front hair / bangs (with subtle cast shadow on forehead)
             if (recipe.FrontHair != AvatarFrontHairStyle.None)
+            {
+                if (!isMascotBall)
+                {
+                    var shSt = g.Save();
+                    g.SetClip(facePath, CombineMode.Intersect);
+                    var shY = headCy - hr * 0.34f + recipe.HairOffsetY * 0.35f * u;
+                    var shCol = SwitcherPalette.BlendColor(skin, Color.FromArgb(115, 72, 68), 0.24);
+                    using (var shBr = new LinearGradientBrush(new PointF(cx, headCy - hr), new PointF(cx, shY + hr * 0.28f), Color.FromArgb(46, shCol), Color.FromArgb(0, shCol)))
+                        g.FillRectangle(shBr, cx - hr * 1.1f, headCy - hr, hr * 2.2f, hr * 0.94f);
+                    g.Restore(shSt);
+                }
                 DrawFrontHair(g, cx, headCy, hr, u, recipe.FrontHair, hair, hairHi, ink, olScale, recipe.HairOffsetY * 0.35f * u);
+            }
 
-            // 6k. Eyewear / blindfold / patches / visor
+            // 6k. Forehead emblem marks (Tanjiro flame scar, Nezha lotus, huadian, etc.) kept visible over bangs!
+            if (recipe.MarkStyle != AvatarMarkStyle.None && IsForeheadOverlayMark(recipe.MarkStyle))
+                DrawFaceMark(g, cx, headCy, eyeY, eyeDx, hr, u, recipe.MarkStyle, markCol, recipe.MarkScale / 100f, recipe.MarkOffsetX * 0.32f * u, recipe.MarkOffsetY * 0.32f * u, olScale);
+
+            // 6l. Eyewear / blindfold / patches / visor
             if (recipe.Eyewear != AvatarEyewearStyle.None)
                 DrawEyewear(g, cx, eyeY, eyeDx, hr, u, recipe.Eyewear, ewCol, hgTrim, olScale);
 
-            // 6l. Forehead bandana / inline headgear inside clip
+            // 6m. Forehead bandana / inline headgear inside clip
             if (recipe.Headgear != AvatarHeadgearStyle.None)
                 DrawInlineHeadgear(g, cx, headCy, hr, u, recipe.Headgear, hgCol, hgTrim, ink, olScale, recipe.HeadgearOffsetY * 0.35f * u);
 
-            // Subtle glass rim highlight
-            var glossR = new RectangleF(orbRect.X + r * 0.30f, orbRect.Y + r * 0.10f, r * 1.40f, r * 0.42f);
-            using (var gloss = new LinearGradientBrush(glossR, Color.FromArgb(palette.IsDark ? 28 : 80, Color.White), Color.FromArgb(0, Color.White), 90f))
+            // Subtle, non-washing glass rim highlight (keeps dark hair rich instead of milky white!)
+            var glossR = new RectangleF(orbRect.X + r * 0.36f, orbRect.Y + r * 0.08f, r * 1.28f, r * 0.26f);
+            using (var gloss = new LinearGradientBrush(glossR, Color.FromArgb(palette.IsDark ? 16 : 26, Color.White), Color.FromArgb(0, Color.White), 90f))
                 g.FillEllipse(gloss, glossR);
 
             g.Restore(st);
         }
 
-        // 7. Foreground hats / bandana knot tails / bows / straw hat overlapping the outer ring cleanly!
+        // 7. Outer Circular Quota Progress Ring (drawn BEFORE foreground hats so hats never get sliced in half!)
+        if (showOuterRing)
+            DrawOuterQuotaRing(g, orbRect, r, u, recipe.RingStyle, quotaPct, ringColor, palette, healthy, busy, effHover, busyAngleDeg);
+        else
+            g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(48, ink), MathF.Max(1.0f, 1.0f * u)), RectangleF.Inflate(orbRect, -0.5f, -0.5f));
+
+        // 8. Foreground hats / bandana knot tails / bows / horns / Anya cones overlapping the outer ring cleanly!
         DrawForegroundHeadgear(g, cx, headCy, hr, r, u, recipe.Headgear, hgCol, hgTrim, ink, olScale, effHover, recipe.HeadgearOffsetY * 0.35f * u);
 
-        // 8. Outer Circular Quota Progress Ring (5 selectable styles!)
-        DrawOuterQuotaRing(g, orbRect, r, u, recipe.RingStyle, quotaPct, ringColor, palette, healthy, busy, effHover, busyAngleDeg);
-
-        // 9. Optional floating percentage chin chip
-        if (recipe.ShowQuotaChip && !string.IsNullOrWhiteSpace(shortChipText))
+        // 9. Optional slim floating percentage chin chip (positioned lower to showcase full bust outfit)
+        if (showOuterRing && recipe.ShowQuotaChip && !string.IsNullOrWhiteSpace(shortChipText))
         {
             var scale = (float)(dpi / 96.0);
-            var chipW = Math.Max(orbRect.Width * 0.60f, 32f * scale);
-            var chipH = Math.Clamp(orbRect.Width * 0.25f, 12.5f * scale, 26f * scale);
-            var chipRect = new Rectangle((int)Math.Round(cx - chipW / 2f), (int)Math.Round(orbRect.Bottom - chipH * 0.60f), (int)Math.Round(chipW), (int)Math.Round(chipH));
-            UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(230, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.2f * scale));
+            var chipW = Math.Max(orbRect.Width * 0.48f, 29f * scale);
+            var chipH = Math.Clamp(orbRect.Width * 0.19f, 11.5f * scale, 22f * scale);
+            var chipRect = new Rectangle((int)Math.Round(cx - chipW / 2f), (int)Math.Round(orbRect.Bottom - chipH * 0.38f), (int)Math.Round(chipW), (int)Math.Round(chipH));
+            UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(235, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.15f * scale));
             var prevHint = g.TextRenderingHint;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            var fPx = Math.Clamp(orbRect.Width * 0.185 * 96.0 / Math.Max(96.0, dpi), 8.5, 15.0);
+            var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 8.0, 13.0);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString(shortChipText, UiPaintCache.ExactPixelFont(fPx, true, dpi), UiPaintCache.Brush(Color.White), chipRect, sf);
             g.TextRenderingHint = prevHint;
+        }
+    }
+
+    private static bool IsForeheadOverlayMark(AvatarMarkStyle mark) => mark is
+        AvatarMarkStyle.TanjiroFlameMark or
+        AvatarMarkStyle.NezhaLotusMark or
+        AvatarMarkStyle.GaaraLoveKanji or
+        AvatarMarkStyle.ForeheadSeal or
+        AvatarMarkStyle.PlumHuadian or
+        AvatarMarkStyle.LotusHuadian or
+        AvatarMarkStyle.GoldSwordSigil or
+        AvatarMarkStyle.CinnabarDot or
+        AvatarMarkStyle.AobingDragonScale or
+        AvatarMarkStyle.FlameHashiraMark or
+        AvatarMarkStyle.MistCloudMark or
+        AvatarMarkStyle.LightningMark;
+
+    private static void DrawNezhaSmokyEyes(Graphics g, float cx, float eyeY, float eyeDx, float u, float eyeS)
+    {
+        var w = 7.4f * u * eyeS;
+        var h = 6.0f * u * eyeS;
+        foreach (var s in new[] { -1f, 1f })
+        {
+            var ex = cx + s * eyeDx;
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(72, 127, 29, 29)), ex - w * 0.58f, eyeY - h * 0.34f, w * 1.16f, h * 1.06f);
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(95, 58, 18, 22)), ex - w * 0.46f, eyeY + h * 0.02f, w * 0.92f, h * 0.62f);
         }
     }
 
@@ -528,10 +601,11 @@ internal static partial class AvatarRenderer
         }
     }
 
-    private static void DrawInnerBackHair(Graphics g, float cx, float headCy, float hr, float u, AvatarBackHairStyle bh, Color hair, float offY)
+    private static void DrawInnerBackHair(Graphics g, float cx, float headCy, float hr, float u, AvatarBackHairStyle bh, Color hair, Color hairHi, float offY)
     {
         if (bh == AvatarBackHairStyle.None) return;
-        var br = UiPaintCache.Brush(SwitcherPalette.BlendColor(hair, Color.Black, 0.12));
+        var baseDark = SwitcherPalette.BlendColor(hair, Color.Black, 0.12);
+        var br = UiPaintCache.Brush(baseDark);
         switch (bh)
         {
             case AvatarBackHairStyle.ShortCrop:
@@ -541,20 +615,60 @@ internal static partial class AvatarRenderer
                 g.FillEllipse(br, cx - hr * 1.16f, headCy - hr * 1.12f + offY, hr * 2.32f, hr * 2.02f);
                 break;
             case AvatarBackHairStyle.BobCut:
-                g.FillEllipse(br, cx - hr * 1.22f, headCy - hr * 1.08f + offY, hr * 2.44f, hr * 2.38f);
+                using (var bp = new GraphicsPath())
+                {
+                    bp.AddArc(cx - hr * 1.22f, headCy - hr * 1.10f + offY, hr * 2.44f, hr * 1.86f, 180f, 180f);
+                    bp.AddBezier(new PointF(cx + hr * 1.22f, headCy - hr * 0.18f + offY), new PointF(cx + hr * 1.28f, headCy + hr * 0.85f + offY), new PointF(cx + hr * 0.84f, headCy + hr * 1.26f + offY), new PointF(cx, headCy + hr * 1.22f + offY));
+                    bp.AddBezier(new PointF(cx, headCy + hr * 1.22f + offY), new PointF(cx - hr * 0.84f, headCy + hr * 1.26f + offY), new PointF(cx - hr * 1.28f, headCy + hr * 0.85f + offY), new PointF(cx - hr * 1.22f, headCy - hr * 0.18f + offY));
+                    bp.CloseFigure();
+                    g.FillPath(br, bp);
+                }
+                break;
+            case AvatarBackHairStyle.LowPonytail:
+                g.FillEllipse(br, cx - hr * 1.10f, headCy - hr * 1.08f + offY, hr * 2.20f, hr * 1.88f);
+                using (var pt = new GraphicsPath())
+                {
+                    pt.AddBezier(new PointF(cx - hr * 0.42f, headCy + hr * 0.72f + offY), new PointF(cx - hr * 0.56f, headCy + hr * 1.50f + offY), new PointF(cx - hr * 0.25f, headCy + hr * 2.15f + offY), new PointF(cx + hr * 0.05f, headCy + hr * 2.30f + offY));
+                    pt.AddBezier(new PointF(cx + hr * 0.05f, headCy + hr * 2.30f + offY), new PointF(cx + hr * 0.42f, headCy + hr * 2.05f + offY), new PointF(cx + hr * 0.58f, headCy + hr * 1.48f + offY), new PointF(cx + hr * 0.42f, headCy + hr * 0.72f + offY));
+                    pt.CloseFigure();
+                    g.FillPath(br, pt);
+                }
                 break;
             case AvatarBackHairStyle.LongStraight:
-            case AvatarBackHairStyle.LowPonytail:
             case AvatarBackHairStyle.HighPonytail:
             case AvatarBackHairStyle.TwinTails:
             case AvatarBackHairStyle.DoubleBuns:
-                g.FillRectangle(br, cx - hr * 1.16f, headCy - hr * 0.35f + offY, hr * 2.32f, hr * 2.20f);
+                g.FillRectangle(br, cx - hr * 1.16f, headCy - hr * 0.35f + offY, hr * 2.32f, hr * 2.40f);
                 g.FillEllipse(br, cx - hr * 1.16f, headCy - hr * 1.12f + offY, hr * 2.32f, hr * 1.95f);
                 break;
             case AvatarBackHairStyle.LongWavy:
             case AvatarBackHairStyle.LongWolf:
-                g.FillEllipse(br, cx - hr * 1.28f, headCy - hr * 1.10f + offY, hr * 2.56f, hr * 2.15f);
-                g.FillEllipse(br, cx - hr * 1.34f, headCy + hr * 0.15f + offY, hr * 2.68f, hr * 1.85f);
+                using (var wp = new GraphicsPath())
+                {
+                    wp.AddArc(cx - hr * 1.24f, headCy - hr * 1.12f + offY, hr * 2.48f, hr * 1.90f, 180f, 180f);
+                    wp.AddBezier(new PointF(cx + hr * 1.24f, headCy - hr * 0.16f + offY), new PointF(cx + hr * 1.42f, headCy + hr * 0.62f + offY), new PointF(cx + hr * 1.18f, headCy + hr * 1.32f + offY), new PointF(cx + hr * 1.38f, headCy + hr * 2.35f + offY));
+                    wp.AddLine(cx + hr * 1.38f, headCy + hr * 2.35f + offY, cx - hr * 1.38f, headCy + hr * 2.35f + offY);
+                    wp.AddBezier(new PointF(cx - hr * 1.38f, headCy + hr * 2.35f + offY), new PointF(cx - hr * 1.18f, headCy + hr * 1.32f + offY), new PointF(cx - hr * 1.42f, headCy + hr * 0.62f + offY), new PointF(cx - hr * 1.24f, headCy - hr * 0.16f + offY));
+                    wp.CloseFigure();
+                    // Warm colored tip ombre when highlight strongly contrasts with dark hair (e.g. Nezuko orange tips!)
+                    var diff = Math.Abs(hairHi.R - hair.R) + Math.Abs(hairHi.G - hair.G) + Math.Abs(hairHi.B - hair.B);
+                    var isDarkHair = (hair.R * 0.3 + hair.G * 0.59 + hair.B * 0.11) < 65;
+                    var isWarmOrVividTip = Math.Max(hairHi.R, Math.Max(hairHi.G, hairHi.B)) - Math.Min(hairHi.R, Math.Min(hairHi.G, hairHi.B)) > 85;
+                    if (bh == AvatarBackHairStyle.LongWavy && isDarkHair && isWarmOrVividTip && diff > 160)
+                    {
+                        using var ombre = new LinearGradientBrush(new PointF(cx, headCy - hr + offY), new PointF(cx, headCy + hr * 2.05f + offY), baseDark, hairHi);
+                        ombre.InterpolationColors = new ColorBlend
+                        {
+                            Colors = [baseDark, baseDark, SwitcherPalette.BlendColor(baseDark, hairHi, 0.52), hairHi],
+                            Positions = [0f, 0.36f, 0.64f, 1f]
+                        };
+                        g.FillPath(ombre, wp);
+                    }
+                    else
+                    {
+                        g.FillPath(br, wp);
+                    }
+                }
                 break;
             default:
                 DrawExtendedInnerBackHair(g, cx, headCy, hr, u, bh, hair, offY);
@@ -564,152 +678,358 @@ internal static partial class AvatarRenderer
 
     // ==================== Outfit & Head ====================
 
+    private static GraphicsPath BuildTorsoPath(float cx, float shY, float r, float u)
+    {
+        var tp = new GraphicsPath();
+        var shW = r * 0.62f;
+        var baseW = r * 0.90f;
+        var botY = shY + r * 1.15f;
+        tp.AddBezier(
+            new PointF(cx - shW * 0.36f, shY - 0.6f * u),
+            new PointF(cx - shW * 0.85f, shY + 0.4f * u),
+            new PointF(cx - baseW * 0.96f, shY + 4.4f * u),
+            new PointF(cx - baseW, botY));
+        tp.AddLine(cx - baseW, botY, cx + baseW, botY);
+        tp.AddBezier(
+            new PointF(cx + baseW, botY),
+            new PointF(cx + baseW * 0.96f, shY + 4.4f * u),
+            new PointF(cx + shW * 0.85f, shY + 0.4f * u),
+            new PointF(cx + shW * 0.36f, shY - 0.6f * u));
+        tp.CloseFigure();
+        return tp;
+    }
+
+    private static Color GetSkinOutlineColor(Color skin, Color ink)
+    {
+        if (skin.R > 250 && skin.G > 250 && skin.B > 250) return Color.FromArgb(180, ink);
+        return Color.FromArgb(200, SwitcherPalette.BlendColor(skin, Color.FromArgb(74, 34, 30), 0.60));
+    }
+
+    private static Color GetHairOutlineColor(Color hair)
+    {
+        var lum = hair.R * 0.299 + hair.G * 0.587 + hair.B * 0.114;
+        if (lum > 185) return Color.FromArgb(190, SwitcherPalette.BlendColor(hair, Color.FromArgb(52, 62, 86), 0.62));
+        return Color.FromArgb(205, SwitcherPalette.BlendColor(hair, Color.FromArgb(18, 20, 32), 0.58));
+    }
+
     private static void DrawOutfit(Graphics g, float cx, float headCy, float hr, float r, float u, AvatarOutfitStyle outfit, Color main, Color trim, Color skin, Color ink, float ol)
     {
-        var neckW = hr * 0.34f;
-        var neckY = headCy + hr * 0.72f;
-        var shY = headCy + hr * 0.88f;
-        var stroke = UiPaintCache.Pen(Color.FromArgb(180, ink), MathF.Max(0.95f, 1.05f * u * ol));
+        if (outfit == AvatarOutfitStyle.None) return;
 
-        if (outfit != AvatarOutfitStyle.None)
-        {
-            // Neck with subtle shadow
-            g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(skin, Color.FromArgb(145, 95, 75), 0.18)), cx - neckW / 2f, neckY, neckW, hr * 0.42f);
-            // Torso shoulders fill
-            var bodyRect = new RectangleF(cx - r * 0.96f, shY, r * 1.92f, r * 0.95f);
-            g.FillEllipse(UiPaintCache.Brush(main), bodyRect);
-            g.DrawEllipse(stroke, bodyRect);
-        }
+        var neckW = hr * 0.36f;
+        var neckY = headCy + hr * 0.76f;
+        var shY = headCy + hr * 1.02f;
+        var skinOl = GetSkinOutlineColor(skin, ink);
+        var stroke = UiPaintCache.Pen(Color.FromArgb(190, ink), MathF.Max(0.95f, 1.05f * u * ol));
+        var thinStroke = UiPaintCache.Pen(Color.FromArgb(155, ink), MathF.Max(0.7f, 0.78f * u * ol));
+
+        // Neck with warm chin cast shadow
+        var neckRect = new RectangleF(cx - neckW / 2f, neckY, neckW, hr * 0.44f);
+        g.FillRectangle(UiPaintCache.Brush(skin), neckRect);
+        using (var nGrad = new LinearGradientBrush(new PointF(cx, neckY), new PointF(cx, neckY + hr * 0.32f),
+            SwitcherPalette.BlendColor(skin, Color.FromArgb(118, 66, 56), 0.34), Color.FromArgb(0, skin)))
+            g.FillRectangle(nGrad, neckRect.X, neckRect.Y, neckRect.Width, hr * 0.32f);
+        g.DrawLine(UiPaintCache.Pen(skinOl, MathF.Max(0.8f, 0.88f * u * ol)), neckRect.Left, neckY + 0.8f * u, neckRect.Left, shY + 1.0f * u);
+        g.DrawLine(UiPaintCache.Pen(skinOl, MathF.Max(0.8f, 0.88f * u * ol)), neckRect.Right, neckY + 0.8f * u, neckRect.Right, shY + 1.0f * u);
+
+        // Sculpted sloped-shoulder torso base with subtle depth shading
+        using var torsoPath = BuildTorsoPath(cx, shY, r, u);
+        var mainHi = SwitcherPalette.BlendColor(main, Color.White, 0.08);
+        var mainLo = SwitcherPalette.BlendColor(main, Color.Black, 0.16);
+        using (var tGrad = new LinearGradientBrush(new PointF(cx, shY - 1f * u), new PointF(cx, shY + 18f * u), mainHi, mainLo))
+            g.FillPath(tGrad, torsoPath);
+
+        // Subtle shoulder-sleeve seam lines for anime dimension
+        var foldPen = UiPaintCache.Pen(Color.FromArgb(52, Color.Black), MathF.Max(0.85f, 0.9f * u), roundCap: true);
+
+        var cs = g.Save();
+        g.SetClip(torsoPath, CombineMode.Intersect);
 
         switch (outfit)
         {
             case AvatarOutfitStyle.SamuraiKimono:
-                // Crossed samurai kimono V-lapels + undershirt + red waist sash peek!
-                using (var vPath = new GraphicsPath())
+                // Crossed samurai kimono (left-over-right), inner chest/undershirt, diagonal scar for dark-green Zoro, belly band & crimson sash!
+                var isLightKimono = (main.R * 0.3 + main.G * 0.59 + main.B * 0.11) > 195;
+                var innerChest = isLightKimono ? skin : SwitcherPalette.BlendColor(skin, Color.FromArgb(130, 82, 62), 0.08);
+                g.FillPolygon(UiPaintCache.Brush(innerChest), [new PointF(cx - 4.8f * u, shY - 0.5f * u), new PointF(cx, shY + 7.2f * u), new PointF(cx + 4.8f * u, shY - 0.5f * u)]);
+                if (!isLightKimono)
                 {
-                    vPath.AddPolygon([new PointF(cx - 5.5f * u, shY), new PointF(cx, shY + 9.5f * u), new PointF(cx + 5.5f * u, shY)]);
-                    g.FillPath(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), vPath);
-                }
-                var lapelPen = UiPaintCache.Pen(SwitcherPalette.BlendColor(main, Color.White, 0.24), MathF.Max(2.2f, 2.5f * u), roundCap: true);
-                g.DrawLine(lapelPen, cx - 6.8f * u, shY - 0.5f * u, cx + 2.5f * u, shY + 11f * u);
-                g.DrawLine(lapelPen, cx + 6.8f * u, shY - 0.5f * u, cx - 0.8f * u, shY + 8.5f * u);
-                g.FillRectangle(UiPaintCache.Brush(trim), cx - r * 0.75f, shY + 9.5f * u, r * 1.50f, 4.5f * u);
-                break;
-
-            case AvatarOutfitStyle.SailorCollar:
-                using (var colP = new GraphicsPath())
-                {
-                    colP.AddPolygon([new PointF(cx - 11f * u, shY), new PointF(cx, shY + 8.5f * u), new PointF(cx + 11f * u, shY), new PointF(cx + 14f * u, shY + 5f * u), new PointF(cx - 14f * u, shY + 5f * u)]);
-                    g.FillPath(UiPaintCache.Brush(trim), colP);
-                }
-                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Crimson, 0.45)), [new PointF(cx, shY + 6.5f * u), new PointF(cx - 3.6f * u, shY + 11.5f * u), new PointF(cx + 3.6f * u, shY + 11.5f * u)]);
-                break;
-
-            case AvatarOutfitStyle.HighCollarCoat:
-                var collar = new RectangleF(cx - 9.5f * u, shY - 2.6f * u, 19f * u, 7.5f * u);
-                g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.16)), collar);
-                g.DrawRectangle(stroke, collar.X, collar.Y, collar.Width, collar.Height);
-                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.3f, 1.5f * u)), cx, shY - 2.2f * u, cx, shY + 12f * u);
-                break;
-
-            case AvatarOutfitStyle.Hoodie:
-                g.DrawArc(UiPaintCache.Pen(trim, MathF.Max(2.2f, 2.5f * u), roundCap: true), cx - 10f * u, shY - 2f * u, 20f * u, 9f * u, 10f, 160f);
-                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.1f, 1.2f * u), roundCap: true), cx - 3.5f * u, shY + 5f * u, cx - 3.5f * u, shY + 11f * u);
-                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.1f, 1.2f * u), roundCap: true), cx + 3.5f * u, shY + 5f * u, cx + 3.5f * u, shY + 11f * u);
-                break;
-
-            case AvatarOutfitStyle.ShirtAndTie:
-                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 7.5f * u, shY), new PointF(cx, shY + 9.5f * u), new PointF(cx + 7.5f * u, shY)]);
-                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx, shY + 1.5f * u), new PointF(cx - 2.6f * u, shY + 9.5f * u), new PointF(cx, shY + 12.5f * u), new PointF(cx + 2.6f * u, shY + 9.5f * u)]);
-                break;
-
-            case AvatarOutfitStyle.CozyScarf:
-                UiPaintCache.DrawRounded(g, Rectangle.Round(new RectangleF(cx - 12.5f * u, shY - 2.5f * u, 25f * u, 7.5f * u)), main, trim, Math.Max(2, (int)(3.5f * u)));
-                g.FillRectangle(UiPaintCache.Brush(trim), cx - 12f * u, shY + 0.5f * u, 24f * u, 1.6f * u);
-                g.FillRectangle(UiPaintCache.Brush(main), cx + 4.5f * u, shY + 3.5f * u, 5.2f * u, 10f * u);
-                break;
-
-            case AvatarOutfitStyle.PirateVest:
-                g.FillRectangle(UiPaintCache.Brush(skin), cx - 4.8f * u, shY - 0.5f * u, 9.6f * u, 12f * u);
-                g.FillEllipse(UiPaintCache.Brush(trim), cx - 7.2f * u, shY + 4f * u, 2.4f * u, 2.4f * u);
-                g.FillEllipse(UiPaintCache.Brush(trim), cx + 4.8f * u, shY + 4f * u, 2.4f * u, 2.4f * u);
-                break;
-
-            case AvatarOutfitStyle.MechaCollar:
-                var mp = UiPaintCache.Pen(trim, MathF.Max(1.6f, 1.8f * u), roundCap: true);
-                g.DrawLines(mp, [new PointF(cx - 11f * u, shY + 1f * u), new PointF(cx - 6f * u, shY + 6f * u), new PointF(cx + 6f * u, shY + 6f * u), new PointF(cx + 11f * u, shY + 1f * u)]);
-                g.FillEllipse(UiPaintCache.Brush(trim), cx - 2.2f * u, shY + 4.2f * u, 4.4f * u, 4.4f * u);
-                break;
-
-            case AvatarOutfitStyle.RoyalCape:
-                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.8f, 2f * u)), cx - 7f * u, shY + 3f * u, cx + 7f * u, shY + 3f * u);
-                g.FillEllipse(UiPaintCache.Brush(trim), cx - 8.5f * u, shY + 1.2f * u, 3.6f * u, 3.6f * u);
-                g.FillEllipse(UiPaintCache.Brush(trim), cx + 4.9f * u, shY + 1.2f * u, 3.6f * u, 3.6f * u);
-                break;
-
-            default:
-                if (outfit != AvatarOutfitStyle.None)
-                    DrawExtendedOutfit(g, cx, headCy, hr, r, u, shY, outfit, main, trim, skin, ink, ol);
-                break;
-        }
-    }
-
-    private static void DrawHeadAndEars(Graphics g, float cx, float headCy, float hr, float u, AvatarFaceShape shape, Color skin, Color ink, float ol)
-    {
-        var stroke = UiPaintCache.Pen(Color.FromArgb(185, ink), MathF.Max(1.0f, 1.15f * u * ol));
-        var earCol = SwitcherPalette.BlendColor(skin, Color.FromArgb(190, 120, 95), 0.12);
-
-        // Ears (omitted for PlumpMochi/FluffyDango mascot balls so they stay round and pure)
-        if (shape is not (AvatarFaceShape.PlumpMochi or AvatarFaceShape.FluffyDango))
-        {
-            var er = hr * 0.22f;
-            var earY = headCy + hr * 0.08f;
-            var pointedElf = shape is AvatarFaceShape.FoxTapered or AvatarFaceShape.StarDropFace;
-            foreach (var s in new[] { -1f, 1f })
-            {
-                var ex = cx + s * hr * 0.94f;
-                if (pointedElf)
-                {
-                    using var ep = new GraphicsPath();
-                    ep.AddPolygon([new PointF(ex - s * 1f * u, earY - er * 0.8f), new PointF(ex + s * er * 1.45f, earY - er * 0.55f), new PointF(ex - s * 0.5f * u, earY + er * 0.85f)]);
-                    g.FillPath(UiPaintCache.Brush(earCol), ep);
-                    g.DrawPath(stroke, ep);
+                    // Zoro subtle chest scar hint
+                    g.DrawLine(UiPaintCache.Pen(Color.FromArgb(130, 145, 58, 52), MathF.Max(0.95f, 1.0f * u), roundCap: true), cx - 1.8f * u, shY + 1.8f * u, cx + 1.8f * u, shY + 4.8f * u);
+                    // Greenish-grey haramaki waist band + vivid crimson sash raised into clear view!
+                    g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.34)), cx - r, shY + 8.8f * u, r * 2f, 9f * u);
+                    g.FillRectangle(UiPaintCache.Brush(trim), cx - r, shY + 10.6f * u, r * 2f, 2.9f * u);
+                    g.DrawLine(thinStroke, cx - r, shY + 8.8f * u, cx + r, shY + 8.8f * u);
+                    g.DrawLine(thinStroke, cx - r, shY + 10.6f * u, cx + r, shY + 10.6f * u);
                 }
                 else
                 {
-                    g.FillEllipse(UiPaintCache.Brush(earCol), ex - er * 0.72f, earY - er, er * 1.44f, er * 2.0f);
-                    g.DrawEllipse(stroke, ex - er * 0.72f, earY - er, er * 1.44f, er * 2.0f);
+                    // Sukuna style: crisp black chest curse markings + bold black collar trim & dark obi
+                    var cp = UiPaintCache.Pen(Color.FromArgb(24, 22, 28), MathF.Max(1.2f, 1.3f * u), roundCap: true);
+                    g.DrawArc(cp, cx - 2.6f * u, shY + 1.8f * u, 5.2f * u, 3.0f * u, 15f, 150f);
+                    g.FillRectangle(UiPaintCache.Brush(trim), cx - r, shY + 12.0f * u, r * 2f, 4.0f * u);
                 }
-            }
-        }
+                // Crossed right-under-left collar bands (authentic kimono overlap)
+                var bandCol = isLightKimono ? Color.FromArgb(24, 22, 28) : SwitcherPalette.BlendColor(main, Color.White, 0.22);
+                g.DrawLine(UiPaintCache.Pen(bandCol, MathF.Max(2.6f, 3.0f * u)), cx + 6.4f * u, shY - 0.8f * u, cx - 1.6f * u, shY + 8.8f * u);
+                g.DrawLine(UiPaintCache.Pen(bandCol, MathF.Max(2.6f, 3.0f * u)), cx - 6.4f * u, shY - 0.8f * u, cx + 3.2f * u, shY + 11.4f * u);
+                if (!isLightKimono)
+                {
+                    g.DrawLine(thinStroke, cx - 5.0f * u, shY - 0.8f * u, cx + 4.2f * u, shY + 10.6f * u);
+                    g.DrawLine(thinStroke, cx - 7.8f * u, shY - 0.6f * u, cx + 2.0f * u, shY + 11.8f * u);
+                }
+                g.DrawLine(foldPen, cx - 12.5f * u, shY + 3.5f * u, cx - 15f * u, shY + 13f * u);
+                g.DrawLine(foldPen, cx + 12.5f * u, shY + 3.5f * u, cx + 15f * u, shY + 13f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
 
-        var skinShade = SwitcherPalette.BlendColor(skin, Color.FromArgb(200, 145, 118), 0.10);
-        using var facePath = new GraphicsPath();
+            case AvatarOutfitStyle.SailorCollar:
+                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 6.5f * u, shY - 0.5f * u), new PointF(cx, shY + 7.2f * u), new PointF(cx + 6.5f * u, shY - 0.5f * u)]);
+                using (var colP = new GraphicsPath())
+                {
+                    colP.AddPolygon([new PointF(cx - 10.5f * u, shY - 0.4f * u), new PointF(cx, shY + 8.2f * u), new PointF(cx + 10.5f * u, shY - 0.4f * u), new PointF(cx + 15.2f * u, shY + 3.6f * u), new PointF(cx + 11.2f * u, shY + 9.2f * u), new PointF(cx, shY + 10.2f * u), new PointF(cx - 11.2f * u, shY + 9.2f * u), new PointF(cx - 15.2f * u, shY + 3.6f * u)]);
+                    g.FillPath(UiPaintCache.Brush(trim), colP);
+                    g.DrawPath(thinStroke, colP);
+                }
+                g.DrawLines(UiPaintCache.Pen(SwitcherPalette.BlendColor(main, Color.White, 0.25), MathF.Max(0.95f, 1.0f * u)), [new PointF(cx - 13.0f * u, shY + 3.8f * u), new PointF(cx - 10.0f * u, shY + 7.6f * u), new PointF(cx, shY + 8.5f * u), new PointF(cx + 10.0f * u, shY + 7.6f * u), new PointF(cx + 13.0f * u, shY + 3.8f * u)]);
+                DrawMiniRibbonBow(g, cx, shY + 8.4f * u, 4.6f * u, SwitcherPalette.BlendColor(main, Color.Crimson, 0.35), Color.White);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
+
+            case AvatarOutfitStyle.HighCollarCoat:
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.4f, 1.6f * u)), cx, shY + 2f * u, cx, shY + 18f * u);
+                g.DrawLine(foldPen, cx - 12f * u, shY + 3f * u, cx - 14.5f * u, shY + 13f * u);
+                g.DrawLine(foldPen, cx + 12f * u, shY + 3f * u, cx + 14.5f * u, shY + 13f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                var collar = new RectangleF(cx - 8.2f * u, shY - 3.0f * u, 16.4f * u, 6.2f * u);
+                g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.14)), collar);
+                g.DrawRectangle(stroke, collar.X, collar.Y, collar.Width, collar.Height);
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.2f, 1.3f * u)), cx, collar.Top + 0.5f * u, cx, collar.Bottom);
+                return;
+
+            case AvatarOutfitStyle.Hoodie:
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.1f, 1.25f * u), roundCap: true), cx - 3.6f * u, shY + 3.5f * u, cx - 3.8f * u, shY + 11.2f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.1f, 1.25f * u), roundCap: true), cx + 3.6f * u, shY + 3.5f * u, cx + 3.8f * u, shY + 11.2f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                g.DrawArc(UiPaintCache.Pen(trim, MathF.Max(2.6f, 3.0f * u), roundCap: true), cx - 9.8f * u, shY - 2.6f * u, 19.6f * u, 8.6f * u, 8f, 164f);
+                return;
+
+            case AvatarOutfitStyle.ShirtAndTie:
+                // Iconic Miku-grade silver-grey collared sleeveless shirt + crisp magenta/accent shoulder trim + bold necktie + tie clip!
+                var isMikuPalette = main.R > 165 && main.G > 175 && main.B > 185 && trim.G > trim.R + 40;
+                if (isMikuPalette)
+                {
+                    // Dark armhole accents on outer shoulders + magenta trim piping
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(30, 36, 48)), cx - 18.5f * u, shY + 1.5f * u, 7.5f * u, 14f * u);
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(30, 36, 48)), cx + 11.0f * u, shY + 1.5f * u, 7.5f * u, 14f * u);
+                    g.DrawArc(UiPaintCache.Pen(Color.FromArgb(236, 72, 153), MathF.Max(1.1f, 1.2f * u)), cx - 14.5f * u, shY + 0.5f * u, 6.0f * u, 15f * u, -65f, 140f);
+                    g.DrawArc(UiPaintCache.Pen(Color.FromArgb(236, 72, 153), MathF.Max(1.1f, 1.2f * u)), cx + 8.5f * u, shY + 0.5f * u, 6.0f * u, 15f * u, 105f, 140f);
+                }
+                // Shirt V-opening & folded collar flaps
+                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 5.2f * u, shY - 0.6f * u), new PointF(cx, shY + 6.4f * u), new PointF(cx + 5.2f * u, shY - 0.6f * u)]);
+                // Necktie
+                g.FillPolygon(UiPaintCache.Brush(trim), [
+                    new PointF(cx - 1.6f * u, shY + 1.2f * u),
+                    new PointF(cx + 1.6f * u, shY + 1.2f * u),
+                    new PointF(cx + 2.8f * u, shY + 11.2f * u),
+                    new PointF(cx, shY + 14.5f * u),
+                    new PointF(cx - 2.8f * u, shY + 11.2f * u)
+                ]);
+                g.DrawPolygon(thinStroke, [
+                    new PointF(cx - 1.6f * u, shY + 1.2f * u),
+                    new PointF(cx + 1.6f * u, shY + 1.2f * u),
+                    new PointF(cx + 2.8f * u, shY + 11.2f * u),
+                    new PointF(cx, shY + 14.5f * u),
+                    new PointF(cx - 2.8f * u, shY + 11.2f * u)
+                ]);
+                // Tie knot & clip
+                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(trim, Color.Black, 0.16)), [new PointF(cx - 2.1f * u, shY + 0.6f * u), new PointF(cx + 2.1f * u, shY + 0.6f * u), new PointF(cx + 1.2f * u, shY + 3.0f * u), new PointF(cx - 1.2f * u, shY + 3.0f * u)]);
+                if (isMikuPalette)
+                    g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(30, 36, 48)), cx - 2.2f * u, shY + 6.8f * u, 4.4f * u, 1.3f * u);
+                // Crisp folded collar lapels
+                foreach (var s in new[] { -1f, 1f })
+                {
+                    PointF[] flap = [new(cx + s * 4.8f * u, shY - 0.8f * u), new(cx + s * 6.8f * u, shY + 3.2f * u), new(cx + s * 1.4f * u, shY + 2.6f * u)];
+                    g.FillPolygon(UiPaintCache.Brush(Color.White), flap);
+                    g.DrawPolygon(isMikuPalette ? UiPaintCache.Pen(Color.FromArgb(236, 72, 153), MathF.Max(0.85f, 0.9f * u)) : thinStroke, flap);
+                }
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
+
+            case AvatarOutfitStyle.CozyScarf:
+                g.FillRectangle(UiPaintCache.Brush(main), cx + 4.2f * u, shY + 3.0f * u, 5.4f * u, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(trim), cx + 4.2f * u, shY + 9.2f * u, 5.4f * u, 1.8f * u);
+                g.DrawRectangle(thinStroke, cx + 4.2f * u, shY + 3.0f * u, 5.4f * u, 13f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                UiPaintCache.DrawRounded(g, Rectangle.Round(new RectangleF(cx - 11.8f * u, shY - 2.6f * u, 23.6f * u, 7.0f * u)), main, trim, Math.Max(2, (int)(3.2f * u)));
+                g.FillRectangle(UiPaintCache.Brush(trim), cx - 11.2f * u, shY + 0.2f * u, 22.4f * u, 1.5f * u);
+                return;
+
+            case AvatarOutfitStyle.PirateVest:
+                // Iconic Luffy open red cardigan coat + bare chest + X-shaped scar + 4 gold buttons + yellow waist sash!
+                g.FillPolygon(UiPaintCache.Brush(skin), [
+                    new PointF(cx - 4.4f * u, shY - 0.6f * u),
+                    new PointF(cx + 4.4f * u, shY - 0.6f * u),
+                    new PointF(cx + 5.8f * u, shY + 12.6f * u),
+                    new PointF(cx - 5.8f * u, shY + 12.6f * u)
+                ]);
+                // Iconic X-shaped chest scar
+                var scarP = UiPaintCache.Pen(Color.FromArgb(165, 168, 76, 62), MathF.Max(1.1f, 1.25f * u), roundCap: true);
+                g.DrawLine(scarP, cx - 3.1f * u, shY + 3.6f * u, cx + 3.1f * u, shY + 8.6f * u);
+                g.DrawLine(scarP, cx + 3.1f * u, shY + 3.6f * u, cx - 3.1f * u, shY + 8.6f * u);
+                // Jacket inner edges
+                g.DrawLine(thinStroke, cx - 4.4f * u, shY - 0.4f * u, cx - 5.8f * u, shY + 12.6f * u);
+                g.DrawLine(thinStroke, cx + 4.4f * u, shY - 0.4f * u, cx + 5.8f * u, shY + 12.6f * u);
+                // 4 gold buttons (2 per side)
+                for (int i = 0; i < 2; i++)
+                {
+                    var by = shY + (3.2f + i * 4.4f) * u;
+                    foreach (var s in new[] { -1f, 1f })
+                    {
+                        var bx = cx + s * (7.2f + i * 0.5f) * u;
+                        g.FillEllipse(UiPaintCache.Brush(trim), bx - 1.3f * u, by - 1.3f * u, 2.6f * u, 2.6f * u);
+                        g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(140, 110, 16), 0.7f), bx - 1.3f * u, by - 1.3f * u, 2.6f * u, 2.6f * u);
+                    }
+                }
+                // Yellow waist sash
+                g.FillRectangle(UiPaintCache.Brush(trim), cx - r, shY + 11.8f * u, r * 2f, 4.4f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(160, 120, 16), MathF.Max(0.8f, 0.85f * u)), cx - r, shY + 11.8f * u, cx + r, shY + 11.8f * u);
+                g.DrawLine(foldPen, cx - 12.5f * u, shY + 3.4f * u, cx - 14.5f * u, shY + 11.5f * u);
+                g.DrawLine(foldPen, cx + 12.5f * u, shY + 3.4f * u, cx + 14.5f * u, shY + 11.5f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
+
+            case AvatarOutfitStyle.MechaCollar:
+                var mp = UiPaintCache.Pen(trim, MathF.Max(1.6f, 1.8f * u), roundCap: true);
+                g.DrawLines(mp, [new PointF(cx - 11f * u, shY + 1.5f * u), new PointF(cx - 6f * u, shY + 6.5f * u), new PointF(cx + 6f * u, shY + 6.5f * u), new PointF(cx + 11f * u, shY + 1.5f * u)]);
+                g.FillEllipse(UiPaintCache.Brush(trim), cx - 2.2f * u, shY + 4.8f * u, 4.4f * u, 4.4f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
+
+            case AvatarOutfitStyle.RoyalCape:
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.8f, 2f * u)), cx - 7f * u, shY + 3.2f * u, cx + 7f * u, shY + 3.2f * u);
+                g.FillEllipse(UiPaintCache.Brush(trim), cx - 8.5f * u, shY + 1.4f * u, 3.6f * u, 3.6f * u);
+                g.FillEllipse(UiPaintCache.Brush(trim), cx + 4.9f * u, shY + 1.4f * u, 3.6f * u, 3.6f * u);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                return;
+
+            default:
+                DrawExtendedOutfit(g, cx, headCy, hr, r, u, shY, outfit, main, trim, skin, ink, ol);
+                g.Restore(cs);
+                g.DrawPath(stroke, torsoPath);
+                DrawExtendedOutfitCollarOverlay(g, cx, headCy, hr, r, u, shY, outfit, main, trim, skin, ink, ol);
+                return;
+        }
+    }
+
+    private static void BuildFacePath(GraphicsPath facePath, float cx, float headCy, float hr, float u, AvatarFaceShape shape)
+    {
         switch (shape)
         {
             case AvatarFaceShape.SoftOval:
-                facePath.AddEllipse(cx - hr * 0.90f, headCy - hr * 0.98f, hr * 1.80f, hr * 1.96f);
+                // Smooth anime soft oval with gentle cheek fullness and softly tapered chin (no plain egg!)
+                AddAnimeJaw(facePath, cx, headCy, hr * 0.90f, hr * 0.98f, cheekBulge: 0.94f, jawY: 0.44f, chinW: 0.34f);
                 break;
             case AvatarFaceShape.SharpAnime:
-                facePath.AddArc(cx - hr * 0.94f, headCy - hr * 0.98f, hr * 1.88f, hr * 1.50f, 180f, 180f);
-                facePath.AddBezier(new PointF(cx + hr * 0.94f, headCy - hr * 0.20f), new PointF(cx + hr * 0.92f, headCy + hr * 0.54f), new PointF(cx + hr * 0.36f, headCy + hr * 0.94f), new PointF(cx, headCy + hr * 0.98f));
-                facePath.AddBezier(new PointF(cx, headCy + hr * 0.98f), new PointF(cx - hr * 0.36f, headCy + hr * 0.94f), new PointF(cx - hr * 0.92f, headCy + hr * 0.54f), new PointF(cx - hr * 0.94f, headCy - hr * 0.20f));
-                facePath.CloseFigure();
+                // Crisp shonen jawline (Zoro, Gojo, Tanjiro, Kaito Kid)
+                AddAnimeJaw(facePath, cx, headCy, hr * 0.92f, hr * 1.00f, cheekBulge: 0.89f, jawY: 0.42f, chinW: 0.24f);
                 break;
             case AvatarFaceShape.PlumpMochi:
                 facePath.AddEllipse(cx - hr * 1.06f, headCy - hr * 0.94f, hr * 2.12f, hr * 1.92f);
                 break;
             case AvatarFaceShape.RoundChibi:
-                facePath.AddEllipse(cx - hr * 0.96f, headCy - hr * 0.94f, hr * 1.92f, hr * 1.88f);
+                // Lively anime chibi round face (Luffy, Naruto, SakuraBunny) with subtle rounded chin
+                AddAnimeJaw(facePath, cx, headCy, hr * 0.95f, hr * 0.96f, cheekBulge: 0.98f, jawY: 0.48f, chinW: 0.42f);
                 break;
             default:
                 BuildExtendedFacePath(facePath, cx, headCy, hr, u, shape);
                 break;
         }
+    }
 
+    private static void AddAnimeJaw(GraphicsPath p, float cx, float headCy, float rx, float ry, float cheekBulge, float jawY, float chinW)
+    {
+        var arcH = ry * 1.44f;
+        var joinY = headCy - ry + arcH * 0.5f;
+        p.AddArc(cx - rx, headCy - ry, rx * 2f, arcH, 180f, 180f);
+        p.AddBezier(
+            new PointF(cx + rx, joinY),
+            new PointF(cx + rx * cheekBulge, headCy + ry * jawY),
+            new PointF(cx + rx * chinW, headCy + ry * 0.95f),
+            new PointF(cx, headCy + ry * 1.00f));
+        p.AddBezier(
+            new PointF(cx, headCy + ry * 1.00f),
+            new PointF(cx - rx * chinW, headCy + ry * 0.95f),
+            new PointF(cx - rx * cheekBulge, headCy + ry * jawY),
+            new PointF(cx - rx, joinY));
+        p.CloseFigure();
+    }
+
+    private static void DrawHeadAndEars(Graphics g, float cx, float headCy, float hr, float u, AvatarFaceShape shape, GraphicsPath facePath, bool pointedElf, Color skin, Color ink, float ol)
+    {
+        var skinOl = GetSkinOutlineColor(skin, ink);
+        var stroke = UiPaintCache.Pen(skinOl, MathF.Max(0.95f, 1.12f * u * ol));
+        var earCol = SwitcherPalette.BlendColor(skin, Color.FromArgb(186, 112, 88), 0.14);
+        var earInnerPen = UiPaintCache.Pen(Color.FromArgb(115, skinOl), MathF.Max(0.65f, 0.72f * u * ol), roundCap: true);
+
+        // Ears (omitted for PlumpMochi/FluffyDango mascot balls so they stay round and pure)
+        if (shape is not (AvatarFaceShape.PlumpMochi or AvatarFaceShape.FluffyDango))
+        {
+            var er = hr * 0.21f;
+            var earY = headCy + hr * 0.08f;
+            foreach (var s in new[] { -1f, 1f })
+            {
+                var ex = cx + s * hr * 0.91f;
+                if (pointedElf)
+                {
+                    // Iconic graceful long pointed anime elf ear (Frieren!)
+                    using var ep = new GraphicsPath();
+                    ep.AddBezier(
+                        new PointF(ex - s * 1.2f * u, earY - er * 0.80f),
+                        new PointF(ex + s * er * 1.05f, earY - er * 1.15f),
+                        new PointF(ex + s * er * 2.15f, earY - er * 0.92f),
+                        new PointF(ex + s * er * 2.80f, earY - er * 0.68f));
+                    ep.AddBezier(
+                        new PointF(ex + s * er * 2.80f, earY - er * 0.68f),
+                        new PointF(ex + s * er * 1.78f, earY + er * 0.22f),
+                        new PointF(ex + s * er * 0.62f, earY + er * 0.72f),
+                        new PointF(ex - s * 0.8f * u, earY + er * 0.78f));
+                    ep.CloseFigure();
+                    g.FillPath(UiPaintCache.Brush(earCol), ep);
+                    g.DrawPath(stroke, ep);
+                    g.DrawLine(earInnerPen, ex + s * er * 0.35f, earY - er * 0.18f, ex + s * er * 1.55f, earY - er * 0.38f);
+                }
+                else
+                {
+                    g.FillEllipse(UiPaintCache.Brush(earCol), ex - er * 0.68f, earY - er * 0.95f, er * 1.36f, er * 1.90f);
+                    g.DrawEllipse(stroke, ex - er * 0.68f, earY - er * 0.95f, er * 1.36f, er * 1.90f);
+                    g.DrawArc(earInnerPen, ex - er * 0.32f, earY - er * 0.42f, er * 0.64f, er * 0.86f, s > 0 ? -65f : 115f, 130f);
+                }
+            }
+        }
+
+        var skinShade = SwitcherPalette.BlendColor(skin, Color.FromArgb(196, 132, 106), 0.12);
         using (var fg = new LinearGradientBrush(new PointF(cx, headCy - hr), new PointF(cx, headCy + hr), skin, skinShade))
             g.FillPath(fg, facePath);
         g.DrawPath(stroke, facePath);
+
+        // Subtle anime nose shadow tick on human faces (not mochi balls)
+        if (shape is not (AvatarFaceShape.PlumpMochi or AvatarFaceShape.FluffyDango))
+        {
+            var ny = headCy + hr * 0.21f;
+            var nosePen = UiPaintCache.Pen(Color.FromArgb(105, skinOl), MathF.Max(0.7f, 0.78f * u * ol), roundCap: true);
+            g.DrawLine(nosePen, cx - 0.15f * u, ny - 0.75f * u, cx + 0.35f * u, ny + 0.65f * u);
+        }
+
         DrawExtendedFaceOverlay(g, cx, headCy, hr, u, shape, skin, ink, ol);
     }
 
@@ -877,15 +1197,16 @@ internal static partial class AvatarRenderer
         {
             case AvatarEyeStyle.SharpSwordsman:
                 // Determined sharp anime eye (Zoro / shonen swordsman)
-                var shH = MathF.Max(2f, eh * 0.66f * openFactor);
+                var shH = MathF.Max(2f, eh * 0.68f * openFactor);
                 g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.54f, ey - shH / 2f, ew * 1.08f, shH);
-                var irSz = MathF.Min(ew * 0.60f, shH * 0.92f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - irSz / 2f, ey - irSz / 2f, irSz, irSz);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - irSz * 0.28f, ey - irSz * 0.32f, irSz * 0.32f, irSz * 0.32f);
-                // Sharp slanted top eyelid
-                var topP = UiPaintCache.Pen(ink, MathF.Max(1.8f, 2.1f * u * ol), roundCap: true);
-                g.DrawLine(topP, ex - ew * 0.58f, ey - shH * (side < 0 ? 0.56f : 0.34f), ex + ew * 0.58f, ey - shH * (side < 0 ? 0.34f : 0.56f));
-                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(0.85f, 0.95f * u * ol)), ex - ew * 0.44f, ey - shH * 0.35f, ew * 0.88f, shH * 0.86f, 15f, 150f);
+                var irRx = ew * 0.28f;
+                var irRy = MathF.Min(ew * 0.30f, shH * 0.45f);
+                DrawAnimeIris(g, ex, ey, irRx, irRy, iris, ink, u, drawSmallSpark: true);
+                // Sharp slanted top eyelid + crisp double-lid crease
+                var topP = UiPaintCache.Pen(ink, MathF.Max(1.8f, 2.05f * u * ol), roundCap: true);
+                g.DrawLine(topP, ex - side * ew * 0.54f, ey - shH * 0.32f, ex + side * ew * 0.58f, ey - shH * 0.56f);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(100, ink), MathF.Max(0.65f, 0.72f * u), roundCap: true), ex - side * ew * 0.36f, ey - shH * 0.58f, ex + side * ew * 0.38f, ey - shH * 0.74f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(165, ink), MathF.Max(0.8f, 0.9f * u * ol)), ex - ew * 0.44f, ey - shH * 0.32f, ew * 0.88f, shH * 0.84f, 15f, 150f);
                 break;
 
             case AvatarEyeStyle.HappyCrescent:
@@ -901,22 +1222,19 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.StarryBig:
-                var bh = MathF.Max(2f, eh * 1.12f * openFactor);
+                var bh = MathF.Max(2f, eh * 1.14f * openFactor);
                 g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.56f, ey - bh / 2f, ew * 1.12f, bh);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - ew * 0.44f, ey - bh * 0.44f, ew * 0.88f, bh * 0.88f);
-                g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(iris, Color.Black, 0.45)), ex - ew * 0.20f, ey - bh * 0.18f, ew * 0.40f, bh * 0.36f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.30f, ey - bh * 0.32f, ew * 0.30f, bh * 0.26f);
+                DrawAnimeIris(g, ex, ey, ew * 0.43f, bh * 0.44f, iris, ink, u, drawSmallSpark: false);
                 DrawFourStar(g, ex + ew * 0.14f, ey + bh * 0.16f, ew * 0.22f, Color.White);
-                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.8f, 2.0f * u * ol), roundCap: true), ex - ew * 0.58f, ey - bh * 0.52f, ew * 1.16f, bh * 0.90f, 195f, 150f);
+                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.85f, 2.1f * u * ol), roundCap: true), ex - ew * 0.58f, ey - bh * 0.52f, ew * 1.16f, bh * 0.88f, 194f, 152f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(95, ink), MathF.Max(0.65f, 0.7f * u)), ex - ew * 0.42f, ey - bh * 0.68f, ew * 0.84f, bh * 0.52f, 205f, 130f);
                 break;
 
             case AvatarEyeStyle.TsundereCat:
                 var th = MathF.Max(2f, eh * 0.88f * openFactor);
                 g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.54f, ey - th / 2f, ew * 1.08f, th);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - ew * 0.34f, ey - th * 0.42f, ew * 0.68f, th * 0.84f);
-                g.FillEllipse(UiPaintCache.Brush(ink), ex - ew * 0.10f, ey - th * 0.30f, ew * 0.20f, th * 0.60f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.24f, ey - th * 0.26f, ew * 0.24f, ew * 0.24f);
-                g.DrawLine(UiPaintCache.Pen(ink, MathF.Max(1.8f, 2.0f * u * ol), roundCap: true), ex - ew * 0.52f, ey - th * 0.32f, ex + side * ew * 0.64f, ey - th * 0.58f);
+                DrawAnimeIris(g, ex, ey, ew * 0.34f, th * 0.42f, iris, ink, u, slitPupil: true);
+                g.DrawLine(UiPaintCache.Pen(ink, MathF.Max(1.8f, 2.0f * u * ol), roundCap: true), ex - side * ew * 0.52f, ey - th * 0.30f, ex + side * ew * 0.64f, ey - th * 0.56f);
                 break;
 
             case AvatarEyeStyle.CuteDot:
@@ -926,10 +1244,10 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.GentleCurve:
-                var gh = MathF.Max(2f, eh * 0.92f * openFactor);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - ew * 0.42f, ey - gh * 0.42f, ew * 0.84f, gh * 0.84f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.22f, ey - gh * 0.28f, ew * 0.28f, ew * 0.28f);
-                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.5f, 1.7f * u * ol), roundCap: true), ex - ew * 0.54f, ey - gh * 0.48f, ew * 1.08f, gh * 0.85f, side < 0 ? 185f : 200f, 155f);
+                var gh = MathF.Max(2f, eh * 0.94f * openFactor);
+                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.52f, ey - gh / 2f, ew * 1.04f, gh);
+                DrawAnimeIris(g, ex, ey, ew * 0.40f, gh * 0.42f, iris, ink, u);
+                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.55f, 1.75f * u * ol), roundCap: true), ex - ew * 0.54f, ey - gh * 0.48f, ew * 1.08f, gh * 0.85f, side < 0 ? 185f : 200f, 155f);
                 break;
 
             case AvatarEyeStyle.HeartPupil:
@@ -959,9 +1277,12 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.FierceWhite:
-                var fh = MathF.Max(2f, eh * 0.58f * openFactor);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.52f, ey - fh / 2f, ew * 1.04f, fh);
-                g.DrawEllipse(UiPaintCache.Pen(ink, MathF.Max(1.4f, 1.5f * u * ol)), ex - ew * 0.52f, ey - fh / 2f, ew * 1.04f, fh);
+                // Fierce sharp anime eye (e.g. Nezha vivid red-gold slit iris with crisp angled liner)
+                var fh = MathF.Max(2f, eh * 0.72f * openFactor);
+                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.54f, ey - fh / 2f, ew * 1.08f, fh);
+                DrawAnimeIris(g, ex, ey, ew * 0.30f, fh * 0.44f, iris, ink, u, slitPupil: true);
+                g.DrawLine(UiPaintCache.Pen(ink, MathF.Max(1.85f, 2.1f * u * ol), roundCap: true), ex - side * ew * 0.54f, ey - fh * 0.22f, ex + side * ew * 0.62f, ey - fh * 0.56f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(160, 127, 29, 29), MathF.Max(0.95f, 1.05f * u)), ex - ew * 0.48f, ey - fh * 0.26f, ew * 0.96f, fh * 0.80f, 15f, 150f);
                 break;
 
             case AvatarEyeStyle.CrossStar:
@@ -971,18 +1292,62 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.SparkleRound:
-                var rh = MathF.Max(2f, eh * 0.96f * openFactor);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.52f, ey - rh / 2f, ew * 1.04f, rh);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - ew * 0.42f, ey - rh * 0.44f, ew * 0.84f, rh * 0.88f);
-                g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(iris, Color.Black, 0.55)), ex - ew * 0.20f, ey - rh * 0.20f, ew * 0.40f, rh * 0.40f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.28f, ey - rh * 0.30f, ew * 0.28f, ew * 0.28f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex + ew * 0.12f, ey + rh * 0.14f, ew * 0.14f, ew * 0.14f);
-                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.6f, 1.85f * u * ol), roundCap: true), ex - ew * 0.54f, ey - rh * 0.50f, ew * 1.08f, rh * 0.88f, 195f, 150f);
+                var rh = MathF.Max(2f, eh * 1.02f * openFactor);
+                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.54f, ey - rh / 2f, ew * 1.08f, rh);
+                // Detect soft pink (Nezuko) for extra luminous pink-to-pale-pink gradient!
+                DrawAnimeIris(g, ex, ey, ew * 0.42f, rh * 0.44f, iris, ink, u);
+                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.75f, 1.98f * u * ol), roundCap: true), ex - ew * 0.56f, ey - rh * 0.50f, ew * 1.12f, rh * 0.86f, 194f, 152f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(90, ink), MathF.Max(0.65f, 0.7f * u)), ex - ew * 0.40f, ey - rh * 0.66f, ew * 0.80f, rh * 0.48f, 205f, 130f);
                 break;
 
             default:
                 DrawExtendedSingleEye(g, ex, ey, side, ew, eh, openFactor, hr, u, style, iris, ink, scale, ol);
                 break;
+        }
+    }
+
+    private static void DrawAnimeIris(Graphics g, float ex, float ey, float rx, float ry, Color iris, Color ink, float u, bool slitPupil = false, bool drawSmallSpark = true)
+    {
+        if (rx < 0.8f || ry < 0.8f) return;
+        var rect = new RectangleF(ex - rx, ey - ry, rx * 2f, ry * 2f);
+        var topCol = SwitcherPalette.BlendColor(iris, Color.FromArgb(14, 16, 28), 0.42);
+        var botCol = SwitcherPalette.BlendColor(iris, Color.White, 0.44);
+        using (var grad = new LinearGradientBrush(new PointF(ex, rect.Top), new PointF(ex, rect.Bottom), topCol, botCol))
+        {
+            grad.InterpolationColors = new ColorBlend
+            {
+                Colors = [topCol, iris, botCol],
+                Positions = [0f, 0.52f, 1f]
+            };
+            g.FillEllipse(grad, rect);
+        }
+        // Luminous lower crescent reflection
+        var glowCol = Color.FromArgb(145, SwitcherPalette.BlendColor(iris, Color.White, 0.72));
+        g.FillEllipse(UiPaintCache.Brush(glowCol), ex - rx * 0.64f, ey + ry * 0.14f, rx * 1.28f, ry * 0.64f);
+        // Subtle outer iris rim
+        g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(150, SwitcherPalette.BlendColor(iris, Color.Black, 0.55)), MathF.Max(0.55f, 0.62f * u)), rect);
+        // Pupil
+        var pupilCol = SwitcherPalette.BlendColor(iris, Color.Black, 0.72);
+        if (slitPupil)
+            g.FillEllipse(UiPaintCache.Brush(pupilCol), ex - rx * 0.18f, ey - ry * 0.60f, rx * 0.36f, ry * 1.18f);
+        else
+            g.FillEllipse(UiPaintCache.Brush(pupilCol), ex - rx * 0.42f, ey - ry * 0.40f, rx * 0.84f, ry * 0.80f);
+        // Upper eyelid cast shadow
+        using (var ip = new GraphicsPath())
+        {
+            ip.AddEllipse(rect);
+            var st = g.Save();
+            g.SetClip(ip, CombineMode.Intersect);
+            g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(68, 15, 18, 36)), rect.Left, rect.Top, rect.Width, rect.Height * 0.34f);
+            g.Restore(st);
+        }
+        // Dual asymmetric glossy catchlights
+        var hiSz = MathF.Min(rx, ry) * 0.62f;
+        g.FillEllipse(UiPaintCache.Brush(Color.White), ex - rx * 0.58f, ey - ry * 0.64f, hiSz * 1.10f, hiSz * 0.92f);
+        if (drawSmallSpark)
+        {
+            var smSz = MathF.Min(rx, ry) * 0.28f;
+            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(235, Color.White)), ex + rx * 0.24f, ey + ry * 0.24f, smSz, smSz);
         }
     }
 
@@ -1196,10 +1561,14 @@ internal static partial class AvatarRenderer
             case AvatarMouthStyle.HappyOpen:
                 using (var hp = new GraphicsPath())
                 {
-                    hp.AddArc(cx - w * 0.55f, my - 2.6f * u * scale, w * 1.10f, 6.8f * u * scale, 0f, 180f);
+                    hp.AddArc(cx - w * 0.62f, my - 2.6f * u * scale, w * 1.24f, 7.0f * u * scale, 0f, 180f);
                     hp.CloseFigure();
-                    g.FillPath(UiPaintCache.Brush(Color.FromArgb(215, 72, 92)), hp);
-                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(255, 148, 168)), cx - w * 0.30f, my + 1.6f * u * scale, w * 0.60f, 2.2f * u * scale);
+                    g.FillPath(UiPaintCache.Brush(Color.FromArgb(208, 62, 82)), hp);
+                    var stMouth = g.Save();
+                    g.SetClip(hp, CombineMode.Intersect);
+                    g.FillRectangle(UiPaintCache.Brush(Color.White), cx - w * 0.58f, my + 0.5f * u, w * 1.16f, 1.35f * u * scale);
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(255, 148, 168)), cx - w * 0.34f, my + 2.2f * u * scale, w * 0.68f, 2.2f * u * scale);
+                    g.Restore(stMouth);
                     g.DrawPath(p, hp);
                 }
                 break;
@@ -1269,7 +1638,6 @@ internal static partial class AvatarRenderer
     private static void DrawFrontHair(Graphics g, float cx, float headCy, float hr, float u, AvatarFrontHairStyle style, Color hair, Color hi, Color ink, float ol, float offY)
     {
         var br = UiPaintCache.Brush(hair);
-        var pen = UiPaintCache.Pen(Color.FromArgb(185, ink), MathF.Max(0.95f, 1.05f * u * ol), roundCap: true);
         var topY = headCy - hr * 1.08f + offY;
         var browY = headCy - hr * 0.26f + offY;
 
@@ -1277,60 +1645,74 @@ internal static partial class AvatarRenderer
         switch (style)
         {
             case AvatarFrontHairStyle.SpikyShort:
-                // Iconic Zoro short spiky moss-green hair (dynamic layered spikes!)
+                // Iconic Zoro short spiky moss-green hair (tall crown spikes visible even with forehead bandana!)
                 p.AddPolygon([
                     new PointF(cx - hr * 1.04f, headCy - hr * 0.08f + offY),
-                    new PointF(cx - hr * 1.14f, headCy - hr * 0.56f + offY),
-                    new PointF(cx - hr * 0.86f, topY - hr * 0.14f),
-                    new PointF(cx - hr * 0.58f, topY - hr * 0.04f),
-                    new PointF(cx - hr * 0.34f, topY - hr * 0.24f),
-                    new PointF(cx - hr * 0.06f, topY - hr * 0.06f),
-                    new PointF(cx + hr * 0.16f, topY - hr * 0.26f),
-                    new PointF(cx + hr * 0.42f, topY - hr * 0.04f),
-                    new PointF(cx + hr * 0.72f, topY - hr * 0.18f),
-                    new PointF(cx + hr * 1.12f, headCy - hr * 0.56f + offY),
+                    new PointF(cx - hr * 1.18f, headCy - hr * 0.54f + offY),
+                    new PointF(cx - hr * 0.90f, topY - hr * 0.24f),
+                    new PointF(cx - hr * 0.60f, topY - hr * 0.06f),
+                    new PointF(cx - hr * 0.36f, topY - hr * 0.36f),
+                    new PointF(cx - hr * 0.06f, topY - hr * 0.08f),
+                    new PointF(cx + hr * 0.18f, topY - hr * 0.38f),
+                    new PointF(cx + hr * 0.44f, topY - hr * 0.06f),
+                    new PointF(cx + hr * 0.78f, topY - hr * 0.28f),
+                    new PointF(cx + hr * 1.16f, headCy - hr * 0.54f + offY),
                     new PointF(cx + hr * 1.04f, headCy - hr * 0.08f + offY),
-                    new PointF(cx + hr * 0.74f, browY - hr * 0.04f),
-                    new PointF(cx + hr * 0.46f, browY - hr * 0.18f),
-                    new PointF(cx + hr * 0.18f, browY + hr * 0.04f),
-                    new PointF(cx - hr * 0.06f, browY - hr * 0.16f),
-                    new PointF(cx - hr * 0.34f, browY + hr * 0.04f),
-                    new PointF(cx - hr * 0.64f, browY - hr * 0.16f),
-                    new PointF(cx - hr * 0.86f, browY + hr * 0.02f)
+                    new PointF(cx + hr * 0.78f, browY - hr * 0.02f),
+                    new PointF(cx + hr * 0.48f, browY - hr * 0.20f),
+                    new PointF(cx + hr * 0.20f, browY + hr * 0.02f),
+                    new PointF(cx - hr * 0.08f, browY - hr * 0.18f),
+                    new PointF(cx - hr * 0.38f, browY + hr * 0.02f),
+                    new PointF(cx - hr * 0.68f, browY - hr * 0.18f),
+                    new PointF(cx - hr * 0.88f, browY)
                 ]);
                 break;
 
             case AvatarFrontHairStyle.SuperSpiky:
+                // Iconic Gojo tall fluffy upward-swept white anime spikes (cleanly framed inside orb!)
                 p.AddPolygon([
-                    new PointF(cx - hr * 1.02f, headCy - hr * 0.10f + offY),
-                    new PointF(cx - hr * 1.24f, topY + hr * 0.20f),
-                    new PointF(cx - hr * 0.78f, topY - hr * 0.34f),
-                    new PointF(cx - hr * 0.40f, topY - hr * 0.05f),
-                    new PointF(cx, topY - hr * 0.44f),
-                    new PointF(cx + hr * 0.40f, topY - hr * 0.05f),
-                    new PointF(cx + hr * 0.82f, topY - hr * 0.32f),
-                    new PointF(cx + hr * 1.24f, topY + hr * 0.20f),
-                    new PointF(cx + hr * 1.02f, headCy - hr * 0.10f + offY),
-                    new PointF(cx + hr * 0.58f, browY - hr * 0.14f),
-                    new PointF(cx + hr * 0.20f, browY + hr * 0.08f),
-                    new PointF(cx - hr * 0.16f, browY - hr * 0.12f),
-                    new PointF(cx - hr * 0.56f, browY + hr * 0.06f)
+                    new PointF(cx - hr * 1.02f, headCy - hr * 0.08f + offY),
+                    new PointF(cx - hr * 1.24f, topY + hr * 0.28f),
+                    new PointF(cx - hr * 0.96f, topY + hr * 0.02f),
+                    new PointF(cx - hr * 0.86f, topY - hr * 0.32f),
+                    new PointF(cx - hr * 0.54f, topY - hr * 0.06f),
+                    new PointF(cx - hr * 0.32f, topY - hr * 0.42f),
+                    new PointF(cx - hr * 0.06f, topY - hr * 0.12f),
+                    new PointF(cx + hr * 0.14f, topY - hr * 0.45f),
+                    new PointF(cx + hr * 0.40f, topY - hr * 0.12f),
+                    new PointF(cx + hr * 0.68f, topY - hr * 0.36f),
+                    new PointF(cx + hr * 0.86f, topY - hr * 0.04f),
+                    new PointF(cx + hr * 1.22f, topY + hr * 0.24f),
+                    new PointF(cx + hr * 1.02f, headCy - hr * 0.08f + offY),
+                    new PointF(cx + hr * 0.64f, browY - hr * 0.18f),
+                    new PointF(cx + hr * 0.26f, browY - hr * 0.02f),
+                    new PointF(cx - hr * 0.04f, browY - hr * 0.20f),
+                    new PointF(cx - hr * 0.36f, browY - hr * 0.02f),
+                    new PointF(cx - hr * 0.72f, browY - hr * 0.18f)
                 ]);
                 break;
 
             case AvatarFrontHairStyle.BluntBangs:
-                p.AddArc(cx - hr * 1.04f, topY, hr * 2.08f, hr * 1.65f, 180f, 180f);
-                p.AddLine(cx + hr * 1.04f, browY + hr * 0.06f, cx - hr * 1.04f, browY + hr * 0.06f);
+                p.AddArc(cx - hr * 1.06f, topY, hr * 2.12f, hr * 1.66f, 180f, 180f);
+                p.AddBezier(new PointF(cx + hr * 1.06f, topY + hr * 0.83f), new PointF(cx + hr * 1.06f, headCy + hr * 0.22f + offY), new PointF(cx + hr * 0.92f, headCy + hr * 0.36f + offY), new PointF(cx + hr * 0.78f, browY + hr * 0.08f));
+                p.AddLine(cx + hr * 0.78f, browY + hr * 0.08f, cx + hr * 0.28f, browY + hr * 0.06f);
+                p.AddLine(cx + hr * 0.28f, browY + hr * 0.06f, cx + hr * 0.18f, browY - hr * 0.06f);
+                p.AddLine(cx + hr * 0.18f, browY - hr * 0.06f, cx + hr * 0.08f, browY + hr * 0.06f);
+                p.AddLine(cx + hr * 0.08f, browY + hr * 0.06f, cx - hr * 0.26f, browY + hr * 0.06f);
+                p.AddLine(cx - hr * 0.26f, browY + hr * 0.06f, cx - hr * 0.36f, browY - hr * 0.05f);
+                p.AddLine(cx - hr * 0.36f, browY - hr * 0.05f, cx - hr * 0.44f, browY + hr * 0.06f);
+                p.AddLine(cx - hr * 0.44f, browY + hr * 0.06f, cx - hr * 0.78f, browY + hr * 0.08f);
+                p.AddBezier(new PointF(cx - hr * 0.78f, browY + hr * 0.08f), new PointF(cx - hr * 0.92f, headCy + hr * 0.36f + offY), new PointF(cx - hr * 1.06f, headCy + hr * 0.22f + offY), new PointF(cx - hr * 1.06f, topY + hr * 0.83f));
                 p.CloseFigure();
                 break;
 
             case AvatarFrontHairStyle.CenterPart:
             case AvatarFrontHairStyle.CurtainAir:
-                p.AddArc(cx - hr * 1.04f, topY, hr * 2.08f, hr * 1.72f, 180f, 180f);
-                p.AddLine(cx + hr * 1.04f, headCy + hr * 0.12f + offY, cx + hr * 0.48f, browY + hr * 0.08f);
-                p.AddLine(cx + hr * 0.48f, browY + hr * 0.08f, cx, topY + hr * 0.34f);
-                p.AddLine(cx, topY + hr * 0.34f, cx - hr * 0.48f, browY + hr * 0.08f);
-                p.AddLine(cx - hr * 0.48f, browY + hr * 0.08f, cx - hr * 1.04f, headCy + hr * 0.12f + offY);
+                p.AddArc(cx - hr * 1.06f, topY, hr * 2.12f, hr * 1.72f, 180f, 180f);
+                p.AddBezier(new PointF(cx + hr * 1.06f, topY + hr * 0.86f), new PointF(cx + hr * 1.08f, headCy + hr * 0.28f + offY), new PointF(cx + hr * 0.88f, headCy + hr * 0.48f + offY), new PointF(cx + hr * 0.72f, headCy + hr * 0.26f + offY));
+                p.AddBezier(new PointF(cx + hr * 0.72f, headCy + hr * 0.26f + offY), new PointF(cx + hr * 0.56f, browY + hr * 0.04f), new PointF(cx + hr * 0.24f, topY + hr * 0.46f), new PointF(cx, topY + hr * 0.32f));
+                p.AddBezier(new PointF(cx, topY + hr * 0.32f), new PointF(cx - hr * 0.24f, topY + hr * 0.46f), new PointF(cx - hr * 0.56f, browY + hr * 0.04f), new PointF(cx - hr * 0.72f, headCy + hr * 0.26f + offY));
+                p.AddBezier(new PointF(cx - hr * 0.72f, headCy + hr * 0.26f + offY), new PointF(cx - hr * 0.88f, headCy + hr * 0.48f + offY), new PointF(cx - hr * 1.08f, headCy + hr * 0.28f + offY), new PointF(cx - hr * 1.06f, topY + hr * 0.86f));
                 p.CloseFigure();
                 break;
 
@@ -1353,9 +1735,25 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarFrontHairStyle.SlickBack:
-                p.AddArc(cx - hr * 1.02f, topY - hr * 0.08f, hr * 2.04f, hr * 1.50f, 185f, 170f);
-                p.AddBezier(new PointF(cx + hr * 1.00f, headCy - hr * 0.30f + offY), new PointF(cx + hr * 0.42f, topY + hr * 0.36f), new PointF(cx - hr * 0.42f, topY + hr * 0.36f), new PointF(cx - hr * 1.00f, headCy - hr * 0.30f + offY));
-                p.CloseFigure();
+                // Swept-back spiky anime crown (Sukuna!) exposing full forehead for curse markings
+                p.AddPolygon([
+                    new PointF(cx - hr * 1.02f, headCy - hr * 0.18f + offY),
+                    new PointF(cx - hr * 1.18f, topY + hr * 0.32f),
+                    new PointF(cx - hr * 0.86f, topY - hr * 0.22f),
+                    new PointF(cx - hr * 0.56f, topY + hr * 0.02f),
+                    new PointF(cx - hr * 0.28f, topY - hr * 0.34f),
+                    new PointF(cx, topY - hr * 0.08f),
+                    new PointF(cx + hr * 0.28f, topY - hr * 0.34f),
+                    new PointF(cx + hr * 0.56f, topY + hr * 0.02f),
+                    new PointF(cx + hr * 0.86f, topY - hr * 0.22f),
+                    new PointF(cx + hr * 1.18f, topY + hr * 0.32f),
+                    new PointF(cx + hr * 1.02f, headCy - hr * 0.18f + offY),
+                    new PointF(cx + hr * 0.78f, headCy - hr * 0.48f + offY),
+                    new PointF(cx + hr * 0.36f, topY + hr * 0.36f),
+                    new PointF(cx, topY + hr * 0.28f),
+                    new PointF(cx - hr * 0.36f, topY + hr * 0.36f),
+                    new PointF(cx - hr * 0.78f, headCy - hr * 0.48f + offY)
+                ]);
                 break;
 
             case AvatarFrontHairStyle.FluffyCurly:
@@ -1369,17 +1767,22 @@ internal static partial class AvatarRenderer
             case AvatarFrontHairStyle.WolfMullet:
             case AvatarFrontHairStyle.TwinTufts:
             case AvatarFrontHairStyle.LightningStreak:
+                // Single unified closed path (eliminates straight horizontal seam!) with airy parted center
                 p.AddArc(cx - hr * 1.06f, topY, hr * 2.12f, hr * 1.72f, 180f, 180f);
-                p.AddPolygon([
-                    new PointF(cx + hr * 1.06f, headCy - hr * 0.02f + offY),
-                    new PointF(cx + hr * 0.76f, browY + hr * 0.14f),
-                    new PointF(cx + hr * 0.48f, browY - hr * 0.12f),
-                    new PointF(cx + hr * 0.18f, browY + hr * 0.18f),
-                    new PointF(cx - hr * 0.08f, browY - hr * 0.10f),
-                    new PointF(cx - hr * 0.42f, browY + hr * 0.16f),
-                    new PointF(cx - hr * 0.72f, browY - hr * 0.08f),
-                    new PointF(cx - hr * 1.06f, headCy - hr * 0.02f + offY)
+                p.AddLines([
+                    new PointF(cx + hr * 1.06f, topY + hr * 0.86f),
+                    new PointF(cx + hr * 0.96f, headCy + hr * 0.06f + offY),
+                    new PointF(cx + hr * 0.72f, browY + hr * 0.10f),
+                    new PointF(cx + hr * 0.48f, browY - hr * 0.22f),
+                    new PointF(cx + hr * 0.26f, browY + hr * 0.02f),
+                    new PointF(cx, browY - hr * 0.34f),
+                    new PointF(cx - hr * 0.26f, browY + hr * 0.02f),
+                    new PointF(cx - hr * 0.48f, browY - hr * 0.22f),
+                    new PointF(cx - hr * 0.72f, browY + hr * 0.10f),
+                    new PointF(cx - hr * 0.96f, headCy + hr * 0.06f + offY),
+                    new PointF(cx - hr * 1.06f, topY + hr * 0.86f)
                 ]);
+                p.CloseFigure();
                 break;
 
             default:
@@ -1387,12 +1790,7 @@ internal static partial class AvatarRenderer
                 return;
         }
 
-        g.FillPath(br, p);
-        g.DrawPath(pen, p);
-
-        // Anime hair glossy highlight band
-        var hiPen = UiPaintCache.Pen(Color.FromArgb(135, hi), MathF.Max(1.6f, 2.0f * u), roundCap: true);
-        g.DrawArc(hiPen, cx - hr * 0.62f, topY + hr * 0.24f, hr * 1.24f, hr * 0.52f, 200f, 140f);
+        DrawHairCrownFill(g, cx, topY, browY, hr, hair, hi, ink, u, ol, p);
 
         // Extra cute ahoge / twin tufts / lightning streak
         if (style == AvatarFrontHairStyle.AhogeShort)
@@ -1416,9 +1814,30 @@ internal static partial class AvatarRenderer
         switch (style)
         {
             case AvatarEyewearStyle.FullBlindfold:
-                var bf = new RectangleF(cx - hr * 1.05f, eyeY - 5.0f * u, hr * 2.10f, 9.8f * u);
-                g.FillRectangle(UiPaintCache.Brush(col), bf);
-                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(65, Color.White), MathF.Max(0.9f, 1f * u)), bf.Left, bf.Top + 1.8f * u, bf.Right, bf.Top + 1.8f * u);
+                // Curved fitted black cloth blindfold (Gojo!) with subtle fabric sheen & fold lines
+                using (var bfp = new GraphicsPath())
+                {
+                    bfp.AddBezier(
+                        new PointF(cx - hr * 1.06f, eyeY - 4.4f * u),
+                        new PointF(cx - hr * 0.38f, eyeY - 5.4f * u),
+                        new PointF(cx + hr * 0.38f, eyeY - 5.4f * u),
+                        new PointF(cx + hr * 1.06f, eyeY - 4.4f * u));
+                    bfp.AddLine(cx + hr * 1.06f, eyeY - 4.4f * u, cx + hr * 1.04f, eyeY + 4.0f * u);
+                    bfp.AddBezier(
+                        new PointF(cx + hr * 1.04f, eyeY + 4.0f * u),
+                        new PointF(cx + hr * 0.38f, eyeY + 5.0f * u),
+                        new PointF(cx - hr * 0.38f, eyeY + 5.0f * u),
+                        new PointF(cx - hr * 1.04f, eyeY + 4.0f * u));
+                    bfp.CloseFigure();
+                    using var bfg = new LinearGradientBrush(new PointF(cx, eyeY - 5.5f * u), new PointF(cx, eyeY + 5.0f * u),
+                        SwitcherPalette.BlendColor(col, Color.White, 0.14), SwitcherPalette.BlendColor(col, Color.Black, 0.22));
+                    g.FillPath(bfg, bfp);
+                    g.DrawPath(UiPaintCache.Pen(Color.FromArgb(200, 10, 12, 20), MathF.Max(0.85f, 0.9f * u)), bfp);
+                }
+                g.DrawBezier(UiPaintCache.Pen(Color.FromArgb(60, Color.White), MathF.Max(0.85f, 0.95f * u), roundCap: true),
+                    new PointF(cx - hr * 0.72f, eyeY - 2.6f * u), new PointF(cx - hr * 0.15f, eyeY - 3.3f * u), new PointF(cx + hr * 0.25f, eyeY - 3.2f * u), new PointF(cx + hr * 0.68f, eyeY - 2.5f * u));
+                g.DrawBezier(UiPaintCache.Pen(Color.FromArgb(40, Color.White), MathF.Max(0.7f, 0.75f * u), roundCap: true),
+                    new PointF(cx - hr * 0.56f, eyeY + 1.8f * u), new PointF(cx, eyeY + 2.4f * u), new PointF(cx + hr * 0.22f, eyeY + 2.2f * u), new PointF(cx + hr * 0.52f, eyeY + 1.5f * u));
                 break;
 
             case AvatarEyewearStyle.LeftEyePatch:
@@ -1487,18 +1906,28 @@ internal static partial class AvatarRenderer
         switch (hg)
         {
             case AvatarHeadgearStyle.ForeheadBandana:
-                // Iconic Zoro dark bandana wrapped snugly across the forehead/crown!
-                var by = headCy - hr * 1.05f + offY;
+                // Iconic Zoro dark bandana wrapped snugly across the forehead, leaving his spiky moss-green top hair peeking above!
+                var by = headCy - hr * 0.92f + offY;
                 using (var bp = new GraphicsPath())
                 {
-                    bp.AddArc(cx - hr * 1.08f, by, hr * 2.16f, hr * 1.38f, 185f, 170f);
-                    bp.AddBezier(new PointF(cx + hr * 1.06f, headCy - hr * 0.34f + offY), new PointF(cx + hr * 0.35f, headCy - hr * 0.46f + offY), new PointF(cx - hr * 0.35f, headCy - hr * 0.46f + offY), new PointF(cx - hr * 1.06f, headCy - hr * 0.34f + offY));
+                    bp.AddBezier(
+                        new PointF(cx - hr * 1.06f, headCy - hr * 0.44f + offY),
+                        new PointF(cx - hr * 0.36f, by + hr * 0.04f),
+                        new PointF(cx + hr * 0.36f, by + hr * 0.04f),
+                        new PointF(cx + hr * 1.06f, headCy - hr * 0.44f + offY));
+                    bp.AddLine(cx + hr * 1.06f, headCy - hr * 0.44f + offY, cx + hr * 1.06f, headCy - hr * 0.32f + offY);
+                    bp.AddBezier(
+                        new PointF(cx + hr * 1.06f, headCy - hr * 0.32f + offY),
+                        new PointF(cx + hr * 0.35f, headCy - hr * 0.46f + offY),
+                        new PointF(cx - hr * 0.35f, headCy - hr * 0.46f + offY),
+                        new PointF(cx - hr * 1.06f, headCy - hr * 0.32f + offY));
                     bp.CloseFigure();
-                    g.FillPath(UiPaintCache.Brush(main), bp);
-                    g.DrawPath(UiPaintCache.Pen(Color.FromArgb(190, ink), MathF.Max(0.95f, 1.05f * u * ol)), bp);
+                    using var bg = new LinearGradientBrush(new PointF(cx, by), new PointF(cx, headCy - hr * 0.30f + offY),
+                        SwitcherPalette.BlendColor(main, Color.White, 0.10), SwitcherPalette.BlendColor(main, Color.Black, 0.20));
+                    g.FillPath(bg, bp);
+                    g.DrawPath(UiPaintCache.Pen(Color.FromArgb(200, ink), MathF.Max(0.9f, 1.0f * u * ol)), bp);
                 }
-                // Subtle cloth fold highlights on bandana
-                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(95, trim), MathF.Max(1.0f, 1.15f * u), roundCap: true), cx - hr * 0.78f, by + hr * 0.30f, hr * 1.56f, hr * 0.38f, 195f, 150f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(95, trim), MathF.Max(0.95f, 1.05f * u), roundCap: true), cx - hr * 0.72f, by + hr * 0.22f, hr * 1.44f, hr * 0.30f, 195f, 150f);
                 break;
 
             case AvatarHeadgearStyle.HeadGoggles:
@@ -1535,9 +1964,9 @@ internal static partial class AvatarRenderer
         switch (hg)
         {
             case AvatarHeadgearStyle.ForeheadBandana:
-                // Fluttering bandana knot & twin tails peeking cleanly off the left side!
-                var kx = cx - r * 0.90f;
-                var ky = headCy - hr * 0.44f + offY;
+                // Fluttering bandana knot & twin tails aligned with the forehead bandana band!
+                var kx = cx - r * 0.82f;
+                var ky = headCy - hr * 0.48f + offY;
                 g.FillEllipse(UiPaintCache.Brush(main), kx - 2.6f * u, ky - 2.2f * u, 5.2f * u, 4.4f * u);
                 using (var t1 = new GraphicsPath())
                 {
@@ -1550,22 +1979,39 @@ internal static partial class AvatarRenderer
 
             case AvatarHeadgearStyle.StrawHat:
                 var sy = cyOfHat(headCy, hr, offY, lift);
-                var brim = new RectangleF(cx - r * 1.18f, sy + 2.5f * u, r * 2.36f, 8.8f * u);
-                g.FillEllipse(UiPaintCache.Brush(main), brim);
+                var brim = new RectangleF(cx - r * 1.12f, sy + 2.0f * u, r * 2.24f, 8.2f * u);
+                var hatShade = SwitcherPalette.BlendColor(main, Color.FromArgb(148, 92, 20), 0.28);
+                using (var bg = new LinearGradientBrush(new PointF(cx, brim.Top), new PointF(cx, brim.Bottom), main, hatShade))
+                    g.FillEllipse(bg, brim);
                 g.DrawEllipse(stroke, brim);
-                var dome = new RectangleF(cx - r * 0.68f, sy - 7.5f * u, r * 1.36f, 13.5f * u);
-                g.FillPie(UiPaintCache.Brush(main), dome.X, dome.Y, dome.Width, dome.Height, 180f, 180f);
+                // Dome with warm shading & subtle woven straw lines
+                var dome = new RectangleF(cx - r * 0.62f, sy - 7.8f * u, r * 1.24f, 13.8f * u);
+                using (var dg = new LinearGradientBrush(new PointF(cx, dome.Top), new PointF(cx, dome.Bottom), SwitcherPalette.BlendColor(main, Color.White, 0.16), hatShade))
+                    g.FillPie(dg, dome.X, dome.Y, dome.Width, dome.Height, 180f, 180f);
+                var weavePen = UiPaintCache.Pen(Color.FromArgb(72, 138, 82, 16), MathF.Max(0.65f, 0.7f * u));
+                g.DrawArc(weavePen, cx - r * 0.44f, sy - 7.4f * u, r * 0.88f, 11.5f * u, 190f, 160f);
+                g.DrawArc(weavePen, cx - r * 0.22f, sy - 7.6f * u, r * 0.44f, 11.2f * u, 195f, 150f);
                 g.DrawArc(stroke, dome, 180f, 180f);
-                // Iconic red ribbon band
-                g.FillRectangle(UiPaintCache.Brush(trim), cx - r * 0.66f, sy + 0.4f * u, r * 1.32f, 3.2f * u);
+                // Iconic red ribbon band with slight curve
+                using (var rp = new GraphicsPath())
+                {
+                    rp.AddArc(cx - r * 0.61f, sy - 1.4f * u, r * 1.22f, 4.0f * u, 180f, -180f);
+                    rp.AddArc(cx - r * 0.61f, sy + 1.4f * u, r * 1.22f, 4.0f * u, 0f, 180f);
+                    rp.CloseFigure();
+                    g.FillPath(UiPaintCache.Brush(trim), rp);
+                }
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(140, 100, 12, 12), MathF.Max(0.75f, 0.8f * u)), cx - r * 0.61f, sy + 1.4f * u, r * 1.22f, 4.0f * u, 5f, 170f);
                 break;
 
             case AvatarHeadgearStyle.RibbonBow:
-                var rbx = cx + r * 0.54f;
-                var rby = headCy - hr * 0.90f + offY - lift;
-                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(rbx, rby), new PointF(rbx - 6.8f * u, rby - 4.0f * u), new PointF(rbx - 5.6f * u, rby + 3.4f * u)]);
-                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(rbx, rby), new PointF(rbx + 6.8f * u, rby - 4.0f * u), new PointF(rbx + 5.6f * u, rby + 3.4f * u)]);
-                g.FillEllipse(UiPaintCache.Brush(trim), rbx - 2.2f * u, rby - 2.2f * u, 4.4f * u, 4.4f * u);
+                var rbx = cx + hr * 0.56f;
+                var rby = headCy - hr * 0.78f + offY - lift;
+                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(rbx, rby), new PointF(rbx - 6.2f * u, rby - 3.8f * u), new PointF(rbx - 5.2f * u, rby + 3.2f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(rbx, rby), new PointF(rbx + 6.2f * u, rby - 3.8f * u), new PointF(rbx + 5.2f * u, rby + 3.2f * u)]);
+                g.DrawPolygon(stroke, [new PointF(rbx, rby), new PointF(rbx - 6.2f * u, rby - 3.8f * u), new PointF(rbx - 5.2f * u, rby + 3.2f * u)]);
+                g.DrawPolygon(stroke, [new PointF(rbx, rby), new PointF(rbx + 6.2f * u, rby - 3.8f * u), new PointF(rbx + 5.2f * u, rby + 3.2f * u)]);
+                g.FillEllipse(UiPaintCache.Brush(trim), rbx - 2.0f * u, rby - 2.0f * u, 4.0f * u, 4.0f * u);
+                g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(140, ink), MathF.Max(0.7f, 0.75f * u)), rbx - 2.0f * u, rby - 2.0f * u, 4.0f * u, 4.0f * u);
                 break;
 
             case AvatarHeadgearStyle.Beret:
@@ -1592,7 +2038,7 @@ internal static partial class AvatarRenderer
                 break;
         }
 
-        static float cyOfHat(float hCy, float hR, float oY, float l) => hCy - hR * 0.94f + oY - l;
+        static float cyOfHat(float hCy, float hR, float oY, float l) => hCy - hR * 0.86f + oY - l;
     }
 
     // ==================== Outer Ring Styles ====================
@@ -1716,9 +2162,34 @@ internal static partial class AvatarRenderer
 
     private static void DrawHairCrownFill(Graphics g, float cx, float topY, float browY, float hr, Color hair, Color hi, Color ink, float u, float ol, GraphicsPath p)
     {
-        g.FillPath(UiPaintCache.Brush(hair), p);
-        g.DrawPath(UiPaintCache.Pen(Color.FromArgb(185, ink), MathF.Max(0.95f, 1.05f * u * ol), roundCap: true), p);
-        g.DrawArc(UiPaintCache.Pen(Color.FromArgb(135, hi), MathF.Max(1.5f, 1.9f * u), roundCap: true), cx - hr * 0.60f, topY + hr * 0.24f, hr * 1.20f, hr * 0.48f, 200f, 140f);
+        var bounds = p.GetBounds();
+        if (bounds.Width > 0.5f && bounds.Height > 0.5f)
+        {
+            var topCol = SwitcherPalette.BlendColor(hair, Color.White, 0.08);
+            var botCol = SwitcherPalette.BlendColor(hair, Color.Black, 0.16);
+            using var grad = new LinearGradientBrush(new PointF(cx, bounds.Top - 1f), new PointF(cx, bounds.Bottom + 1f), topCol, botCol);
+            g.FillPath(grad, p);
+        }
+        else
+        {
+            g.FillPath(UiPaintCache.Brush(hair), p);
+        }
+
+        // Sleek layered double anime angel-ring highlight clipped inside the hair silhouette
+        var st = g.Save();
+        g.SetClip(p, CombineMode.Intersect);
+        var haloCol = SwitcherPalette.BlendColor(hair, Color.White, 0.48);
+        if (Math.Max(hi.R, Math.Max(hi.G, hi.B)) - Math.Min(hi.R, Math.Min(hi.G, hi.B)) < 70 || (hair.R * 0.3 + hair.G * 0.59 + hair.B * 0.11) >= 65)
+            haloCol = hi;
+        var hiPen1 = UiPaintCache.Pen(Color.FromArgb(128, haloCol), MathF.Max(1.3f, 1.75f * u), roundCap: true);
+        var hiPen2 = UiPaintCache.Pen(Color.FromArgb(85, Color.White), MathF.Max(0.75f, 0.95f * u), roundCap: true);
+        g.DrawArc(hiPen1, cx - hr * 0.68f, topY + hr * 0.24f, hr * 1.36f, hr * 0.50f, 200f, 52f);
+        g.DrawArc(hiPen1, cx - hr * 0.68f, topY + hr * 0.24f, hr * 1.36f, hr * 0.50f, 266f, 70f);
+        g.DrawArc(hiPen2, cx - hr * 0.62f, topY + hr * 0.28f, hr * 1.24f, hr * 0.44f, 208f, 32f);
+        g.DrawArc(hiPen2, cx - hr * 0.62f, topY + hr * 0.28f, hr * 1.24f, hr * 0.44f, 278f, 44f);
+        g.Restore(st);
+
+        g.DrawPath(UiPaintCache.Pen(GetHairOutlineColor(hair), MathF.Max(0.95f, 1.05f * u * ol), roundCap: true), p);
     }
 
     private static Color ParseHex(string? hex, Color fallback) =>

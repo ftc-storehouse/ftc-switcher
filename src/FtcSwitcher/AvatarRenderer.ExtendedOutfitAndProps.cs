@@ -9,113 +9,162 @@ internal static partial class AvatarRenderer
     private static void DrawExtendedOutfit(Graphics g, float cx, float headCy, float hr, float r, float u, float shY,
         AvatarOutfitStyle outfit, Color main, Color trim, Color skin, Color ink, float ol)
     {
-        var stroke = UiPaintCache.Pen(Color.FromArgb(180, ink), MathF.Max(0.95f, 1.05f * u * ol));
+        var stroke = UiPaintCache.Pen(Color.FromArgb(185, ink), MathF.Max(0.95f, 1.05f * u * ol));
+        var thinStroke = UiPaintCache.Pen(Color.FromArgb(145, ink), MathF.Max(0.7f, 0.78f * u * ol));
         var trimPen = UiPaintCache.Pen(trim, MathF.Max(1.6f, 1.8f * u), roundCap: true);
+        var foldPen = UiPaintCache.Pen(Color.FromArgb(48, Color.Black), MathF.Max(0.85f, 0.9f * u), roundCap: true);
 
         switch (outfit)
         {
             case AvatarOutfitStyle.DemonSlayerCheckHaori:
-                // Tanjiro green & black checkered haori + black Corps collar!
-                for (int row = 0; row < 3; row++)
-                    for (int col = -3; col <= 3; col++)
-                        if ((row + col) % 2 == 0)
-                            g.FillRectangle(UiPaintCache.Brush(trim), cx + col * 5.2f * u, shY + row * 4.6f * u, 5.2f * u, 4.6f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 5.2f * u, shY - 1.2f * u, 10.4f * u, 13f * u);
-                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.1f, 1.2f * u)), cx - 4.8f * u, shY - 1f * u, cx + 4.8f * u, shY - 1f * u);
+                // Tanjiro green & black ichimatsu checkered haori cleanly clipped inside torso + dark Corps uniform!
+                var cell = 3.7f * u;
+                for (int row = 0; row < 5; row++)
+                    for (int col = -5; col <= 5; col++)
+                        if (((row + col) & 1) == 0)
+                            g.FillRectangle(UiPaintCache.Brush(trim), cx + col * cell - cell * 0.5f, shY + row * cell - 0.5f * u, cell, cell);
+                // Center black Demon Slayer Corps uniform & buttons
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.8f * u, shY - 1.0f * u, 9.6f * u, 18f * u);
+                g.DrawLine(thinStroke, cx - 4.8f * u, shY - 1f * u, cx - 4.8f * u, shY + 18f * u);
+                g.DrawLine(thinStroke, cx + 4.8f * u, shY - 1f * u, cx + 4.8f * u, shY + 18f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(65, Color.White), MathF.Max(0.75f, 0.8f * u)), cx, shY + 1.5f * u, cx, shY + 16f * u);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 1.0f * u, shY + 4.2f * u, 2.0f * u, 2.0f * u);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 1.0f * u, shY + 9.2f * u, 2.0f * u, 2.0f * u);
                 break;
 
             case AvatarOutfitStyle.DemonSlayerFlameHaori:
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(248, 250, 252)), cx - r * 0.9f, shY, r * 1.8f, 14f * u);
-                for (int i = -2; i <= 2; i++)
-                    g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx + i * 6.4f * u - 3.2f * u, shY + 12f * u), new PointF(cx + i * 6.4f * u, shY + 3.5f * u), new PointF(cx + i * 6.4f * u + 3.2f * u, shY + 12f * u)]);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.6f * u, shY - 1.0f * u, 9.2f * u, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(248, 250, 252)), cx - r, shY, r * 2f, 18f * u);
+                for (int i = -3; i <= 3; i++)
+                    g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx + i * 5.2f * u - 2.6f * u, shY + 14.5f * u), new PointF(cx + i * 5.2f * u, shY + 5.0f * u), new PointF(cx + i * 5.2f * u + 2.6f * u, shY + 14.5f * u)]);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.5f * u, shY - 1.0f * u, 9.0f * u, 18f * u);
                 break;
 
             case AvatarOutfitStyle.DemonSlayerButterflyHaori:
-                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r * 0.9f, shY, r * 1.8f, 14f * u);
-                g.DrawArc(trimPen, cx - 14f * u, shY + 2f * u, 10f * u, 8f * u, 0f, 180f);
-                g.DrawArc(trimPen, cx + 4f * u, shY + 2f * u, 10f * u, 8f * u, 0f, 180f);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.5f * u, shY - 1.0f * u, 9.0f * u, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r, shY, r * 2f, 18f * u);
+                g.DrawArc(trimPen, cx - 14f * u, shY + 3f * u, 10f * u, 8f * u, 0f, 180f);
+                g.DrawArc(trimPen, cx + 4f * u, shY + 3f * u, 10f * u, 8f * u, 0f, 180f);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.5f * u, shY - 1.0f * u, 9.0f * u, 18f * u);
                 break;
 
             case AvatarOutfitStyle.DemonSlayerSplitHaori:
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(153, 27, 27)), cx - r * 0.95f, shY, r * 0.95f, 14f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(21, 128, 61)), cx, shY, r * 0.95f, 14f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.5f * u, shY - 1.0f * u, 9.0f * u, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(153, 27, 27)), cx - r, shY, r, 18f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(21, 128, 61)), cx, shY, r, 18f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), cx - 4.5f * u, shY - 1.0f * u, 9.0f * u, 18f * u);
                 break;
 
             case AvatarOutfitStyle.JujutsuGoldButton:
             case AvatarOutfitStyle.DkGakuranCollar:
-                var jc = new RectangleF(cx - 8.5f * u, shY - 2.4f * u, 17f * u, 6.2f * u);
-                g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.15)), jc);
-                g.DrawRectangle(stroke, jc.X, jc.Y, jc.Width, jc.Height);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 1.4f * u, shY - 0.6f * u, 2.8f * u, 2.8f * u);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 1.4f * u, shY + 5.2f * u, 2.8f * u, 2.8f * u);
+                // Sleek Jujutsu High dark-navy coat with subtle center seam, swirling gold button & shoulder folds
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(90, 148, 163, 184), MathF.Max(0.8f, 0.9f * u)), cx + 1.2f * u, shY + 2.2f * u, cx + 1.2f * u, shY + 17f * u);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 0.3f * u, shY + 5.8f * u, 2.7f * u, 2.7f * u);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(133, 77, 14), MathF.Max(0.6f, 0.7f * u)), cx + 0.1f * u, shY + 6.2f * u, 1.9f * u, 1.9f * u, 0f, 260f);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 0.3f * u, shY + 10.8f * u, 2.7f * u, 2.7f * u);
+                g.DrawLine(foldPen, cx - 12.2f * u, shY + 3.2f * u, cx - 14.5f * u, shY + 13.5f * u);
+                g.DrawLine(foldPen, cx + 12.2f * u, shY + 3.2f * u, cx + 14.5f * u, shY + 13.5f * u);
                 break;
 
             case AvatarOutfitStyle.AkatsukiRedCloud:
-                var ac = new RectangleF(cx - 10.5f * u, shY - 3.4f * u, 21f * u, 8.6f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(18, 20, 26)), ac);
-                g.DrawRectangle(UiPaintCache.Pen(Color.FromArgb(220, 38, 38), MathF.Max(1.1f, 1.2f * u)), ac.X, ac.Y, ac.Width, ac.Height);
-                // Iconic red cloud motif!
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), cx + 5.5f * u, shY + 6.0f * u, 6.5f * u, 3.8f * u);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), cx - 11.5f * u, shY + 6.5f * u, 6.0f * u, 3.6f * u);
-                g.DrawEllipse(UiPaintCache.Pen(Color.White, 0.75f), cx + 5.5f * u, shY + 6.0f * u, 6.5f * u, 3.8f * u);
+                // Authentic Akatsuki black cloak + center silver zipper + white-outlined multi-lobe crimson clouds!
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(203, 213, 225), MathF.Max(1.05f, 1.15f * u)), cx, shY + 2.0f * u, cx, shY + 18f * u);
+                DrawAkatsukiCloud(g, cx - 8.6f * u, shY + 8.6f * u, 3.2f * u, trim);
+                DrawAkatsukiCloud(g, cx + 8.6f * u, shY + 7.2f * u, 3.2f * u, trim);
                 break;
 
             case AvatarOutfitStyle.MarineJusticeCoat:
-                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r * 0.96f, shY - 0.8f * u, r * 1.92f, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r, shY - 0.8f * u, r * 2f, 18f * u);
                 foreach (var s in new[] { -1f, 1f })
-                {
-                    g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx + s * 10.5f * u - 3.5f * u, shY + 0.2f * u, 7f * u, 3.6f * u);
-                }
-                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 5f * u, shY), new PointF(cx, shY + 8.5f * u), new PointF(cx + 5f * u, shY)]);
+                    g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx + s * 10.5f * u - 3.5f * u, shY + 0.4f * u, 7f * u, 3.6f * u);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 5f * u, shY), new PointF(cx, shY + 9.5f * u), new PointF(cx + 5f * u, shY)]);
                 break;
 
             case AvatarOutfitStyle.SurveyCorpsCloak:
-                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(cx - r * 0.96f, shY + 12f * u), new PointF(cx - 10f * u, shY - 1.5f * u), new PointF(cx + 10f * u, shY - 1.5f * u), new PointF(cx + r * 0.96f, shY + 12f * u)]);
-                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 4.2f * u, shY - 0.5f * u), new PointF(cx, shY + 6.8f * u), new PointF(cx + 4.2f * u, shY - 0.5f * u)]);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(203, 213, 225)), cx - 1.5f * u, shY + 1.2f * u, 3.0f * u, 3.0f * u);
+                // Iconic Levi: dark-green Survey Corps hooded cloak draped over brown cropped jacket + crisp white layered cravat!
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(124, 86, 56)), [new PointF(cx - 6.8f * u, shY - 0.5f * u), new PointF(cx + 6.8f * u, shY - 0.5f * u), new PointF(cx + 5.8f * u, shY + 16f * u), new PointF(cx - 5.8f * u, shY + 16f * u)]);
+                // Cloak shoulder drapes parting cleanly at center
+                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(cx - r, shY - 0.5f * u), new PointF(cx - 5.6f * u, shY - 0.5f * u), new PointF(cx - 4.4f * u, shY + 16f * u), new PointF(cx - r, shY + 16f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(main), [new PointF(cx + r, shY - 0.5f * u), new PointF(cx + 5.6f * u, shY - 0.5f * u), new PointF(cx + 4.4f * u, shY + 16f * u), new PointF(cx + r, shY + 16f * u)]);
+                g.DrawLine(thinStroke, cx - 5.6f * u, shY, cx - 4.4f * u, shY + 16f * u);
+                g.DrawLine(thinStroke, cx + 5.6f * u, shY, cx + 4.4f * u, shY + 16f * u);
+                // Inner brown jacket lapels + white cravat ruffles
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(248, 250, 252)), [new PointF(cx - 3.6f * u, shY + 0.2f * u), new PointF(cx + 3.6f * u, shY + 0.2f * u), new PointF(cx + 2.6f * u, shY + 10.6f * u), new PointF(cx, shY + 12.2f * u), new PointF(cx - 2.6f * u, shY + 10.6f * u)]);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(148, 163, 184), MathF.Max(0.75f, 0.85f * u)), cx - 2.2f * u, shY + 5.2f * u, cx + 2.2f * u, shY + 5.2f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(148, 163, 184), MathF.Max(0.75f, 0.85f * u)), cx - 1.8f * u, shY + 8.4f * u, cx + 1.8f * u, shY + 8.4f * u);
+                g.DrawPolygon(thinStroke, [new PointF(cx - 3.6f * u, shY + 0.2f * u), new PointF(cx + 3.6f * u, shY + 0.2f * u), new PointF(cx + 2.6f * u, shY + 10.6f * u), new PointF(cx, shY + 12.2f * u), new PointF(cx - 2.6f * u, shY + 10.6f * u)]);
                 break;
 
             case AvatarOutfitStyle.KonohaJoninVest:
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(34, 85, 62)), cx - 11f * u, shY - 1.5f * u, 22f * u, 13f * u);
-                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(20, 50, 36), MathF.Max(1.2f, 1.3f * u)), cx, shY - 1.5f * u, cx, shY + 12f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(22, 62, 44)), cx - 9.2f * u, shY + 4.5f * u, 6.2f * u, 4.8f * u);
-                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(22, 62, 44)), cx + 3.0f * u, shY + 4.5f * u, 6.2f * u, 4.8f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(34, 85, 62)), cx - 11f * u, shY - 1.5f * u, 22f * u, 16f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(20, 50, 36), MathF.Max(1.2f, 1.3f * u)), cx, shY - 1.5f * u, cx, shY + 15f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(22, 62, 44)), cx - 9.2f * u, shY + 5.5f * u, 6.2f * u, 4.8f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(22, 62, 44)), cx + 3.0f * u, shY + 5.5f * u, 6.2f * u, 4.8f * u);
                 break;
 
             case AvatarOutfitStyle.ShinigamiWhiteCollar:
             case AvatarOutfitStyle.ShrineMikoRedWhite:
             case AvatarOutfitStyle.SummerYukataFirework:
                 var innerCol = outfit == AvatarOutfitStyle.ShrineMikoRedWhite ? Color.FromArgb(220, 38, 38) : Color.White;
-                var lap = UiPaintCache.Pen(innerCol, MathF.Max(2.6f, 2.8f * u), roundCap: true);
-                g.DrawLine(lap, cx - 7.5f * u, shY - 0.8f * u, cx + 2.8f * u, shY + 11f * u);
-                g.DrawLine(lap, cx + 7.5f * u, shY - 0.8f * u, cx - 1.2f * u, shY + 8.6f * u);
-                if (outfit == AvatarOutfitStyle.SummerYukataFirework)
-                    DrawFlower(g, cx + 8f * u, shY + 7f * u, 3.0f * u, 5, trim, Color.Gold);
+                var lap = UiPaintCache.Pen(innerCol, MathF.Max(2.6f, 2.9f * u), roundCap: true);
+                g.DrawLine(lap, cx + 7.2f * u, shY - 0.8f * u, cx - 1.4f * u, shY + 9.0f * u);
+                g.DrawLine(lap, cx - 7.2f * u, shY - 0.8f * u, cx + 3.0f * u, shY + 11.4f * u);
+                if (outfit == AvatarOutfitStyle.ShrineMikoRedWhite)
+                {
+                    g.FillRectangle(UiPaintCache.Brush(trim), cx - r, shY + 11.2f * u, r * 2f, 6f * u);
+                    DrawMiniRibbonBow(g, cx, shY + 12.2f * u, 3.6f * u, Color.White, trim);
+                }
+                else if (outfit == AvatarOutfitStyle.SummerYukataFirework)
+                    DrawFlower(g, cx + 8f * u, shY + 7.5f * u, 3.0f * u, 5, trim, Color.Gold);
                 break;
 
             case AvatarOutfitStyle.JkBlazerPlaidBow:
+                // Iconic Anya Eden Academy black blazer + bright gold lapel/shoulder trim + white shirt + large crimson ribbon bow!
+                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 5.4f * u, shY - 0.5f * u), new PointF(cx, shY + 7.8f * u), new PointF(cx + 5.4f * u, shY - 0.5f * u)]);
+                var edenGold = UiPaintCache.Pen(Color.FromArgb(234, 179, 8), MathF.Max(1.3f, 1.55f * u), roundCap: true);
+                var edenThin = UiPaintCache.Pen(Color.FromArgb(250, 204, 21), MathF.Max(0.85f, 0.95f * u), roundCap: true);
+                // Gold blazer V-lapel & vertical gold front trim stripes
+                g.DrawLines(edenGold, [new PointF(cx - 6.6f * u, shY - 0.4f * u), new PointF(cx, shY + 9.2f * u), new PointF(cx + 6.6f * u, shY - 0.4f * u)]);
+                g.DrawLine(edenThin, cx - 11.5f * u, shY + 1.8f * u, cx - 13.8f * u, shY + 14.5f * u);
+                g.DrawLine(edenThin, cx + 11.5f * u, shY + 1.8f * u, cx + 13.8f * u, shY + 14.5f * u);
+                // Iconic crimson red bow with trailing tails
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 1.2f * u, shY + 5.8f * u), new PointF(cx - 4.2f * u, shY + 11.6f * u), new PointF(cx - 1.6f * u, shY + 11.6f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx + 1.2f * u, shY + 5.8f * u), new PointF(cx + 4.2f * u, shY + 11.6f * u), new PointF(cx + 1.6f * u, shY + 11.6f * u)]);
+                DrawMiniRibbonBow(g, cx, shY + 5.6f * u, 5.2f * u, trim, SwitcherPalette.BlendColor(trim, Color.White, 0.25));
+                break;
+
+            case AvatarOutfitStyle.CeoSuitSilkCravat:
+                // Iconic Kaito Kid pure white wide-lapel tuxedo + deep royal-blue dress shirt + crisp crimson red tie!
+                var isWhiteTux = (main.R * 0.3 + main.G * 0.59 + main.B * 0.11) > 215;
+                var shirtCol = isWhiteTux ? Color.FromArgb(29, 78, 216) : Color.White;
+                g.FillPolygon(UiPaintCache.Brush(shirtCol), [new PointF(cx - 6.6f * u, shY - 0.6f * u), new PointF(cx, shY + 10.2f * u), new PointF(cx + 6.6f * u, shY - 0.6f * u)]);
+                // Crimson necktie
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 1.5f * u, shY + 1.2f * u), new PointF(cx + 1.5f * u, shY + 1.2f * u), new PointF(cx + 2.4f * u, shY + 10.6f * u), new PointF(cx, shY + 13.6f * u), new PointF(cx - 2.4f * u, shY + 10.6f * u)]);
+                // Wide sharp tuxedo lapels
+                var lapCol = SwitcherPalette.BlendColor(main, Color.FromArgb(226, 232, 240), isWhiteTux ? 0.25 : 0.12);
+                foreach (var s in new[] { -1f, 1f })
+                {
+                    PointF[] lapel = [new(cx + s * 5.6f * u, shY - 0.6f * u), new(cx + s * 10.8f * u, shY + 3.4f * u), new(cx + s * 7.8f * u, shY + 5.8f * u), new(cx + s * 9.6f * u, shY + 7.2f * u), new(cx, shY + 11.4f * u)];
+                    g.FillPolygon(UiPaintCache.Brush(lapCol), lapel);
+                    g.DrawPolygon(thinStroke, lapel);
+                }
+                if (isWhiteTux)
+                    g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(29, 78, 216)), [new PointF(cx + 8.5f * u, shY + 10.2f * u), new PointF(cx + 11.6f * u, shY + 10.2f * u), new PointF(cx + 10.6f * u, shY + 8.4f * u)]);
+                break;
+
             case AvatarOutfitStyle.WizardSchoolRobe:
             case AvatarOutfitStyle.PreppyVNeckVest:
-            case AvatarOutfitStyle.CeoSuitSilkCravat:
                 g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 7.2f * u, shY), new PointF(cx, shY + 9.2f * u), new PointF(cx + 7.2f * u, shY)]);
-                if (outfit == AvatarOutfitStyle.JkBlazerPlaidBow)
-                    DrawMiniRibbonBow(g, cx, shY + 4.8f * u, 4.8f * u, trim, SwitcherPalette.BlendColor(trim, Color.White, 0.3));
-                else
-                {
-                    g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx, shY + 1.5f * u), new PointF(cx - 2.6f * u, shY + 9.5f * u), new PointF(cx, shY + 12f * u), new PointF(cx + 2.6f * u, shY + 9.5f * u)]);
-                    if (outfit == AvatarOutfitStyle.WizardSchoolRobe)
-                        g.DrawLine(UiPaintCache.Pen(Color.Gold, MathF.Max(1.1f, 1.2f * u)), cx - 1.8f * u, shY + 5.5f * u, cx + 1.8f * u, shY + 4.5f * u);
-                }
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx, shY + 1.5f * u), new PointF(cx - 2.6f * u, shY + 9.5f * u), new PointF(cx, shY + 12.5f * u), new PointF(cx + 2.6f * u, shY + 9.5f * u)]);
+                if (outfit == AvatarOutfitStyle.WizardSchoolRobe)
+                    g.DrawLine(UiPaintCache.Pen(Color.Gold, MathF.Max(1.1f, 1.2f * u)), cx - 1.8f * u, shY + 5.5f * u, cx + 1.8f * u, shY + 4.5f * u);
                 break;
 
             case AvatarOutfitStyle.GothicLolitaLace:
             case AvatarOutfitStyle.MaidFrillApron:
             case AvatarOutfitStyle.PirateRuffleShirt:
-                g.DrawArc(UiPaintCache.Pen(Color.White, MathF.Max(3.6f, 4.0f * u), DashStyle.Dot), cx - 11f * u, shY - 2f * u, 22f * u, 11f * u, 10f, 160f);
-                DrawMiniRibbonBow(g, cx, shY + 5.5f * u, 4.6f * u, trim, Color.White);
+                // Layered scalloped lace collar + crimson ribbon & gem brooch
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(248, 244, 250)), [new PointF(cx - 9.8f * u, shY - 0.5f * u), new PointF(cx, shY + 9.6f * u), new PointF(cx + 9.8f * u, shY - 0.5f * u)]);
+                g.DrawArc(UiPaintCache.Pen(Color.White, MathF.Max(3.4f, 3.8f * u), DashStyle.Dot), cx - 10.8f * u, shY - 1.4f * u, 21.6f * u, 11.2f * u, 10f, 160f);
+                DrawMiniRibbonBow(g, cx, shY + 6.4f * u, 5.0f * u, trim, Color.White);
+                DrawGemDiamond(g, cx, shY + 6.4f * u, 1.4f * u, 1.8f * u, Color.Crimson, Color.Gold);
                 break;
 
             case AvatarOutfitStyle.XianxiaWideSleeveJade:
@@ -123,10 +172,16 @@ internal static partial class AvatarRenderer
             case AvatarOutfitStyle.TangRuqunSilkRibbon:
             case AvatarOutfitStyle.NeoChineseQipao:
             case AvatarOutfitStyle.RepublicStudentTunic:
-                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(2.2f, 2.5f * u), roundCap: true), cx - 7.5f * u, shY - 0.5f * u, cx + 3.2f * u, shY + 11f * u);
-                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.6f, 1.8f * u), roundCap: true), cx + 7.5f * u, shY - 0.5f * u, cx - 1.0f * u, shY + 8.5f * u);
+                // Layered immortal hanfu crossed collars + white inner trim + emerald jade pendant
+                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 4.6f * u, shY - 0.5f * u), new PointF(cx, shY + 6.6f * u), new PointF(cx + 4.6f * u, shY - 0.5f * u)]);
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(2.2f, 2.4f * u), roundCap: true), cx + 7.2f * u, shY - 0.5f * u, cx - 1.4f * u, shY + 9.2f * u);
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(2.4f, 2.7f * u), roundCap: true), cx - 7.2f * u, shY - 0.5f * u, cx + 3.2f * u, shY + 11.6f * u);
                 if (outfit == AvatarOutfitStyle.XianxiaWideSleeveJade)
-                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(52, 211, 153)), cx - 2.2f * u, shY + 6.5f * u, 4.4f * u, 4.4f * u);
+                {
+                    g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(248, 250, 252)), cx - r, shY + 11.6f * u, r * 2f, 2.8f * u);
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(52, 211, 153)), cx - 2.3f * u, shY + 10.6f * u, 4.6f * u, 4.6f * u);
+                    g.DrawEllipse(UiPaintCache.Pen(Color.Gold, MathF.Max(0.8f, 0.9f * u)), cx - 2.3f * u, shY + 10.6f * u, 4.6f * u, 4.6f * u);
+                }
                 else if (outfit is AvatarOutfitStyle.MingHanfuStandCollar or AvatarOutfitStyle.NeoChineseQipao)
                 {
                     g.DrawLine(UiPaintCache.Pen(Color.Gold, MathF.Max(1.4f, 1.6f * u), roundCap: true), cx - 2.5f * u, shY + 2.5f * u, cx + 2.5f * u, shY + 2.5f * u);
@@ -138,28 +193,32 @@ internal static partial class AvatarRenderer
             case AvatarOutfitStyle.SpacesuitRingCollar:
             case AvatarOutfitStyle.RacerStandSuit:
             case AvatarOutfitStyle.OutdoorShellZipper:
-                g.DrawArc(UiPaintCache.Pen(trim, MathF.Max(2.4f, 2.8f * u)), cx - 10.5f * u, shY - 3.5f * u, 21f * u, 10f * u, 5f, 170f);
-                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.5f, 1.6f * u)), cx, shY + 2.5f * u, cx, shY + 13f * u);
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.5f, 1.7f * u)), cx, shY + 2.5f * u, cx, shY + 16f * u);
+                g.DrawLines(UiPaintCache.Pen(Color.FromArgb(190, trim), MathF.Max(1.05f, 1.15f * u), roundCap: true), [new PointF(cx - 12.5f * u, shY + 4.8f * u), new PointF(cx - 7.0f * u, shY + 8.5f * u), new PointF(cx - 7.0f * u, shY + 15f * u)]);
+                g.DrawLines(UiPaintCache.Pen(Color.FromArgb(190, trim), MathF.Max(1.05f, 1.15f * u), roundCap: true), [new PointF(cx + 12.5f * u, shY + 4.8f * u), new PointF(cx + 7.0f * u, shY + 8.5f * u), new PointF(cx + 7.0f * u, shY + 15f * u)]);
                 break;
 
             case AvatarOutfitStyle.ScientistLabCoat:
-                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r * 0.96f, shY, r * 1.92f, 14f * u);
-                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 5.5f * u, shY), new PointF(cx, shY + 10f * u), new PointF(cx + 5.5f * u, shY)]);
+                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r, shY, r * 2f, 18f * u);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - 5.5f * u, shY), new PointF(cx, shY + 10.5f * u), new PointF(cx + 5.5f * u, shY)]);
                 break;
 
             case AvatarOutfitStyle.BikerLeatherJacket:
             case AvatarOutfitStyle.VintageDenimJacket:
             case AvatarOutfitStyle.VarsityBaseballJacket:
-                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.2)), [new PointF(cx - 10f * u, shY), new PointF(cx - 4f * u, shY + 9f * u), new PointF(cx - 1f * u, shY + 4f * u)]);
-                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.2)), [new PointF(cx + 10f * u, shY), new PointF(cx + 4f * u, shY + 9f * u), new PointF(cx + 1f * u, shY + 4f * u)]);
-                g.DrawLine(trimPen, cx - 12f * u, shY + 2f * u, cx - 8f * u, shY + 11f * u);
-                g.DrawLine(trimPen, cx + 12f * u, shY + 2f * u, cx + 8f * u, shY + 11f * u);
+                // Inner graphic tee + crisp biker wide lapels + metallic zipper accents
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(245, 240, 248)), [new PointF(cx - 5.2f * u, shY - 0.5f * u), new PointF(cx + 5.2f * u, shY - 0.5f * u), new PointF(cx + 4.2f * u, shY + 15f * u), new PointF(cx - 4.2f * u, shY + 15f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.25)), [new PointF(cx - 10.5f * u, shY), new PointF(cx - 4.5f * u, shY + 10.5f * u), new PointF(cx - 1.5f * u, shY + 4.8f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.25)), [new PointF(cx + 10.5f * u, shY), new PointF(cx + 4.5f * u, shY + 10.5f * u), new PointF(cx + 1.5f * u, shY + 4.8f * u)]);
+                g.DrawLine(trimPen, cx - 10.2f * u, shY + 1.4f * u, cx - 4.8f * u, shY + 10.2f * u);
+                g.DrawLine(trimPen, cx + 10.2f * u, shY + 1.4f * u, cx + 4.8f * u, shY + 10.2f * u);
                 break;
 
             case AvatarOutfitStyle.OffShoulderSweater:
             case AvatarOutfitStyle.FrenchSquarePuff:
             case AvatarOutfitStyle.GalaPearlNecklace:
-                g.FillEllipse(UiPaintCache.Brush(skin), cx - 9.5f * u, shY - 2.2f * u, 19f * u, 8.8f * u);
+                g.FillEllipse(UiPaintCache.Brush(skin), cx - 10.2f * u, shY - 2.6f * u, 20.4f * u, 8.8f * u);
+                g.DrawArc(UiPaintCache.Pen(trim, MathF.Max(1.6f, 1.8f * u), roundCap: true), cx - 10.4f * u, shY - 1.6f * u, 20.8f * u, 8.0f * u, 12f, 156f);
                 if (outfit == AvatarOutfitStyle.GalaPearlNecklace)
                     for (int i = -3; i <= 3; i++) g.FillEllipse(UiPaintCache.Brush(Color.White), cx + i * 2.6f * u - 1.1f * u, shY + 2.8f * u - MathF.Abs(i) * 0.45f * u, 2.2f * u, 2.2f * u);
                 break;
@@ -204,20 +263,202 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarOutfitStyle.DenimOverallStraps:
-                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r * 0.9f, shY, r * 1.8f, 13f * u);
-                g.FillRectangle(UiPaintCache.Brush(main), cx - 9f * u, shY, 4.2f * u, 13f * u);
-                g.FillRectangle(UiPaintCache.Brush(main), cx + 4.8f * u, shY, 4.2f * u, 13f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - r, shY, r * 2f, 16f * u);
+                g.FillRectangle(UiPaintCache.Brush(main), cx - 9f * u, shY, 4.2f * u, 16f * u);
+                g.FillRectangle(UiPaintCache.Brush(main), cx + 4.8f * u, shY, 4.2f * u, 16f * u);
                 g.FillEllipse(UiPaintCache.Brush(trim), cx - 7.8f * u, shY + 5f * u, 2.0f * u, 2.0f * u);
                 g.FillEllipse(UiPaintCache.Brush(trim), cx + 5.8f * u, shY + 5f * u, 2.0f * u, 2.0f * u);
                 break;
 
             case AvatarOutfitStyle.DetectivePlaidCape:
                 g.DrawLine(trimPen, cx - 12f * u, shY + 4f * u, cx + 12f * u, shY + 4f * u);
-                g.DrawLine(trimPen, cx - 6f * u, shY, cx - 6f * u, shY + 12f * u);
-                g.DrawLine(trimPen, cx + 6f * u, shY, cx + 6f * u, shY + 12f * u);
+                g.DrawLine(trimPen, cx - 6f * u, shY, cx - 6f * u, shY + 14f * u);
+                g.DrawLine(trimPen, cx + 6f * u, shY, cx + 6f * u, shY + 14f * u);
                 DrawMiniRibbonBow(g, cx, shY + 2.6f * u, 3.8f * u, trim, main);
                 break;
+
+            // ==================== 5 Dedicated Iconic Anime Outfits ====================
+
+            case AvatarOutfitStyle.NezukoKimonoHaori:
+                // Pink asanoha (hemp-leaf) kimono + white inner collar + red-white checkered obi + green obijime + dark brown open haori!
+                var patPen = UiPaintCache.Pen(Color.FromArgb(105, Color.White), MathF.Max(0.6f, 0.7f * u));
+                for (int i = -2; i <= 2; i++)
+                {
+                    var px = cx + i * 4.4f * u;
+                    var py = shY + 4.8f * u;
+                    g.DrawLine(patPen, px - 2.0f * u, py, px + 2.0f * u, py);
+                    g.DrawLine(patPen, px - 1.2f * u, py - 2.0f * u, px + 1.2f * u, py + 2.0f * u);
+                    g.DrawLine(patPen, px + 1.2f * u, py - 2.0f * u, px - 1.2f * u, py + 2.0f * u);
+                }
+                // Crossed white/pink kimono collar
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(2.2f, 2.5f * u), roundCap: true), cx + 5.8f * u, shY - 0.6f * u, cx - 1.2f * u, shY + 6.8f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(2.2f, 2.5f * u), roundCap: true), cx - 5.8f * u, shY - 0.6f * u, cx + 2.2f * u, shY + 8.0f * u);
+                // Red & white checkered obi + emerald green obijime cord
+                var obiY = shY + 8.6f * u;
+                var obiCell = 2.6f * u;
+                g.FillRectangle(UiPaintCache.Brush(Color.White), cx - 10f * u, obiY, 20f * u, obiCell * 2.4f);
+                for (int r2 = 0; r2 < 3; r2++)
+                    for (int c2 = -4; c2 <= 3; c2++)
+                        if (((r2 + c2) & 1) == 0)
+                            g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(208, 36, 46)), cx + c2 * obiCell, obiY + r2 * obiCell, obiCell, obiCell);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(22, 163, 74)), cx - 10f * u, obiY + 2.3f * u, 20f * u, 1.35f * u);
+                // Open dark brown-black outer haori flaps on left & right shoulders
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - r, shY - 1f * u), new PointF(cx - 7.0f * u, shY - 1f * u), new PointF(cx - 8.2f * u, shY + 18f * u), new PointF(cx - r, shY + 18f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx + r, shY - 1f * u), new PointF(cx + 7.0f * u, shY - 1f * u), new PointF(cx + 8.2f * u, shY + 18f * u), new PointF(cx + r, shY + 18f * u)]);
+                g.DrawLine(thinStroke, cx - 7.0f * u, shY - 0.5f * u, cx - 8.2f * u, shY + 18f * u);
+                g.DrawLine(thinStroke, cx + 7.0f * u, shY - 0.5f * u, cx + 8.2f * u, shY + 18f * u);
+                break;
+
+            case AvatarOutfitStyle.NarutoShippudenJacket:
+                // Iconic Shippuden black shoulders + vivid orange chest + crisp silver zipper + white shoulder seam!
+                g.FillRectangle(UiPaintCache.Brush(trim), cx - r, shY - 1.0f * u, r * 2f, 6.2f * u);
+                // Black outer sleeves curving down
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx - r, shY + 4.5f * u), new PointF(cx - 10.6f * u, shY + 4.8f * u), new PointF(cx - 13.0f * u, shY + 18f * u), new PointF(cx - r, shY + 18f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx + r, shY + 4.5f * u), new PointF(cx + 10.6f * u, shY + 4.8f * u), new PointF(cx + 13.0f * u, shY + 18f * u), new PointF(cx + r, shY + 18f * u)]);
+                // Orange chest piping & silver zipper
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(248, 250, 252), MathF.Max(1.3f, 1.5f * u)), cx, shY + 1.0f * u, cx, shY + 18f * u);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(254, 215, 170), MathF.Max(0.8f, 0.9f * u)), cx - 10.6f * u, shY + 5.2f * u, cx + 10.6f * u, shY + 5.2f * u);
+                break;
+
+            case AvatarOutfitStyle.FrierenMageCape:
+                // Iconic Frieren striped turtleneck inner + crisp white symmetric short capelet + gold trim + crimson gem gold clasp!
+                // Striped inner turtleneck peek at center neck/V-notch
+                g.FillPolygon(UiPaintCache.Brush(Color.White), [new PointF(cx - 4.2f * u, shY - 0.8f * u), new PointF(cx + 4.2f * u, shY - 0.8f * u), new PointF(cx + 2.6f * u, shY + 16f * u), new PointF(cx - 2.6f * u, shY + 16f * u)]);
+                var stripePen = UiPaintCache.Pen(Color.FromArgb(42, 46, 58), MathF.Max(1.05f, 1.2f * u));
+                for (int s = 0; s < 5; s++)
+                    g.DrawLine(stripePen, cx - 4.2f * u, shY + (1.2f + s * 2.4f) * u, cx + 4.2f * u, shY + (1.2f + s * 2.4f) * u);
+                // Symmetric white capelet flaps with rich gold embroidery borders
+                PointF[] leftFlap = [new(cx - r, shY - 0.5f * u), new(cx - 4.2f * u, shY - 0.5f * u), new(cx - 1.2f * u, shY + 4.2f * u), new(cx - 3.6f * u, shY + 13.8f * u), new(cx - r, shY + 13.8f * u)];
+                PointF[] rightFlap = [new(cx + r, shY - 0.5f * u), new(cx + 4.2f * u, shY - 0.5f * u), new(cx + 1.2f * u, shY + 4.2f * u), new(cx + 3.6f * u, shY + 13.8f * u), new(cx + r, shY + 13.8f * u)];
+                g.FillPolygon(UiPaintCache.Brush(main), leftFlap);
+                g.FillPolygon(UiPaintCache.Brush(main), rightFlap);
+                var goldTrim = UiPaintCache.Pen(trim, MathF.Max(1.45f, 1.65f * u), roundCap: true);
+                g.DrawLines(goldTrim, [new PointF(cx - 4.2f * u, shY - 0.2f * u), new PointF(cx - 1.4f * u, shY + 4.2f * u), new PointF(cx - 3.6f * u, shY + 13.2f * u), new PointF(cx - r * 0.92f, shY + 13.2f * u)]);
+                g.DrawLines(goldTrim, [new PointF(cx + 4.2f * u, shY - 0.2f * u), new PointF(cx + 1.4f * u, shY + 4.2f * u), new PointF(cx + 3.6f * u, shY + 13.2f * u), new PointF(cx + r * 0.92f, shY + 13.2f * u)]);
+                // Gold clasp + crimson gem brooch
+                g.FillEllipse(UiPaintCache.Brush(trim), cx - 2.3f * u, shY + 2.4f * u, 4.6f * u, 3.6f * u);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), cx - 1.2f * u, shY + 3.1f * u, 2.4f * u, 2.2f * u);
+                break;
+
+            case AvatarOutfitStyle.ZeroTwoRedUniform:
+                // Iconic Zero Two crimson military jacket + white shoulder trim/epaulettes + double-breasted gold buttons + crisp black tie!
+                // White front lapel/placket V-trim & shoulder epaulettes
+                var zWhite = UiPaintCache.Pen(trim, MathF.Max(1.5f, 1.7f * u), roundCap: true);
+                g.FillRectangle(UiPaintCache.Brush(trim), cx - 14.5f * u, shY + 0.2f * u, 5.2f * u, 2.2f * u);
+                g.FillRectangle(UiPaintCache.Brush(trim), cx + 9.3f * u, shY + 0.2f * u, 5.2f * u, 2.2f * u);
+                g.DrawLines(zWhite, [new PointF(cx - 6.6f * u, shY + 0.4f * u), new PointF(cx - 5.2f * u, shY + 14.5f * u)]);
+                g.DrawLines(zWhite, [new PointF(cx + 6.6f * u, shY + 0.4f * u), new PointF(cx + 5.2f * u, shY + 14.5f * u)]);
+                // Crisp black necktie
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(22, 24, 32)), [new PointF(cx - 1.5f * u, shY + 1.0f * u), new PointF(cx + 1.5f * u, shY + 1.0f * u), new PointF(cx + 2.2f * u, shY + 10.0f * u), new PointF(cx, shY + 12.6f * u), new PointF(cx - 2.2f * u, shY + 10.0f * u)]);
+                // Double-breasted gold buttons
+                for (int bi = 0; bi < 2; bi++)
+                {
+                    var by = shY + (5.0f + bi * 4.4f) * u;
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(250, 204, 21)), cx - 5.2f * u, by, 2.1f * u, 2.1f * u);
+                    g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(250, 204, 21)), cx + 3.1f * u, by, 2.1f * u, 2.1f * u);
+                }
+                break;
+
+            case AvatarOutfitStyle.NezhaLotusArmor:
+                // Iconic Nezha crimson lotus vest with bare shoulder arms + ornate gold trim + stylized lotus petal chest!
+                // Bare shoulders on far sides for sleeveless lotus vest silhouette
+                g.FillEllipse(UiPaintCache.Brush(skin), cx - 18.5f * u, shY + 1.8f * u, 7.6f * u, 13f * u);
+                g.FillEllipse(UiPaintCache.Brush(skin), cx + 10.9f * u, shY + 1.8f * u, 7.6f * u, 13f * u);
+                var nzGold = UiPaintCache.Pen(trim, MathF.Max(1.45f, 1.65f * u), roundCap: true);
+                g.DrawArc(nzGold, cx - 14.5f * u, shY + 0.8f * u, 6.2f * u, 14f * u, -68f, 145f);
+                g.DrawArc(nzGold, cx + 8.3f * u, shY + 0.8f * u, 6.2f * u, 14f * u, 103f, 145f);
+                // Gold stylized lotus petals across chest
+                g.DrawArc(nzGold, cx - 6.8f * u, shY + 3.6f * u, 13.6f * u, 7.2f * u, 10f, 160f);
+                g.FillPolygon(UiPaintCache.Brush(trim), [new PointF(cx, shY + 4.8f * u), new PointF(cx + 2.2f * u, shY + 9.2f * u), new PointF(cx, shY + 11.4f * u), new PointF(cx - 2.2f * u, shY + 9.2f * u)]);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(250, 204, 21)), cx - 10.5f * u, shY + 11.8f * u, 21f * u, 2.2f * u);
+                break;
         }
+    }
+
+    private static void DrawExtendedOutfitCollarOverlay(Graphics g, float cx, float headCy, float hr, float r, float u, float shY,
+        AvatarOutfitStyle outfit, Color main, Color trim, Color skin, Color ink, float ol)
+    {
+        var stroke = UiPaintCache.Pen(Color.FromArgb(190, ink), MathF.Max(0.9f, 1.0f * u * ol));
+        switch (outfit)
+        {
+            case AvatarOutfitStyle.DemonSlayerCheckHaori:
+            case AvatarOutfitStyle.DemonSlayerFlameHaori:
+            case AvatarOutfitStyle.DemonSlayerButterflyHaori:
+            case AvatarOutfitStyle.DemonSlayerSplitHaori:
+                var dc = new RectangleF(cx - 5.2f * u, shY - 2.4f * u, 10.4f * u, 4.0f * u);
+                g.FillRectangle(UiPaintCache.Brush(Color.FromArgb(24, 28, 36)), dc);
+                g.DrawRectangle(stroke, dc.X, dc.Y, dc.Width, dc.Height);
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.0f, 1.15f * u)), dc.Left + 0.8f * u, dc.Top + 0.8f * u, dc.Right - 0.8f * u, dc.Top + 0.8f * u);
+                break;
+
+            case AvatarOutfitStyle.JujutsuGoldButton:
+            case AvatarOutfitStyle.DkGakuranCollar:
+                var jc = new RectangleF(cx - 6.8f * u, shY - 3.0f * u, 13.6f * u, 5.4f * u);
+                g.FillRectangle(UiPaintCache.Brush(SwitcherPalette.BlendColor(main, Color.Black, 0.16)), jc);
+                g.DrawRectangle(stroke, jc.X, jc.Y, jc.Width, jc.Height);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(234, 179, 8)), cx - 0.3f * u, shY - 1.4f * u, 2.6f * u, 2.6f * u);
+                break;
+
+            case AvatarOutfitStyle.AkatsukiRedCloud:
+                // Iconic Akatsuki tall flared black collar with vivid crimson inner lining!
+                PointF[] akOuter = [new(cx - 9.8f * u, shY - 4.0f * u), new(cx + 9.8f * u, shY - 4.0f * u), new(cx + 8.4f * u, shY + 3.8f * u), new(cx - 8.4f * u, shY + 3.8f * u)];
+                g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(18, 20, 26)), akOuter);
+                // Red inner lining peeking at top rim
+                g.DrawLine(UiPaintCache.Pen(trim, MathF.Max(1.8f, 2.0f * u)), cx - 9.4f * u, shY - 3.6f * u, cx + 9.4f * u, shY - 3.6f * u);
+                g.DrawPolygon(stroke, akOuter);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(203, 213, 225), MathF.Max(1.0f, 1.1f * u)), cx, shY - 3.4f * u, cx, shY + 3.8f * u);
+                break;
+
+            case AvatarOutfitStyle.SurveyCorpsCloak:
+                // Cloak shoulder hood rim + silver clasp at collar
+                g.DrawArc(UiPaintCache.Pen(SwitcherPalette.BlendColor(main, Color.Black, 0.18), MathF.Max(2.2f, 2.6f * u), roundCap: true), cx - 10.5f * u, shY - 2.6f * u, 21.0f * u, 6.2f * u, 12f, 156f);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(226, 232, 240)), cx - 1.5f * u, shY + 0.6f * u, 3.0f * u, 3.0f * u);
+                g.DrawEllipse(stroke, cx - 1.5f * u, shY + 0.6f * u, 3.0f * u, 3.0f * u);
+                break;
+
+            case AvatarOutfitStyle.NarutoShippudenJacket:
+                // Tall flared Naruto black stand collar with white lining & orange top rim
+                PointF[] nc = [new(cx - 8.2f * u, shY - 3.4f * u), new(cx + 8.2f * u, shY - 3.4f * u), new(cx + 7.2f * u, shY + 2.4f * u), new(cx - 7.2f * u, shY + 2.4f * u)];
+                g.FillPolygon(UiPaintCache.Brush(trim), nc);
+                g.DrawLine(UiPaintCache.Pen(Color.White, MathF.Max(1.3f, 1.45f * u)), cx - 7.6f * u, shY - 2.8f * u, cx + 7.6f * u, shY - 2.8f * u);
+                g.DrawPolygon(stroke, nc);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(248, 250, 252), MathF.Max(1.2f, 1.35f * u)), cx, shY - 2.8f * u, cx, shY + 2.4f * u);
+                break;
+
+            case AvatarOutfitStyle.ZeroTwoRedUniform:
+                // Crisp white stand collar above red military jacket
+                var zc = new RectangleF(cx - 6.2f * u, shY - 2.4f * u, 12.4f * u, 4.0f * u);
+                g.FillRectangle(UiPaintCache.Brush(trim), zc);
+                g.DrawRectangle(stroke, zc.X, zc.Y, zc.Width, zc.Height);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(22, 24, 32)), cx - 1.3f * u, shY - 0.2f * u, 2.6f * u, 2.2f * u);
+                break;
+
+            case AvatarOutfitStyle.NezhaLotusArmor:
+                // Iconic metallic golden Universe Ring (乾坤圈) resting around Nezha's neck!
+                var ringRect = new RectangleF(cx - 7.4f * u, shY - 2.4f * u, 14.8f * u, 6.2f * u);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(161, 98, 7), MathF.Max(3.0f, 3.4f * u), roundCap: true), ringRect, 4f, 172f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(250, 204, 21), MathF.Max(2.0f, 2.3f * u), roundCap: true), ringRect, 6f, 168f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(254, 249, 195), MathF.Max(0.8f, 0.9f * u), roundCap: true), ringRect, 22f, 52f);
+                break;
+
+            case AvatarOutfitStyle.CyberTechZipper:
+            case AvatarOutfitStyle.SpacesuitRingCollar:
+            case AvatarOutfitStyle.RacerStandSuit:
+            case AvatarOutfitStyle.OutdoorShellZipper:
+                g.DrawArc(UiPaintCache.Pen(trim, MathF.Max(2.2f, 2.5f * u), roundCap: true), cx - 8.8f * u, shY - 3.2f * u, 17.6f * u, 8.2f * u, 8f, 164f);
+                break;
+        }
+    }
+
+    private static void DrawAkatsukiCloud(Graphics g, float cx, float cy, float sz, Color red)
+    {
+        using var cp = new GraphicsPath();
+        cp.AddEllipse(cx - sz * 1.15f, cy - sz * 0.42f, sz * 1.15f, sz * 0.92f);
+        cp.AddEllipse(cx - sz * 0.55f, cy - sz * 0.78f, sz * 1.18f, sz * 1.12f);
+        cp.AddEllipse(cx + sz * 0.12f, cy - sz * 0.46f, sz * 1.05f, sz * 0.94f);
+        // Clean outer white outline + vivid crimson core
+        g.DrawPath(UiPaintCache.Pen(Color.White, MathF.Max(1.3f, sz * 0.42f)), cp);
+        g.FillPath(UiPaintCache.Brush(red), cp);
     }
 
     // ==================== Extended Back Props (+56) ====================

@@ -43,7 +43,24 @@ internal sealed class MobileRemoteServer : IDisposable
         {"name":"FTC Switcher 手机控制台","short_name":"FTC Remote","start_url":"/","display":"standalone","background_color":"#0b101b","theme_color":"#0b101b","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}
         """);
     private static readonly byte[] IconSvgBytes = Encoding.UTF8.GetBytes("""
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#0f172a"/><rect x="14" y="14" width="100" height="100" rx="22" fill="#172033" stroke="#3b82f6" stroke-width="4"/><path d="M40 44h48v10H52v14h28v10H52v22H40V44z" fill="#60a5fa"/><circle cx="88" cy="84" r="10" fill="#10b981"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+          <defs>
+            <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#edf9f6"/></linearGradient>
+            <linearGradient id="warm" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#ea580c"/><stop offset="55%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#facc15"/></linearGradient>
+            <linearGradient id="cool" x1="1" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0ea5e9"/><stop offset="55%" stop-color="#06b6d4"/><stop offset="100%" stop-color="#10b981"/></linearGradient>
+          </defs>
+          <rect x="6" y="6" width="116" height="116" rx="30" fill="url(#bg)" stroke="#dbe7f0" stroke-width="4"/>
+          <path d="M36 80 A34 34 0 0 1 74 32" fill="none" stroke="url(#warm)" stroke-width="11" stroke-linecap="round"/>
+          <path d="M92 48 A34 34 0 0 1 54 96" fill="none" stroke="url(#cool)" stroke-width="11" stroke-linecap="round"/>
+          <polygon points="82,46 64,64 64,53" fill="#f59e0b"/>
+          <polygon points="82,46 75,64 64,64" fill="#fb923c"/>
+          <polygon points="46,82 64,64 53,64" fill="#0f172a"/>
+          <polygon points="46,82 64,75 64,64" fill="#334155"/>
+          <polygon points="52,52 64,64 64,53" fill="#f8fafc"/>
+          <polygon points="52,52 53,64 64,64" fill="#cbd5e1"/>
+          <polygon points="76,76 64,64 75,64" fill="#f8fafc"/>
+          <polygon points="76,76 64,75 64,64" fill="#cbd5e1"/>
+        </svg>
         """);
 
     private readonly SwitcherSettings _settings;
@@ -472,7 +489,7 @@ internal sealed class MobileRemoteServer : IDisposable
                         }
                         if (req.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
                         {
-                            await WriteJsonAsync(stream, 200, new { ok = true, version = "3.1.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
+                            await WriteJsonAsync(stream, 200, new { ok = true, version = "3.2.0", server = "ftc-switcher-mobile" }, ct, keepAlive: keepAlive).ConfigureAwait(false);
                             if (!keepAlive) return;
                             continue;
                         }
@@ -999,7 +1016,7 @@ internal sealed class MobileRemoteServer : IDisposable
             timestampUtc = DateTime.UtcNow.ToString("O"),
             remoteInfo = new
             {
-                version = "3.1.0",
+                version = "3.2.0",
                 port = _port,
                 publicUrl = PublicTunnelUrl,
                 lanUrl = LanUrl,

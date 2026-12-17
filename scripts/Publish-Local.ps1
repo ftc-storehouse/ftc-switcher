@@ -117,3 +117,30 @@ if (-not $NoDesktopShortcut) {
         Write-Warning "创建桌面快捷方式失败：$($_.Exception.Message)"
     }
 }
+
+# Refresh Windows Shell icon cache & legacy Toast notification icon cache so the new bright icon shows immediately
+try {
+    $brandPng = Join-Path $repoRoot "src\FtcSwitcher\Assets\FtcSwitcher.png"
+    $appDataDir = Join-Path $env:LOCALAPPDATA "FtcSwitcher"
+    if (Test-Path -LiteralPath $brandPng) {
+        New-Item -ItemType Directory -Path $appDataDir -Force | Out-Null
+        $iconDst = Join-Path $appDataDir "app-icon-v32.png"
+        Copy-Item -LiteralPath $brandPng -Destination $iconDst -Force
+        $aumidRoot = "HKCU:\Software\Classes\AppUserModelId"
+        New-Item -Path "$aumidRoot\FtcSwitcher.Desktop" -Force | Out-Null
+        Set-ItemProperty -Path "$aumidRoot\FtcSwitcher.Desktop" -Name "DisplayName" -Value "FTC Switcher"
+        Set-ItemProperty -Path "$aumidRoot\FtcSwitcher.Desktop" -Name "IconUri" -Value $iconDst
+        Get-ChildItem $aumidRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "NotifyIconGeneratedAumid_*" } | ForEach-Object {
+            $prop = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+            if ($prop.DisplayName -eq "FtcSwitcher" -or $prop.DisplayName -eq "FTC Switcher") {
+                Set-ItemProperty -Path $_.PSPath -Name "DisplayName" -Value "FTC Switcher"
+                Set-ItemProperty -Path $_.PSPath -Name "IconUri" -Value $iconDst
+                if ($prop.IconUri -and (Test-Path -LiteralPath $prop.IconUri) -and $prop.IconUri -like "*NotifyIconGeneratedAumid_*") {
+                    try { Copy-Item -LiteralPath $iconDst -Destination $prop.IconUri -Force } catch {}
+                }
+            }
+        }
+    }
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FtcShellNotify { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }' -ErrorAction SilentlyContinue
+    [FtcShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+} catch {}

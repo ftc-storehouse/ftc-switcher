@@ -3,9 +3,9 @@
 # ⚡ FTC Switcher v3.1
 
 **All-in-One Windows Companion for AI Coding Workflows**  
-OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failover (Excluding Claude Weekly) · Google Drive Cloud Sync (Skills / MCP / Memories / Saved Accounts) · Orca-Style Mobile Remote IDE · 729-Part Anime Avatar Studio · Native WinRT OCR Screen Translator
+OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failover (Excluding Claude Weekly) · Google Drive Cloud Sync (Skills / MCP / Memories / Saved Accounts) · Orca-Style Mobile Remote IDE · 734-Part Cartoon &amp; 56-Character 3D Anime Portrait Studio · Native WinRT OCR Screen Translator
 
-[![Version](https://img.shields.io/badge/Version-3.1.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.2.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)
@@ -29,9 +29,9 @@ OpenAI Codex &amp; Google Antigravity Hot-Switching · Weekly-Aware Quota Failov
 
 <div align="center">
 
-<img src="docs/preview-avatar-studio.png" alt="729-Part Avatar & Style Studio" width="760" />
+<img src="docs/preview-avatar-studio.png" alt="734-Part Cartoon & 3D Anime Portrait Style Studio" width="760" />
 
-*Avatar & Style Studio: 729 vector parts, 24 curated presets, and shareable Look Codes*
+*Avatar & 3D Anime Style Studio: 734 vector cartoon parts, 56 built-in 3D official anime portraits + live web search, and shareable Look Codes*
 
 <br/>
 
@@ -57,8 +57,8 @@ Built on pure native `.NET 10` WinForms + Win32 ABI with **zero third-party NuGe
 - **🐋 Orca-Style Mobile Remote Console (Web PWA + Native Android)**:
   - Zero-dependency HTTP/1.1 Keep-Alive + Chunked SSE server with LAN + Cloudflare Quick/Named Tunnel and QR / 6-digit PIN pairing.
   - Inspired by **Orca Mobile Companion**: global slide-over **Agent Fleet Drawer**, tri-view session workspace (**Rich Markdown Chat** with copyable code cards, **Raw Monospace Terminal Stream**, and **Interactive File-by-File Git Diff Review** with line-level inline annotations batched straight back to the coding agent), one-tap mobile `git commit`, live `AutoEdit / Plan / YOLO` & model switching, and one-tap Google Cloud Sync.
-- **🎨 729-Part Anime & Multi-Aesthetic Avatar Studio**:
-  - Expanded to **729 vector parts (+570 new)** across 15 layers and **24 curated presets** spanning popular anime, Guofeng/Xianxia, cozy cute, dark fantasy, cyberpunk, and everyday styles, with live keyword search, 7 aesthetic filter pills, virtualized single-canvas preview grid, CRC-16 verified `FTC1:` Look Codes, and crisp anti-aliased High-DPI typography.
+- **🎨 734-Part Cartoon & 56-Character 3D Anime Portrait Studio**:
+  - Split into three studio tabs (**Cartoon Avatar / 3D Anime Portraits / UI Theme**): **734 vector cartoon parts** across 15 layers with upgraded anime bust framing and **24 curated presets**, plus **56 built-in official anime portraits** rendered with a zero-dependency real-time **3D engine** (Crystal Sphere 3D, Figure Pop-Out 3D, Hologram 3D, Studio Relief 3D), interactive mouse 3D tilt on both the studio and desktop floating orb, dual-engine Bangumi + AniList online character search, local image import, and backwards-compatible `FTC1:` Look Codes.
 - **🚀 Elevated Zero-Delay Startup & Flash-Window Elimination**:
   - Task Scheduler `ONLOGON` 0-second delay + `HighestAvailable` elevation + `Priority=1` + 5-second startup CPU boost ensures instant startup and full hotkey/overlay reliability even over elevated admin terminals.
   - Eliminates `agy.exe` background updater terminal flashes via `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `WindowStyle.Hidden`, and Win32 `Job Object` lifecycle containment.

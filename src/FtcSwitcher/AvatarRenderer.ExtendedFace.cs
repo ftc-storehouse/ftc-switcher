@@ -11,33 +11,23 @@ internal static partial class AvatarRenderer
         switch (shape)
         {
             case AvatarFaceShape.MelonSeed:
-                AddJawPath(p, cx, headCy, hr * 0.88f, hr * 1.00f, 0.30f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.88f, hr * 1.00f, 0.88f, 0.42f, 0.24f);
                 break;
             case AvatarFaceShape.BabyChubby:
-                p.AddArc(cx - hr * 0.94f, headCy - hr * 0.94f, hr * 1.88f, hr * 1.44f, 180f, 180f);
-                p.AddBezier(new PointF(cx + hr * 0.94f, headCy - hr * 0.22f), new PointF(cx + hr * 1.08f, headCy + hr * 0.60f), new PointF(cx + hr * 0.56f, headCy + hr * 0.94f), new PointF(cx, headCy + hr * 0.92f));
-                p.AddBezier(new PointF(cx, headCy + hr * 0.92f), new PointF(cx - hr * 0.56f, headCy + hr * 0.94f), new PointF(cx - hr * 1.08f, headCy + hr * 0.60f), new PointF(cx - hr * 0.94f, headCy - hr * 0.22f));
-                p.CloseFigure();
+                AddAnimeJaw(p, cx, headCy, hr * 0.96f, hr * 0.94f, 1.05f, 0.56f, 0.44f);
                 break;
             case AvatarFaceShape.CoolAngular:
-                p.AddPolygon([
-                    new PointF(cx - hr * 0.92f, headCy - hr * 0.45f), new PointF(cx - hr * 0.66f, headCy - hr * 0.96f),
-                    new PointF(cx + hr * 0.66f, headCy - hr * 0.96f), new PointF(cx + hr * 0.92f, headCy - hr * 0.45f),
-                    new PointF(cx + hr * 0.84f, headCy + hr * 0.46f), new PointF(cx, headCy + hr * 1.02f),
-                    new PointF(cx - hr * 0.84f, headCy + hr * 0.46f)
-                ]);
+                // Smooth slender angular anime jawline (Itachi, Levi, Sukuna — replaces rigid 7-edge polygon!)
+                AddAnimeJaw(p, cx, headCy, hr * 0.88f, hr * 1.02f, 0.84f, 0.44f, 0.19f);
                 break;
             case AvatarFaceShape.CatCheek:
-                p.AddArc(cx - hr * 0.96f, headCy - hr * 0.94f, hr * 1.92f, hr * 1.48f, 180f, 180f);
-                p.AddBezier(new PointF(cx + hr * 0.96f, headCy - hr * 0.16f), new PointF(cx + hr * 1.04f, headCy + hr * 0.48f), new PointF(cx + hr * 0.34f, headCy + hr * 0.90f), new PointF(cx, headCy + hr * 0.94f));
-                p.AddBezier(new PointF(cx, headCy + hr * 0.94f), new PointF(cx - hr * 0.34f, headCy + hr * 0.90f), new PointF(cx - hr * 1.04f, headCy + hr * 0.48f), new PointF(cx - hr * 0.96f, headCy - hr * 0.16f));
-                p.CloseFigure();
+                AddAnimeJaw(p, cx, headCy, hr * 0.95f, hr * 0.95f, 1.00f, 0.46f, 0.28f);
                 break;
             case AvatarFaceShape.MatureElegant:
-                AddJawPath(p, cx, headCy, hr * 0.86f, hr * 1.04f, 0.24f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.86f, hr * 1.03f, 0.85f, 0.42f, 0.21f);
                 break;
             case AvatarFaceShape.AlmondSoft:
-                p.AddEllipse(cx - hr * 0.92f, headCy - hr * 0.96f, hr * 1.84f, hr * 1.94f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.91f, hr * 0.98f, 0.93f, 0.44f, 0.30f);
                 break;
             case AvatarFaceShape.MechaVisage:
                 p.AddPolygon([
@@ -48,19 +38,19 @@ internal static partial class AvatarRenderer
                 ]);
                 break;
             case AvatarFaceShape.DollPlush:
-                p.AddEllipse(cx - hr * 0.98f, headCy - hr * 0.92f, hr * 1.96f, hr * 1.86f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.95f, hr * 0.94f, 0.99f, 0.48f, 0.35f);
                 break;
             case AvatarFaceShape.FoxTapered:
-                AddJawPath(p, cx, headCy, hr * 0.92f, hr * 0.98f, 0.22f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.90f, hr * 0.99f, 0.87f, 0.42f, 0.20f);
                 break;
             case AvatarFaceShape.PuppyRound:
-                p.AddEllipse(cx - hr * 1.02f, headCy - hr * 0.92f, hr * 2.04f, hr * 1.88f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.98f, hr * 0.94f, 1.02f, 0.52f, 0.44f);
                 break;
             case AvatarFaceShape.GothicPointed:
-                AddJawPath(p, cx, headCy, hr * 0.85f, hr * 1.05f, 0.16f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.85f, hr * 1.04f, 0.82f, 0.44f, 0.16f);
                 break;
             case AvatarFaceShape.JadeGuofeng:
-                AddJawPath(p, cx, headCy, hr * 0.90f, hr * 1.00f, 0.34f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.89f, hr * 1.01f, 0.87f, 0.44f, 0.22f);
                 break;
             case AvatarFaceShape.HoloHex:
                 p.AddPolygon([
@@ -70,24 +60,16 @@ internal static partial class AvatarRenderer
                 ]);
                 break;
             case AvatarFaceShape.RetroFilmSoft:
-                p.AddEllipse(cx - hr * 0.93f, headCy - hr * 0.95f, hr * 1.86f, hr * 1.92f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.92f, hr * 0.97f, 0.94f, 0.46f, 0.32f);
                 break;
             case AvatarFaceShape.FluffyDango:
                 p.AddEllipse(cx - hr * 1.08f, headCy - hr * 0.90f, hr * 2.16f, hr * 1.86f);
                 break;
             case AvatarFaceShape.StarDropFace:
             default:
-                AddJawPath(p, cx, headCy, hr * 0.93f, hr * 0.96f, 0.28f);
+                AddAnimeJaw(p, cx, headCy, hr * 0.92f, hr * 0.96f, 0.93f, 0.45f, 0.27f);
                 break;
         }
-    }
-
-    private static void AddJawPath(GraphicsPath p, float cx, float headCy, float rx, float ry, float chinWidthFactor)
-    {
-        p.AddArc(cx - rx, headCy - ry, rx * 2f, ry * 1.48f, 180f, 180f);
-        p.AddBezier(new PointF(cx + rx, headCy - ry * 0.24f), new PointF(cx + rx * 0.94f, headCy + ry * 0.54f), new PointF(cx + rx * chinWidthFactor, headCy + ry * 0.94f), new PointF(cx, headCy + ry * 0.98f));
-        p.AddBezier(new PointF(cx, headCy + ry * 0.98f), new PointF(cx - rx * chinWidthFactor, headCy + ry * 0.94f), new PointF(cx - rx * 0.94f, headCy + ry * 0.54f), new PointF(cx - rx, headCy - ry * 0.24f));
-        p.CloseFigure();
     }
 
     private static void DrawExtendedFaceOverlay(Graphics g, float cx, float headCy, float hr, float u, AvatarFaceShape shape, Color skin, Color ink, float ol)
@@ -184,16 +166,23 @@ internal static partial class AvatarRenderer
         switch (style)
         {
             case AvatarEyeStyle.MangekyoPinwheel:
-                FillBaseSclera(Color.White);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(215, 24, 24)), ex - r, ey - r, r * 2f, r * 2f);
-                g.DrawEllipse(thinInk, ex - r, ey - r, r * 2f, r * 2f);
+                FillBaseSclera(Color.White, 1.08f, 0.72f);
+                var mr = r * 0.86f;
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 26, 26)), ex - mr, ey - mr * 0.92f, mr * 2f, mr * 1.84f);
+                g.DrawEllipse(thinInk, ex - mr, ey - mr * 0.92f, mr * 2f, mr * 1.84f);
                 for (int i = 0; i < 3; i++)
                 {
-                    var a = (i * 120f - 90f) * MathF.PI / 180f;
-                    g.DrawLine(UiPaintCache.Pen(ink, MathF.Max(1.2f, 1.3f * u), roundCap: true), ex, ey, ex + MathF.Cos(a) * r * 0.85f, ey + MathF.Sin(a) * r * 0.85f);
+                    var a0 = (i * 120f - 90f) * MathF.PI / 180f;
+                    var a1 = a0 + 0.55f;
+                    g.FillPolygon(UiPaintCache.Brush(Color.FromArgb(18, 18, 24)), [
+                        new PointF(ex, ey),
+                        new PointF(ex + MathF.Cos(a0) * mr * 0.92f, ey + MathF.Sin(a0) * mr * 0.86f),
+                        new PointF(ex + MathF.Cos(a1) * mr * 0.62f, ey + MathF.Sin(a1) * mr * 0.58f)
+                    ]);
                 }
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(215, 24, 24)), ex - r * 0.25f, ey - r * 0.25f, r * 0.5f, r * 0.5f);
-                DrawStandardLash();
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 26, 26)), ex - mr * 0.24f, ey - mr * 0.24f, mr * 0.48f, mr * 0.48f);
+                g.DrawLine(topPen, ex - side * ew * 0.54f, ey - h * 0.26f, ex + side * ew * 0.58f, ey - h * 0.40f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(145, ink), MathF.Max(0.75f, 0.8f * u)), ex - ew * 0.44f, ey - h * 0.20f, ew * 0.88f, h * 0.66f, 15f, 150f);
                 break;
 
             case AvatarEyeStyle.MangekyoHexStar:
@@ -281,11 +270,10 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.ElfEmeraldCalm:
-                FillBaseSclera(Color.White, 1.04f, 0.70f);
-                var er = r * 0.82f;
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - er, ey - er * 0.85f, er * 2f, er * 1.70f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - er * 0.42f, ey - er * 0.48f, er * 0.46f, er * 0.46f);
-                g.DrawLine(topPen, ex - ew * 0.56f, ey - h * 0.34f, ex + ew * 0.56f, ey - h * 0.30f);
+                FillBaseSclera(Color.White, 1.06f, 0.72f);
+                DrawAnimeIris(g, ex, ey + h * 0.02f, r * 0.84f, r * 0.72f, iris, ink, u);
+                g.DrawLine(topPen, ex - side * ew * 0.54f, ey - h * 0.30f, ex + side * ew * 0.58f, ey - h * 0.36f);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(95, ink), MathF.Max(0.65f, 0.7f * u), roundCap: true), ex - ew * 0.36f, ey - h * 0.50f, ex + ew * 0.36f, ey - h * 0.50f);
                 break;
 
             case AvatarEyeStyle.GeassSigil:
@@ -298,13 +286,13 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.SukunaDoubleSlit:
-                FillBaseSclera(Color.White, 1.08f, 0.68f);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), ex - r * 0.72f, ey - r * 0.64f, r * 1.44f, r * 1.28f);
-                g.FillEllipse(UiPaintCache.Brush(ink), ex - r * 0.24f, ey - r * 0.24f, r * 0.48f, r * 0.48f);
-                g.DrawLine(topPen, ex - ew * 0.58f, ey - h * 0.34f, ex + ew * 0.58f, ey - h * 0.28f);
-                // Iconic second smaller Sukuna eye right underneath!
-                g.DrawArc(thinInk, ex - ew * 0.36f, ey + h * 0.36f, ew * 0.72f, h * 0.34f, 190f, 160f);
-                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), ex - 1.1f * u, ey + h * 0.46f, 2.2f * u, 1.6f * u);
+                FillBaseSclera(Color.White, 1.10f, 0.62f);
+                DrawAnimeIris(g, ex, ey, r * 0.66f, r * 0.58f, Color.FromArgb(220, 38, 38), ink, u, drawSmallSpark: false);
+                g.DrawLine(topPen, ex - side * ew * 0.54f, ey - h * 0.22f, ex + side * ew * 0.60f, ey - h * 0.40f);
+                // Iconic second smaller Sukuna eye tucked tightly beneath main eye
+                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - ew * 0.26f, ey + h * 0.30f, ew * 0.52f, h * 0.24f);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(220, 38, 38)), ex - 1.0f * u, ey + h * 0.34f, 2.0f * u, 1.5f * u);
+                g.DrawArc(thinInk, ex - ew * 0.30f, ey + h * 0.26f, ew * 0.60f, h * 0.28f, 188f, 164f);
                 break;
 
             case AvatarEyeStyle.AizenColdGaze:
@@ -349,28 +337,26 @@ internal static partial class AvatarRenderer
             case AvatarEyeStyle.MaidAquaSoft:
             case AvatarEyeStyle.GenkiDoubleSpark:
                 FillBaseSclera(Color.White, 1.12f, 1.12f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r, ey - r, r * 2f, r * 2f);
-                g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(iris, Color.White, 0.42)), ex - r * 0.68f, ey + r * 0.05f, r * 1.36f, r * 0.78f);
-                g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(iris, Color.Black, 0.45)), ex - r * 0.34f, ey - r * 0.34f, r * 0.68f, r * 0.68f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.58f, ey - r * 0.62f, r * 0.56f, r * 0.56f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex + r * 0.22f, ey + r * 0.24f, r * 0.34f, r * 0.34f);
+                DrawAnimeIris(g, ex, ey, r * 0.96f, r * 0.98f, iris, ink, u);
                 DrawStandardLash();
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(95, ink), MathF.Max(0.65f, 0.7f * u)), ex - ew * 0.40f, ey - h * 0.66f, ew * 0.80f, h * 0.48f, 205f, 130f);
                 break;
 
             case AvatarEyeStyle.ZeroTwoAllure:
             case AvatarEyeStyle.FoxUpturned:
-                FillBaseSclera(Color.White, 1.12f, 0.82f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r * 0.82f, ey - r * 0.80f, r * 1.64f, r * 1.60f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.35f, ey - r * 0.42f, r * 0.40f, r * 0.40f);
-                g.DrawLine(topPen, ex - ew * 0.50f, ey - h * 0.22f, ex + side * ew * 0.66f, ey - h * 0.56f);
-                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(220, 38, 38), MathF.Max(1.0f, 1.1f * u), roundCap: true), ex + side * ew * 0.30f, ey - h * 0.36f, ex + side * ew * 0.68f, ey - h * 0.56f);
+                FillBaseSclera(Color.White, 1.12f, 0.84f);
+                DrawAnimeIris(g, ex, ey, r * 0.80f, r * 0.78f, iris, ink, u);
+                // Fixed mirrored upturned lash + iconic Zero Two crimson winged eyeliner!
+                g.DrawLine(topPen, ex - side * ew * 0.52f, ey - h * 0.22f, ex + side * ew * 0.66f, ey - h * 0.52f);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(228, 34, 48), MathF.Max(1.35f, 1.55f * u), roundCap: true), ex + side * ew * 0.24f, ey - h * 0.34f, ex + side * ew * 0.78f, ey - h * 0.58f);
+                g.DrawLine(UiPaintCache.Pen(Color.FromArgb(195, 228, 34, 48), MathF.Max(0.95f, 1.05f * u), roundCap: true), ex + side * ew * 0.30f, ey + h * 0.28f, ex + side * ew * 0.66f, ey + h * 0.08f);
                 break;
 
             case AvatarEyeStyle.AnyaSparkleShock:
-                FillBaseSclera(Color.White, 1.14f, 1.14f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r, ey - r, r * 2f, r * 2f);
-                DrawFourStar(g, ex - r * 0.32f, ey - r * 0.28f, r * 0.58f, Color.White);
-                DrawFourStar(g, ex + r * 0.34f, ey + r * 0.26f, r * 0.40f, Color.FromArgb(254, 240, 138));
+                FillBaseSclera(Color.White, 1.14f, 1.12f);
+                DrawAnimeIris(g, ex, ey, r * 0.94f, r * 0.94f, iris, ink, u, drawSmallSpark: false);
+                DrawFourStar(g, ex - r * 0.34f, ey - r * 0.30f, r * 0.52f, Color.White);
+                DrawFourStar(g, ex + r * 0.32f, ey + r * 0.26f, r * 0.34f, Color.FromArgb(254, 240, 138));
                 DrawStandardLash();
                 break;
 
@@ -379,19 +365,15 @@ internal static partial class AvatarRenderer
             case AvatarEyeStyle.KurapikaFlame:
                 FillBaseSclera(Color.White, 1.10f, 0.86f);
                 var crim = style == AvatarEyeStyle.KurapikaFlame ? Color.FromArgb(239, 68, 68) : iris;
-                g.FillEllipse(UiPaintCache.Brush(crim), ex - r * 0.88f, ey - r * 0.88f, r * 1.76f, r * 1.76f);
-                g.FillEllipse(UiPaintCache.Brush(SwitcherPalette.BlendColor(crim, Color.Black, 0.5)), ex - r * 0.36f, ey - r * 0.36f, r * 0.72f, r * 0.72f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.44f, ey - r * 0.46f, r * 0.42f, r * 0.42f);
-                g.DrawLine(topPen, ex - ew * 0.54f, ey - h * 0.32f, ex + side * ew * 0.62f, ey - h * 0.48f);
+                DrawAnimeIris(g, ex, ey, r * 0.86f, r * 0.86f, crim, ink, u);
+                g.DrawLine(topPen, ex - side * ew * 0.54f, ey - h * 0.30f, ex + side * ew * 0.62f, ey - h * 0.48f);
                 break;
 
             case AvatarEyeStyle.DollGlassGem:
             case AvatarEyeStyle.GlassMarble:
                 FillBaseSclera(Color.White, 1.10f, 1.10f);
-                using (var gb = new LinearGradientBrush(new PointF(ex, ey - r), new PointF(ex, ey + r), SwitcherPalette.BlendColor(iris, Color.Black, 0.25), SwitcherPalette.BlendColor(iris, Color.White, 0.52)))
-                    g.FillEllipse(gb, ex - r, ey - r, r * 2f, r * 2f);
-                g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(160, Color.White), MathF.Max(0.9f, 1f * u)), ex - r * 0.72f, ey - r * 0.72f, r * 1.44f, r * 1.44f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.48f, ey - r * 0.56f, r * 0.52f, r * 0.40f);
+                DrawAnimeIris(g, ex, ey, r * 0.96f, r * 0.96f, iris, ink, u);
+                g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(145, Color.White), MathF.Max(0.75f, 0.85f * u)), ex - r * 0.68f, ey - r * 0.68f, r * 1.36f, r * 1.36f);
                 DrawStandardLash();
                 break;
 
@@ -400,10 +382,8 @@ internal static partial class AvatarRenderer
             case AvatarEyeStyle.KilluaLightningCat:
             case AvatarEyeStyle.AmberCatSlit:
                 FillBaseSclera(Color.White, 1.08f, 0.84f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r * 0.90f, ey - r * 0.86f, r * 1.80f, r * 1.72f);
-                g.FillEllipse(UiPaintCache.Brush(ink), ex - r * 0.20f, ey - r * 0.72f, r * 0.40f, r * 1.44f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.42f, ey - r * 0.44f, r * 0.34f, r * 0.34f);
-                g.DrawLine(topPen, ex - ew * 0.56f, ey - h * 0.34f, ex + side * ew * 0.62f, ey - h * 0.48f);
+                DrawAnimeIris(g, ex, ey, r * 0.88f, r * 0.84f, iris, ink, u, slitPupil: true);
+                g.DrawLine(topPen, ex - side * ew * 0.54f, ey - h * 0.32f, ex + side * ew * 0.62f, ey - h * 0.48f);
                 break;
 
             case AvatarEyeStyle.HisokaPlayful:
@@ -415,8 +395,7 @@ internal static partial class AvatarRenderer
 
             case AvatarEyeStyle.PhoenixGuofeng:
                 FillBaseSclera(Color.White, 1.14f, 0.66f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r * 0.76f, ey - r * 0.64f, r * 1.52f, r * 1.28f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.32f, ey - r * 0.30f, r * 0.34f, r * 0.34f);
+                DrawAnimeIris(g, ex, ey, r * 0.74f, r * 0.62f, iris, ink, u);
                 g.DrawLine(topPen, ex - side * ew * 0.50f, ey - h * 0.14f, ex + side * ew * 0.68f, ey - h * 0.48f);
                 g.DrawArc(thinInk, ex - ew * 0.46f, ey - h * 0.20f, ew * 0.92f, h * 0.64f, 10f, 160f);
                 break;
@@ -424,8 +403,7 @@ internal static partial class AvatarRenderer
             case AvatarEyeStyle.PeachBlossomEye:
             case AvatarEyeStyle.PuppyDroopy:
                 FillBaseSclera(Color.White, 1.08f, 0.98f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r * 0.92f, ey - r * 0.92f, r * 1.84f, r * 1.84f);
-                g.FillEllipse(UiPaintCache.Brush(Color.White), ex - r * 0.46f, ey - r * 0.48f, r * 0.48f, r * 0.48f);
+                DrawAnimeIris(g, ex, ey, r * 0.88f, r * 0.90f, iris, ink, u);
                 g.DrawArc(topPen, ex - ew * 0.54f, ey - h * 0.46f, ew * 1.08f, h * 0.88f, side < 0 ? 180f : 200f, 155f);
                 break;
 
@@ -457,8 +435,8 @@ internal static partial class AvatarRenderer
 
             case AvatarEyeStyle.SakuraPetalIris:
                 FillBaseSclera(Color.White, 1.10f, 1.06f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r, ey - r, r * 2f, r * 2f);
-                DrawFlower(g, ex, ey, r * 0.68f, 5, Color.FromArgb(255, 228, 240), Color.White);
+                DrawAnimeIris(g, ex, ey, r * 0.96f, r * 0.96f, iris, ink, u, drawSmallSpark: false);
+                DrawFlower(g, ex, ey + r * 0.04f, r * 0.56f, 5, Color.FromArgb(235, 255, 228, 240), Color.White);
                 DrawStandardLash();
                 break;
 
@@ -485,10 +463,11 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarEyeStyle.DeadFishBored:
-                FillBaseSclera(Color.White, 1.06f, 0.58f);
-                g.FillEllipse(UiPaintCache.Brush(iris), ex - r * 0.56f, ey - r * 0.36f, r * 1.12f, r * 0.88f);
-                g.FillEllipse(UiPaintCache.Brush(ink), ex - r * 0.24f, ey - r * 0.14f, r * 0.48f, r * 0.48f);
-                g.DrawLine(topPen, ex - ew * 0.56f, ey - h * 0.28f, ex + ew * 0.56f, ey - h * 0.28f);
+                // Iconic Levi bored narrow steel-grey eye + subtle under-eye shadow
+                FillBaseSclera(Color.White, 1.08f, 0.56f);
+                DrawAnimeIris(g, ex, ey + h * 0.02f, r * 0.54f, r * 0.44f, iris, ink, u, drawSmallSpark: false);
+                g.DrawLine(topPen, ex - ew * 0.58f, ey - h * 0.26f, ex + ew * 0.58f, ey - h * 0.26f);
+                g.DrawArc(UiPaintCache.Pen(Color.FromArgb(72, 100, 116, 139), MathF.Max(0.75f, 0.85f * u), roundCap: true), ex - ew * 0.42f, ey + h * 0.16f, ew * 0.84f, h * 0.44f, 15f, 150f);
                 break;
 
             case AvatarEyeStyle.TearyWatery:
@@ -746,12 +725,22 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarMouthStyle.SukunaSmirk:
-                g.DrawArc(UiPaintCache.Pen(ink, MathF.Max(1.4f, 1.6f * u * ol), roundCap: true), cx - w * 0.72f, my - 3.6f * u * scale, w * 1.44f, 6.4f * u * scale, 12f, 156f);
-                g.DrawLine(p, cx + w * 0.56f, my - 1.2f * u, cx + w * 0.78f, my - 2.6f * u);
+                using (var sp2 = new GraphicsPath())
+                {
+                    sp2.AddArc(cx - w * 0.72f, my - 3.6f * u * scale, w * 1.44f, 6.4f * u * scale, 8f, 156f);
+                    sp2.CloseFigure();
+                    g.FillPath(UiPaintCache.Brush(Color.FromArgb(245, Color.White)), sp2);
+                    g.DrawPath(UiPaintCache.Pen(ink, MathF.Max(1.3f, 1.45f * u * ol), roundCap: true), sp2);
+                }
+                g.DrawLine(p, cx + w * 0.62f, my - 1.2f * u, cx + w * 0.86f, my - 2.9f * u);
                 break;
 
             case AvatarMouthStyle.AnyaHehSmirk:
-                g.DrawBezier(p, new PointF(cx - w * 0.46f, my + 0.6f * u), new PointF(cx - w * 0.10f, my - 0.8f * u), new PointF(cx + w * 0.16f, my + 1.2f * u), new PointF(cx + w * 0.50f, my - 1.4f * u));
+                g.DrawBezier(UiPaintCache.Pen(ink, MathF.Max(1.3f, 1.5f * u * ol), roundCap: true),
+                    new PointF(cx - w * 0.50f, my + 0.8f * u),
+                    new PointF(cx - w * 0.10f, my + 0.1f * u),
+                    new PointF(cx + w * 0.24f, my + 1.0f * u),
+                    new PointF(cx + w * 0.56f, my - 1.8f * u));
                 break;
 
             case AvatarMouthStyle.SharkSharpTeeth:
@@ -1105,9 +1094,27 @@ internal static partial class AvatarRenderer
         switch (mark)
         {
             case AvatarMarkStyle.TanjiroFlameMark:
-                var tx = cx - eyeDx * 0.85f + ox;
-                var ty = headCy - hr * 0.56f + oy;
-                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(tx - 2.8f * u * scale, ty + 2.4f * u), new PointF(tx - 1.2f * u, ty - 2.6f * u * scale), new PointF(tx + 0.4f * u, ty - 0.6f * u), new PointF(tx + 2.0f * u * scale, ty - 2.8f * u * scale), new PointF(tx + 2.6f * u * scale, ty + 2.4f * u)]);
+                // Iconic layered Demon Slayer crimson flame scar clearly visible on upper-left forehead!
+                var tx = cx - hr * 0.40f + ox;
+                var ty = headCy - hr * 0.44f + oy;
+                PointF[] outerFlame = [
+                    new(tx - 3.0f * u * scale, ty + 2.2f * u * scale),
+                    new(tx - 2.4f * u * scale, ty - 1.4f * u * scale),
+                    new(tx - 1.0f * u * scale, ty - 3.2f * u * scale),
+                    new(tx + 0.1f * u * scale, ty - 1.0f * u * scale),
+                    new(tx + 1.4f * u * scale, ty - 3.4f * u * scale),
+                    new(tx + 2.8f * u * scale, ty - 0.8f * u * scale),
+                    new(tx + 3.2f * u * scale, ty + 1.8f * u * scale),
+                    new(tx + 1.2f * u * scale, ty + 2.8f * u * scale),
+                    new(tx - 1.2f * u * scale, ty + 1.6f * u * scale)
+                ];
+                g.FillPolygon(UiPaintCache.Brush(col), outerFlame);
+                g.FillPolygon(UiPaintCache.Brush(SwitcherPalette.BlendColor(col, Color.FromArgb(244, 63, 94), 0.35)), [
+                    new PointF(tx - 1.6f * u * scale, ty + 1.2f * u * scale),
+                    new PointF(tx - 0.4f * u * scale, ty - 1.8f * u * scale),
+                    new PointF(tx + 0.9f * u * scale, ty - 1.6f * u * scale),
+                    new PointF(tx + 1.6f * u * scale, ty + 1.4f * u * scale)
+                ]);
                 break;
 
             case AvatarMarkStyle.NarutoSageWhiskers:
@@ -1165,12 +1172,21 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarMarkStyle.SukunaFaceLines:
-                var skp = UiPaintCache.Pen(col, MathF.Max(1.4f, 1.6f * u), roundCap: true);
-                g.DrawLine(skp, cx - 3.4f * u + ox, eyeY + 2.2f * u + oy, cx + 3.4f * u + ox, eyeY + 2.2f * u + oy);
+                // Full iconic Sukuna facial curse markings (forehead twin bands + nose bridge + cheek double curves + chin bar)
+                var skp = UiPaintCache.Pen(col, MathF.Max(1.3f, 1.45f * u), roundCap: true);
+                var skThin = UiPaintCache.Pen(col, MathF.Max(0.95f, 1.05f * u), roundCap: true);
+                // Forehead twin curved bands & center emblem
+                g.DrawArc(skp, cx - hr * 0.50f + ox, headCy - hr * 0.64f + oy, hr * 1.00f, hr * 0.22f, 195f, 150f);
+                g.DrawArc(skThin, cx - hr * 0.34f + ox, headCy - hr * 0.52f + oy, hr * 0.68f, hr * 0.16f, 195f, 150f);
+                g.DrawLine(skp, cx + ox, headCy - hr * 0.66f + oy, cx + ox, headCy - hr * 0.46f + oy);
+                // Nose bridge & chin
+                g.DrawLine(skp, cx - 2.6f * u + ox, eyeY + 1.8f * u + oy, cx + 2.6f * u + ox, eyeY + 1.8f * u + oy);
+                g.DrawLine(skThin, cx - 1.8f * u + ox, headCy + hr * 0.74f + oy, cx + 1.8f * u + ox, headCy + hr * 0.74f + oy);
+                // Double sharp cheek curves
                 foreach (var s in new[] { -1f, 1f })
                 {
-                    g.DrawLine(skp, cx + s * hr * 0.86f, eyeY + 2.2f * u + oy, cx + s * hr * 0.56f, eyeY + 3.2f * u + oy);
-                    g.DrawLine(skp, cx + s * hr * 0.84f, eyeY + 5.0f * u + oy, cx + s * hr * 0.52f, eyeY + 5.8f * u + oy);
+                    g.DrawLine(skp, cx + s * hr * 0.85f, eyeY + 2.0f * u + oy, cx + s * hr * 0.56f, eyeY + 3.0f * u + oy);
+                    g.DrawLine(skp, cx + s * hr * 0.82f, eyeY + 4.4f * u + oy, cx + s * hr * 0.52f, eyeY + 5.1f * u + oy);
                 }
                 break;
 
@@ -1196,8 +1212,13 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarMarkStyle.ItachiTearLines:
+                var tearP = UiPaintCache.Pen(col, MathF.Max(0.95f, 1.05f * u * ol), roundCap: true);
                 foreach (var s in new[] { -1f, 1f })
-                    g.DrawLine(thinPen, cx + s * (eyeDx * 0.55f) + ox, eyeY + 2.8f * u + oy, cx + s * (eyeDx * 0.65f) + ox, eyeY + 7.2f * u * scale + oy);
+                    g.DrawBezier(tearP,
+                        new PointF(cx + s * (eyeDx * 0.52f) + ox, eyeY + 2.2f * u + oy),
+                        new PointF(cx + s * (eyeDx * 0.62f) + ox, eyeY + 4.6f * u * scale + oy),
+                        new PointF(cx + s * (eyeDx * 0.72f) + ox, eyeY + 6.4f * u * scale + oy),
+                        new PointF(cx + s * (eyeDx * 0.68f) + ox, eyeY + 8.0f * u * scale + oy));
                 break;
 
             case AvatarMarkStyle.FlameHashiraMark:
@@ -1220,9 +1241,11 @@ internal static partial class AvatarRenderer
 
             case AvatarMarkStyle.NezhaLotusMark:
             case AvatarMarkStyle.LotusHuadian:
-                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx, fy - 3.6f * u * scale), new PointF(fx + 1.4f * u * scale, fy + 1.8f * u), new PointF(fx - 1.4f * u * scale, fy + 1.8f * u)]);
-                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx - 3.2f * u * scale, fy - 1.2f * u), new PointF(fx - 0.6f * u, fy + 1.8f * u), new PointF(fx - 2.2f * u * scale, fy + 2.2f * u)]);
-                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx + 3.2f * u * scale, fy - 1.2f * u), new PointF(fx + 0.6f * u, fy + 1.8f * u), new PointF(fx + 2.2f * u * scale, fy + 2.2f * u)]);
+                var nfy = headCy - hr * 0.42f + oy;
+                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx, nfy - 3.8f * u * scale), new PointF(fx + 1.5f * u * scale, nfy + 2.0f * u), new PointF(fx - 1.5f * u * scale, nfy + 2.0f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx - 3.4f * u * scale, nfy - 1.2f * u), new PointF(fx - 0.5f * u, nfy + 1.9f * u), new PointF(fx - 2.2f * u * scale, nfy + 2.4f * u)]);
+                g.FillPolygon(UiPaintCache.Brush(col), [new PointF(fx + 3.4f * u * scale, nfy - 1.2f * u), new PointF(fx + 0.5f * u, nfy + 1.9f * u), new PointF(fx + 2.2f * u * scale, nfy + 2.4f * u)]);
+                g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(251, 146, 60)), fx - 0.8f * u * scale, nfy + 0.2f * u, 1.6f * u * scale, 1.6f * u * scale);
                 break;
 
             case AvatarMarkStyle.AobingDragonScale:
@@ -1234,13 +1257,14 @@ internal static partial class AvatarRenderer
                 break;
 
             case AvatarMarkStyle.PlumHuadian:
-                DrawFlower(g, fx, fy, 3.2f * u * scale, 5, col, Color.FromArgb(254, 240, 138));
+                DrawFlower(g, fx, headCy - hr * 0.42f + oy, 3.0f * u * scale, 5, col, Color.FromArgb(254, 240, 138));
                 break;
 
             case AvatarMarkStyle.GoldSwordSigil:
+                var sfy = headCy - hr * 0.44f + oy;
                 var swp = UiPaintCache.Pen(col, MathF.Max(1.2f, 1.35f * u), roundCap: true);
-                g.DrawLine(swp, fx, fy - 3.8f * u * scale, fx, fy + 3.2f * u * scale);
-                g.DrawLine(swp, fx - 2.2f * u * scale, fy - 1.2f * u, fx + 2.2f * u * scale, fy - 1.2f * u);
+                g.DrawLine(swp, fx, sfy - 3.4f * u * scale, fx, sfy + 2.8f * u * scale);
+                g.DrawLine(swp, fx - 2.0f * u * scale, sfy - 1.0f * u, fx + 2.0f * u * scale, sfy - 1.0f * u);
                 break;
 
             case AvatarMarkStyle.ButterflyTempleMark:

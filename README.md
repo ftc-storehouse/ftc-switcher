@@ -3,9 +3,9 @@
 # ⚡ FTC Switcher v3.1
 
 **面向 Windows 的全能 AI 编程工作台伴侣**  
-OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能防误切 · 谷歌云跨机全资产同步 · Orca 风格手机远程控制台 · 729 部件动漫捏脸工坊 · 原位 OCR 截图翻译贴图
+OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能防误切 · 谷歌云跨机全资产同步 · Orca 风格手机远程控制台 · 734 部件卡通捏脸 &amp; 56 款 3D 动漫真人工坊 · 原位 OCR 截图翻译贴图
 
-[![Version](https://img.shields.io/badge/Version-3.1.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.2.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)
@@ -29,9 +29,9 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 
 <div align="center">
 
-<img src="docs/preview-avatar-studio.png" alt="729 部件捏脸与外观样式工坊" width="760" />
+<img src="docs/preview-avatar-studio.png" alt="734 部件卡通捏脸与 3D 动漫真人样式工坊" width="760" />
 
-*捏脸与外观样式工坊：729 部件自由拼搭、24 款预设模板与样子码分享*
+*捏脸与 3D 动漫真人样式工坊：卡通捏脸 / 3D 动漫真人（56 款官方原画 + 全网搜图）/ 软件主题三板块*
 
 <br/>
 
@@ -64,7 +64,7 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 | **☁️ 谷歌云全资产同步 & 个人记忆中心** | 独立 Google 云账号（`drive.file` 最小权限）+ **6 路并发 + MD5 秒级去重复用 + 断点续传**；自动同步 **Skills / 外科手术级 MCP / 原生记忆 / 「关于我的记忆」 / 已登录的 Codex & 反重力账号**；可选 **AES-256-GCM 主密码端到端加密**与 **Notion 双向镜像**；新电脑登录主账号即一键还原全部配置与账号。 |
 | **🔄 5h + 周额度双维度自动切号（防误切）** | 同时监测 **5 小时窗口** 与 **7 天周额度窗口**，归零自动切换到剩余最高备用账号；针对 Antigravity **精准排除 Claude 周额度**（仅检测 5h 与 Gemini 周额度，彻底杜绝因 Claude 周额度耗尽而误切健康 Gemini 账号），并在同等 5h 下优先按周额度择优。 |
 | **🐋 Orca 风格手机远程控制台 (PWA + Android)** | 深度借鉴 **Orca Mobile Companion** 架构重构：全局 **侧滑 Agent 舰队抽屉** 秒切多工作区会话、**对话流（完整 Markdown + 一键复制代码块）/ 原始终端流 / 交互式逐行 Git Diff 审查**三视图，支持点选任意 Diff 代码行添加批注并 **一键批量发给 Agent 修改**、手机端直接 `git commit`、实时热切换 `AutoEdit / Plan / YOLO` 策略与一键触发谷歌云同步。 |
-| **🎨 729 部件动漫与多元美学捏脸工坊** | 部件总数暴增至 **729 个（新增 570+ 部件）**，覆盖热门动漫（鬼灭、火影、咒术、葬送的芙莉莲、间谍过家家、初音、进击的巨人、哪吒等）、国风仙侠、甜萌治愈、暗黑奇幻、赛博潮流与日常百搭；内置 **24 套精选预设**、关键词实时搜索、7 大风格筛选标签与虚拟化高速画布；彻底修复高分屏字体彩边与裁剪问题。 |
+| **🎨 734 部件卡通捏脸 + 56 款 3D 动漫真人** | 样式工坊升级为**「卡通捏脸 / 3D 动漫真人 / 软件主题」三板块**：卡通端升级至 **734 部件**、半身构图与 24 款精修预设；新增**「3D 动漫真人」**板块，内置 **56 位**热门日漫与国漫官方原画，零依赖实时渲染 **水晶球 3D / 手办破框 3D / 全息幻影 3D / 景深浮雕 3D** 四种立体特效并支持鼠标 3D 旋转互动，支持 **Bangumi + AniList 全网搜图**与本地图片导入自动 3D 化。 |
 | **🚀 管理员零延迟开机秒启 & 彻底根治闪窗** | 通过 Windows 任务计划程序注册 `ONLOGON` **0 秒延迟 · HighestAvailable 管理员权限 · Priority=1** 任务（电池模式同样生效），启动前 5 秒临时提权 `High` 进程优先级随后自动回落；底层注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` + `WindowStyle.Hidden` + Win32 `Job Object` 彻底消除 `agy.exe` 后台更新导致的黑框闪窗。 |
 | **🪟 真隔离应用多开 & Gemini 接力台** | 反重力 / Codex / 任意 Windows 应用独立隔离多开（NTFS 联接零拷贝共享宿主插件/Skills/MCP）；反重力全号耗尽时自动脱敏提取上下文生成 `HANDOFF.md`，无缝接力给 Gemini CLI / 本地 MCP 桥 / Gemini API 并支持一键交回。 |
 | **✂️ 零界面原位 OCR 截图翻译 & 桌面晾衣架** | `Shift + Win + X` 跨屏框选，原生 WinRT OCR 毫秒识别 + 免 Key 多通道翻译原位覆盖贴图，支持滚轮缩放与透明度调节；`·` 键一键全局开关，并内置可爱「桌面晾衣架」集中收纳与还原贴图。 |
@@ -102,8 +102,9 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 - **多引擎极速托管**：支持 **⚡ 极速直连 API**（0ms 冷启动直连本地/中转网关 + 轻量工作区工具）以及 **Codex CLI / Gemini CLI / Claude Code / DeepSeek Harness**（Turbo 极速精简 + Git Worktree 隔离），支持会话中热切换 `AutoEdit / Plan / YOLO` 策略与模型；
 - **切号额度 + 云同步直达**：手机端分栏展示 `5h / Gemini 周 / Claude 周` 进度条，支持远程切号、管理多开实例、触发一键谷歌云同步及飞书 / Bark / ntfy / 钉钉 / 企业微信推送通知；另附原生 Kotlin + Jetpack Compose 安卓客户端源码（`android/`）。
 
-### 4. 🎨 729 部件动漫捏脸工坊 & 高清全局悬浮球
-- **15 大图层 · 729 款全矢量高清部件**：涵盖脸型 (20)、眼型 (70)、睁闭眼/独眼态 (16)、眉型 (36)、嘴型与咬物 (60)、腮红 (30)、印记疤痕 (60)、前发 (70)、后发 (56)、头饰 (80)、眼镜眼罩 (40)、耳饰 (40)、服饰 (56)、背饰武器萌宠 (70)、外环特效 (25)；
+### 4. 🎨 734 部件卡通捏脸 & 56 款 3D 动漫真人悬浮球
+- **卡通捏脸（15 大图层 · 734 款全矢量高清部件）**：涵盖脸型 (20)、眼型 (70)、睁闭眼/独眼态 (16)、眉型 (36)、嘴型与咬物 (60)、腮红 (30)、印记疤痕 (60)、前发 (70)、后发 (56)、头饰 (80)、眼镜眼罩 (40)、耳饰 (40)、服饰 (61)、背饰武器萌宠 (70)、外环特效 (25)；
+- **3D 动漫真人（56 位官方原画 + 全网搜图 + 本地导入）**：覆盖咒术回战、鬼灭之刃、海贼王、火影忍者、葬送的芙莉莲、间谍过家家、进击的巨人、初音未来、哪吒之魔童降世/闹海、魔道祖师等，支持 4 种零依赖实时 3D 立体风格与桌面悬浮球鼠标 3D 视差倾斜；
 - **24 套精选主题预设** + 实时关键词搜索 + 7 大审美标签筛选（热门动漫 / 国风仙侠 / 甜萌治愈 / 暗黑奇幻 / 赛博潮流 / 日常百搭）；
 - **单画布虚拟化极速网格** + `FTC1:...` 带 CRC-16 校验样式码一键导入/分享；
 - **全软件清晰字体与 100% 不透明默认渲染**：透明层统一采用 `AntiAliasGridFit` 矢量抗锯齿，彻底消除 ClearType 彩边和 1:1 预览裁切，支持 96/120/144+ DPI 跨多屏无缝缩放。
@@ -117,7 +118,7 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 周额度智能�
 
 ## ⚙️ 核心架构与性能表现
 
-- **零第三方 NuGet 依赖**：全量功能（SQLite `winsqlite3.dll`、Protobuf、WinRT OCR COM、DPAPI、AES-256-GCM、PBKDF2、HTTP/1.1 + SSE 服务器、ISO 二维码编码、729 部件矢量渲染、Google Drive / Notion API 客户端）均由纯原生 C# / .NET 10 实现。
+- **零第三方 NuGet 依赖**：全量功能（SQLite `winsqlite3.dll`、Protobuf、WinRT OCR COM、DPAPI、AES-256-GCM、PBKDF2、HTTP/1.1 + SSE 服务器、ISO 二维码编码、734 部件矢量 + 实时 3D 立体渲染、Google Drive / Notion API 客户端）均由纯原生 C# / .NET 10 实现。
 - **超低后台占用**：启用 `System.GC.ConserveMemory=9`、子系统延迟加载与无卡顿空闲工作集裁剪，后台稳态内存 **< 10 MB**，UI 局部重绘 **200–360+ FPS**。
 - **安全与隐私**：源码 **零硬编码任何 OAuth 密钥**；本地令牌一律经 Windows DPAPI 绑定当前用户加密；云端账号与 MCP 密钥支持主密码端到端加密；无任何遥测上报。
 
