@@ -373,6 +373,11 @@ internal sealed class AntigravityNativeCliLoginSession : IDisposable
     private readonly Process _process;
     private readonly HiddenChildProcessJob? _childJob;
     private readonly string _baseAuthUrl;
+    private readonly long _started = Environment.TickCount64;
+    private long? _submittedAt;
+    public bool CodeSubmitted => _submittedAt.HasValue;
+    public int SecondsLeft => Math.Max(0, 60 - (int)((Environment.TickCount64 - _started) / 1000));
+    public string? State => AntigravityOAuthService.ParseQueryString(new Uri(_baseAuthUrl).Query).GetValueOrDefault("state");
     private int _disposed;
 
     public string AuthorizationUrl { get; private set; }
@@ -403,7 +408,8 @@ internal sealed class AntigravityNativeCliLoginSession : IDisposable
         try
         {
             sandboxRoot = AntigravityNativeCliAuthService.CreateIsolatedSandbox(out var tokenFilePath);
-            var psi = AntigravityNativeCliAuthService.BuildIsolatedStartInfo(exe, "-p \".\"", sandboxRoot, redirectStdin: true);
+            // Authenticate without queueing a model prompt after sign-in.
+            var psi = AntigravityNativeCliAuthService.BuildIsolatedStartInfo(exe, "--input-format stream-json --output-format stream-json", sandboxRoot, redirectStdin: true);
             childJob = new HiddenChildProcessJob();
             proc = Process.Start(psi);
             if (proc is null)
@@ -468,50 +474,38 @@ internal sealed class AntigravityNativeCliLoginSession : IDisposable
     public void OpenInDefaultBrowser() =>
         Process.Start(new ProcessStartInfo { FileName = AuthorizationUrl, UseShellExecute = true });
 
-    public async Task<NativeCliLoginCaptureResult> SubmitAuthorizationCodeAsync(string rawCodeOrUrl, CancellationToken ct = default)
+    // All calls originate on the dialog thread. Both browser delivery and stdin
+    // submission complete through the same sandbox file, even after a CLI exit.
+    public NativeCliLoginCaptureResult? PollLogin()
     {
-        if (Volatile.Read(ref _disposed) != 0) return new(false, null, null, "登录会话已关闭，请重新点击「开始 OAuth 授权」。");
-        if (!IsProcessAlive) return new(false, null, null, "官方 OAuth 等待已超时（约 60 秒），请重新点击「开始 OAuth 授权」生成新链接。");
+        var exited = !IsProcessAlive;
+        if (AntigravityNativeCliAuthService.TryParseAgyTokenFile(_tokenFilePath, null, false,
+                requireFreshAccessToken: true, out var token, out var email)
+            && token is not null && !string.IsNullOrWhiteSpace(token.RefreshToken))
+            return new(true, token, email, "已收到官方授权。");
 
-        var code = AntigravityOAuthService.ExtractCodeFromManualInput(rawCodeOrUrl, out _);
-        if (string.IsNullOrWhiteSpace(code))
-            return new(false, null, null, "请粘贴浏览器页面显示的授权码或完整回调地址。");
+        if (exited || (_submittedAt is long start && Environment.TickCount64 - start >= 30_000))
+            return new(false, null, null, CodeSubmitted
+                ? "授权码未生效或已过期，请用新链接重新登录。"
+                : "官方授权已过期，请复制新链接重新登录。");
+        return null;
+    }
 
+    public bool TrySubmitAuthorizationCode(string raw, out string error)
+    {
+        if (!AntigravityOAuthService.TryValidateManualCode(raw, State, out var code, out error)) return false;
+        if (CodeSubmitted) { error = "已提交，正在等待官方授权结果。"; return false; }
         try
         {
-            await _process.StandardInput.WriteLineAsync(code.Trim().AsMemory(), ct).ConfigureAwait(false);
-            await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
-
-            var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < 20_000 && !ct.IsCancellationRequested)
-            {
-                await Task.Delay(100, ct).ConfigureAwait(false);
-                if (AntigravityNativeCliAuthService.TryParseAgyTokenFile(_tokenFilePath, null, false, requireFreshAccessToken: false, out var tok, out var email)
-                    && tok is not null && !string.IsNullOrWhiteSpace(tok.RefreshToken))
-                {
-                    // Kill immediately BEFORE agy.exe sends any prompt (0 inference tokens spent!)
-                    AntigravityNativeCliAuthService.KillProcessQuietly(_process);
-                    return new(true, tok, email, "已通过官方 Antigravity OAuth 完成授权！");
-                }
-                if (!IsProcessAlive) break;
-            }
-
-            // One last read in case file flushed right as process exited
-            if (AntigravityNativeCliAuthService.TryParseAgyTokenFile(_tokenFilePath, null, false, requireFreshAccessToken: false, out var lastTok, out var lastEmail)
-                && lastTok is not null && !string.IsNullOrWhiteSpace(lastTok.RefreshToken))
-            {
-                return new(true, lastTok, lastEmail, "已通过官方 Antigravity OAuth 完成授权！");
-            }
-
-            return new(false, null, null, "授权码换取令牌失败或已超时，请重新生成链接后再试。");
+            _process.StandardInput.WriteLine(code);
+            _process.StandardInput.Flush();
+            _submittedAt = Environment.TickCount64;
+            return true;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
-            return new(false, null, null, "操作已取消。");
-        }
-        catch (Exception ex)
-        {
-            return new(false, null, null, $"提交官方授权码失败：{ex.Message}");
+            error = "官方授权会话已结束，正在检查结果。";
+            return false;
         }
     }
 

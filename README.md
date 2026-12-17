@@ -5,7 +5,7 @@
 **面向 Windows 的全能 AI 编程工作台伴侣**  
 OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功德神环活体伴侣（300Hz+ / <10MB 内存）· 6 扇区毛玻璃轮盘 · 全平台 Context Beam 交接 · 截图即诊 AI 速解 · AI 编程战报卡片 · 样式工坊社区精选广场
 
-[![Version](https://img.shields.io/badge/Version-3.3.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.3.2-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)

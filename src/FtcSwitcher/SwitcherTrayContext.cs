@@ -904,6 +904,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             if (probeAgQuotaLive) _lastAgLiveQuotaProbeUtc = DateTime.UtcNow;
 
             var minEventUtc = _lastModeOrAccountSwitchUtc;
+            var lastAgSwitch = _settings.LastAntigravitySwitchUtc;
             var cxTask = Task.Run(() => SwitchCoordinator.QueryStatusAsync(_settings, _codexHomeOverride, _appDataOverride, probeNetwork, probeCodexQuotaLive, minEventUtc, _cts.Token));
             var agTask = Task.Run(() => AntigravitySwitchCoordinator.QueryStatusAsync(_settings, _antigravityHomeOverride, _appDataOverride, probeQuotaLive: probeAgQuotaLive, checkRealProcesses: true, cancellationToken: _cts.Token));
             var instTask = Task.Run(() => MultiInstanceManager.ListRuntimeViews(_appDataOverride));
@@ -920,7 +921,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _codexStatus = merged is not null && merged != report.ActiveQuota ? report with { ActiveQuota = merged } : report;
             }
 
-            _agStatus = agTask.Result;
+            if (!_isSwitching && lastAgSwitch == _settings.LastAntigravitySwitchUtc)
+                _agStatus = agTask.Result;
             _instances = instTask.Result;
             SyncUiFromStatus(feedbackOverride);
             if (_flyoutForm.Visible || _tokenUsageForm is { IsDisposed: false, Visible: true })

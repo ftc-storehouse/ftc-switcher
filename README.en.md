@@ -5,7 +5,7 @@
 **All-in-One Windows Companion for AI Coding Workflows**  
 OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divine Halo Companion (300Hz+ / &lt;10 MB Idle RAM) · 6-Sector Frosted Radial Wheel · Universal Context Beam Handoff · OCR AI Quick-Diagnose · AI Coding Battle Cards · Style Studio Community Plaza
 
-[![Version](https://img.shields.io/badge/Version-3.3.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.3.2-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)

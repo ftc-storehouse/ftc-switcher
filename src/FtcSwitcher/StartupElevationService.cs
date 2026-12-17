@@ -875,7 +875,23 @@ internal static class StartupElevationService
         return process is not null;
     }
 
-    private static bool TryCreateProcessWithShellToken(ProcessStartInfo psi, out int pid)
+    internal static bool TryRestartInDesktopSession(string[] args)
+    {
+        const string marker = "--desktop-session";
+        if (args.Contains(marker, StringComparer.OrdinalIgnoreCase) || Environment.ProcessPath is not { } exe)
+            return false;
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.CurrentDirectory
+        };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        psi.ArgumentList.Add("--no-elevate");
+        psi.ArgumentList.Add(marker);
+        return TryCreateProcessWithShellToken(psi, out _, requireSameUser: true);
+    }
+
+    private static bool TryCreateProcessWithShellToken(ProcessStartInfo psi, out int pid, bool requireSameUser = false)
     {
         pid = 0;
         IntPtr shellProc = IntPtr.Zero, shellToken = IntPtr.Zero, primaryToken = IntPtr.Zero, envPtr = IntPtr.Zero;
@@ -891,6 +907,13 @@ internal static class StartupElevationService
 
             if (!OpenProcessToken(shellProc, TokenDuplicate | TokenQuery, out shellToken))
                 return false;
+
+            if (requireSameUser)
+            {
+                using var desktop = new WindowsIdentity(shellToken);
+                using var current = WindowsIdentity.GetCurrent();
+                if (desktop.User is not { } desktopSid || current.User is not { } currentSid || !desktopSid.Equals(currentSid)) return false;
+            }
 
             if (!DuplicateTokenEx(shellToken, TokenAssignPrimary | TokenDuplicate | TokenQuery | MaximumAllowed, IntPtr.Zero, 2, 1, out primaryToken))
                 return false;

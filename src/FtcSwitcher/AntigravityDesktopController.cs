@@ -98,7 +98,7 @@ internal static class AntigravityDesktopController
             if (killed.Count > 0)
             {
                 await Task.Delay(120).ConfigureAwait(false);
-                applyCredentialsAction();
+                if (!applyCredentialsAction()) return new(false, true, false, false, "同步反重力凭据失败。", false);
                 var dl = DateTime.UtcNow + TimeSpan.FromSeconds(8);
                 while (DateTime.UtcNow < dl)
                 {
@@ -121,6 +121,9 @@ internal static class AntigravityDesktopController
         var killDl = DateTime.UtcNow + TimeSpan.FromMilliseconds(4000);
         while (DateTime.UtcNow < killDl && (GetDefaultProfileAntigravityUiProcessIds(true).Count > 0 || DesktopWin32.AnyProcessAlive(initialLs)))
             await Task.Delay(80).ConfigureAwait(false);
+
+        if (GetDefaultProfileAntigravityUiProcessIds(true).Count > 0 || DesktopWin32.AnyProcessAlive(initialLs))
+            return new(false, true, false, false, "反重力旧进程仍在运行，请完全退出客户端后重试。", false);
 
         await Task.Delay(150).ConfigureAwait(false);
         var applied = applyCredentialsAction();
@@ -327,7 +330,12 @@ internal static class AntigravityDesktopController
                 WorkingDirectory = Path.GetDirectoryName(resolved) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 UseShellExecute = !StartupElevationService.IsCurrentProcessElevated()
             };
-            StartupElevationService.TryLaunchAsDesktopUser(psi, out _);
+            if (!StartupElevationService.TryLaunchAsDesktopUser(psi, out var process))
+            {
+                error = "未启动反重力进程";
+                return false;
+            }
+            process?.Dispose();
             return true;
         }
         catch (Exception ex) { error = ex.Message; return false; }

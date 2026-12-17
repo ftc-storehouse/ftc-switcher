@@ -53,6 +53,15 @@ internal static class TestProgram
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args is ["--probe-agy-dialog"])
+        {
+            ProbeNativeDialog();
+            return 0;
+        }
+        if (args is ["--input-format", "stream-json", "--output-format", "stream-json"]
+            && Path.GetFileName(Environment.CurrentDirectory).StartsWith("ftc-agy-", StringComparison.Ordinal))
+            return SimulateNativeLogin();
+
         if (args.Length >= 2 && args[0].Equals("--render-preview", StringComparison.OrdinalIgnoreCase))
         {
             var isLight = args.Any(a => a.Equals("--light", StringComparison.OrdinalIgnoreCase));
@@ -136,6 +145,11 @@ internal static class TestProgram
         Run("反重力授权：自动识别系统凭据，并更新已保存账号的刷新令牌", AntigravityDetectsNativeAuthorization);
         Run("反重力面板：进度条使用 5h 额度，有备用账号时仍可打开 Gemini 接力", AntigravityFlyoutShowsFiveHourQuotaAndGeminiRelay);
         Run("反重力 OAuth：授权按钮在窗口显示和缩放时均居中", AntigravityOAuthButtonIsCentered);
+        Run("反重力官方授权：自动回传、手动输入、过期状态与重复提交", NativeLoginCompletion);
+        Run("反重力切换：同步上次登录身份并识别重启回退和登录丢失", VerifyAntigravitySwitchAfterRestart);
+        Run("反重力凭据库：1312 提示、普通会话重启保护及大小限制", VerifyKeyringPreflight);
+        if (args.Contains("--test-windows-keyring"))
+            Run("Windows 真实凭据库：临时凭据写入、读回及删除", VerifyWindowsCredentialStore);
         Run("反重力 OAuth：打开即预生成回调链接，支持复制链接与手动回调输入", AntigravityOAuthDialogPreparesLoopbackAndManualControls);
         Run("反重力 OAuth：双栈本地回调监听（404/OPTIONS/state 校验与手动提交）", AntigravityOAuthLoopbackSessionDualStackAndManualSubmit);
         Run("反重力 Cockpit 对齐守卫：scope/2560B Keyring/aicode-consumers/隔离进程/配置迁移/空闲令牌", AntigravityCockpitGuardsScopeKeyringLimitAndProcessFilter);
@@ -1696,6 +1710,140 @@ internal static class TestProgram
         Assert(forbiddenWk is null, "受限账号不应显示周额度徽章");
     }
 
+    private const string SyntheticCode = "4/0ABrowserLoginSynthetic123456789";
+
+    private static int SimulateNativeLogin()
+    {
+        Console.WriteLine("https://accounts.google.com/o/oauth2/v2/auth?state=current&response_type=code");
+        Console.Out.Flush();
+        if (Console.ReadLine() != SyntheticCode) return 2;
+        WriteSyntheticGrant(Environment.CurrentDirectory);
+        return 0;
+    }
+
+    private static void WriteSyntheticGrant(string root)
+    {
+        var payload = AntigravityCredentialStore.BuildKeyringPayloadJson(new AntigravityAccountRecord
+        {
+            Email = "native@example.com", RefreshToken = "test-refresh", AccessToken = "test-access-token-long-enough",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()
+        });
+        AtomicIo.WriteText(Path.Combine(root, ".gemini", "antigravity-cli", "antigravity-oauth-token"), payload);
+    }
+
+    private static void NativeLoginCompletion()
+    {
+        const string callback = "https://antigravity.google/oauth-callback?state=current&code=4%2F0ABrowserLoginSynthetic123456789";
+        Assert(AntigravityAddAccountForm.IsCopiedAuthorization(SyntheticCode, "current"), "应识别刚复制的授权码");
+        Assert(AntigravityAddAccountForm.IsCopiedAuthorization(callback, "current"), "应识别当前授权回调");
+        Assert(!AntigravityAddAccountForm.IsCopiedAuthorization(callback, "old"), "不得自动使用旧会话回调");
+        Assert(!AntigravityAddAccountForm.IsCopiedAuthorization("https://example.com/?code=" + SyntheticCode, "current"), "缺少 state 不自动提交");
+        Assert(!AntigravityAddAccountForm.IsCopiedAuthorization("1//not-an-authorization-code", "current"), "忽略无关剪贴板内容");
+        Assert(AntigravityOAuthService.ExtractCodeFromManualInput("https://accounts.google.com/o/oauth2/v2/auth?state=only", out _) is null, "登录链接不是授权码");
+        AssertEq(SyntheticCode, AntigravityOAuthService.ExtractCodeFromManualInput(Uri.EscapeDataString(SyntheticCode), out _));
+        foreach (bool manual in new[] { false, true })
+        {
+            var (session, error) = AntigravityNativeCliLoginSession.StartAsync(
+                agyExeOverride: Path.Combine(AppContext.BaseDirectory, "FtcSwitcher.Tests.exe")).GetAwaiter().GetResult();
+            using var login = session ?? throw new Exception(error);
+            Assert(login.PollLogin() is null, "没有回调时应继续等待");
+            if (manual)
+            {
+                Assert(!login.TrySubmitAuthorizationCode(callback.Replace("current", "previous"), out _), "应拒绝其他会话");
+                Assert(login.TrySubmitAuthorizationCode(callback, out var reason), reason);
+                Assert(!login.TrySubmitAuthorizationCode(SyntheticCode, out _), "不得二次提交");
+                Assert(SpinWait.SpinUntil(() => !login.IsProcessAlive, 5000), "模拟进程应写入后退出");
+            }
+            else
+            {
+                var sandbox = (string)typeof(AntigravityNativeCliLoginSession).GetField("_sandboxRoot",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(login)!;
+                WriteSyntheticGrant(sandbox);
+            }
+            var result = login.PollLogin();
+            Assert(result?.Success == true && result.Email == "native@example.com" && result.Token?.RefreshToken == "test-refresh",
+                "应识别来自本次会话的授权，含 CLI 已退出情形");
+        }
+    }
+
+    private static void ProbeNativeDialog()
+    {
+        using var env = new TestEnv(null);
+        using var form = new AntigravityAddAccountForm(new SwitcherSettings(), SwitcherPalette.Light, appDataOverride: env.AppData);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var type = form.GetType();
+        type.GetMethod("SetUseNativeCliOAuth", flags)!.Invoke(form, [true]);
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-3000, -3000);
+        form.Show();
+        var box = (TextBox)type.GetField("_oauthUrlBox", flags)!.GetValue(form)!;
+        var started = Environment.TickCount64;
+        while (box.TextLength == 0 && Environment.TickCount64 - started < 16000)
+        {
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }
+        Assert(box.Text.StartsWith("https://accounts.google.com/", StringComparison.Ordinal), "本机 CLI 未生成登录链接");
+        var timer = (System.Windows.Forms.Timer)type.GetField("_oauthTimer", flags)!.GetValue(form)!;
+        Assert(timer.Enabled, "打开即应自动监听");
+        var original = box.Text;
+        ((Button)type.GetField("_continueOAuthButton", flags)!.GetValue(form)!).PerformClick();
+        Assert(timer.Enabled && box.Text == original, "点击我已授权不应破坏当前会话");
+        Console.WriteLine($"Native CLI link ready, listener active, continue checked in {Environment.TickCount64 - started}ms");
+    }
+
+    private static void VerifyKeyringPreflight()
+    {
+        Assert(AntigravityCredentialStore.DescribeCredentialError(1312)?.Contains("普通桌面") == true, "1312 应说明解决路径");
+        Assert(AntigravityCredentialStore.DescribeCredentialError(0) is null, "成功时无错误");
+        Assert(!StartupElevationService.TryRestartInDesktopSession(["--desktop-session"]), "不得无限重启");
+        Assert(AntigravityCredentialStore.ProbeWindowsCredentialStore(2561) != 0, "写入前需拦截超限数据");
+        var opts = CliOptions.Parse(["--ag-check-keyring"]);
+        Assert(opts.IsCliCommand && opts.AgCheckKeyring && !opts.AgStatus, "仅检查凭据库，无需加载实际账号");
+    }
+
+    private static void VerifyWindowsCredentialStore()
+    {
+        foreach (int size in new[] { 16, 564, 2300, AntigravityCredentialStore.WindowsMaxCredentialBlobBytes })
+        {
+            var result = AntigravityCredentialStore.ProbeWindowsCredentialStore(size);
+            Assert(result == 0, $"凭据库检查失败 (size={size}, Win32={result})");
+        }
+    }
+
+    private static void VerifyAntigravitySwitchAfterRestart()
+    {
+        using var env = new TestEnv(null);
+        var paths = new AntigravityEnvironmentPaths(Path.Combine(env.Root, "desktop"));
+        var path = paths.GetCandidateAppStoragePaths()[0];
+        const string original = """{"agy.onboarding.lastLoginUsername":"old@example.com","agy.onboarding.lastLoginIsGcpTos":"false","theme":{"keep":true}}""";
+        AtomicIo.WriteText(path, original);
+        var target = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+        {
+            Email = "target@example.com", RefreshToken = "new-grant", AccessToken = "new-access",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(),
+            IsGcpTos = true, IsGcpTosProbed = true
+        }, env.AppData);
+        var settings = new SwitcherSettings();
+        var sw = AntigravitySwitchCoordinator.ExecuteSwitchAsync(target.AccountKey, false, true, false, settings,
+            paths.IsolatedRoot, env.AppData, refreshTokenBeforeSwitch: false, syncRealSystemProcesses: false).GetAwaiter().GetResult();
+        Assert(sw.Success, sw.Message);
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        AssertEq(target.Email, doc.RootElement.GetProperty("agy.onboarding.lastLoginUsername").GetString());
+        AssertEq("true", doc.RootElement.GetProperty("agy.onboarding.lastLoginIsGcpTos").GetString());
+        Assert(doc.RootElement.GetProperty("theme").GetProperty("keep").GetBoolean(), "不得丢失原设置");
+        Assert(AntigravityCredentialStore.VerifySwitchedAccount(target, paths, true) is null, "目标登录信息应一致");
+        AtomicIo.WriteText(path, original);
+        Assert(AntigravityCredentialStore.VerifySwitchedAccount(target, paths, true) is not null, "客户端恢复原账号应报错");
+        var stale = new AntigravityAccountRecord { Email = target.Email, RefreshToken = "old-grant", AccessToken = "old-access",
+            ExpiryTimestampSeconds = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds() };
+        Assert(AntigravityCredentialStore.ApplyAccountCredentials(stale, paths).Success, "模拟旧账号回写");
+        AntigravitySwitchCoordinator.QueryStatusAsync(settings, paths.IsolatedRoot, env.AppData, checkRealProcesses: false).GetAwaiter().GetResult();
+        AssertEq(target.RefreshToken, AntigravityVault.LoadAccount(target.AccountKey, env.AppData)?.RefreshToken);
+        File.Delete(paths.MockKeyringFilePath);
+        Assert(AntigravityCredentialStore.VerifySwitchedAccount(stale, paths, true) is not null, "回退文件不能掩盖系统登录丢失");
+    }
+
     private static void AntigravityOAuthButtonIsCentered()
     {
         using var env = new TestEnv(null);
@@ -1796,6 +1944,10 @@ internal static class TestProgram
         // 3. Wrong state -> 400 and session keeps waiting
         var badState = http.GetAsync($"http://{host}:{port}/oauth-callback?state=wrong-state&code=4%2F0ABad").GetAwaiter().GetResult();
         AssertEq(System.Net.HttpStatusCode.BadRequest, badState.StatusCode);
+
+        var invalidError = http.GetAsync($"http://{host}:{port}/oauth-callback?state=wrong&error=denied").GetAwaiter().GetResult();
+        AssertEq(System.Net.HttpStatusCode.BadRequest, invalidError.StatusCode);
+        Assert(!session.HasCompletedCallback, "其他会话的错误不应取消当前授权");
 
         // 4. Valid state + code -> 200 HTML with auto-close and resolves WaitForCallbackAsync
         var okResp = http.GetAsync($"http://{host}:{port}/oauth-callback?state={Uri.EscapeDataString(session.State)}&code=4%2F0ALoopbackGood99").GetAwaiter().GetResult();

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace FtcSwitcher;
 
@@ -76,26 +77,83 @@ internal static class AntigravityCredentialStore
     private static extern bool CredWriteW(ref NativeCredential cred, uint flags);
     [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)][return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredReadW(string target, uint type, uint reserved, out IntPtr credPtr);
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredDeleteW(string target, uint type, uint flags);
     [DllImport("advapi32.dll", EntryPoint = "CredFree")] private static extern void CredFree(IntPtr buf);
 
     public static AntigravityCredentialApplyResult ApplyAccountCredentials(AntigravityAccountRecord account, AntigravityEnvironmentPaths env)
     {
         var isGcp = account.IsGcpTosProbed ? account.IsGcpTos : AntigravityOAuthService.IsGcpEnterpriseClient(account.OAuthClientKey) || account.IsGcpTos;
         var payload = BuildKeyringPayloadJson(account);
-        var keyringOk = WriteKeyringPayload(payload, env, out var keyringErr);
+        if (!WriteKeyringPayload(payload, env, out var keyringErr))
+            return new(false, false, 0, 0, 0, $"写入反重力系统凭据失败：{keyringErr}");
         var fallbackCount = WriteFallbackCredentialFiles(payload, env, out var fbErr);
 
         int dbCount = 0; string? dbErr = null;
         foreach (var db in env.GetCandidateStateDbPaths())
             if (File.Exists(db)) { if (InjectIntoStateDb(db, account, isGcp, out var e)) dbCount++; else dbErr = e; }
 
-        var ok = keyringOk && string.IsNullOrWhiteSpace(fbErr) && fallbackCount > 0;
-        var parts = new List<string>(3);
-        if (keyringOk) parts.Add("系统凭据库");
-        if (fallbackCount > 0) parts.Add($"桌面回退文件 ({fallbackCount})");
-        if (dbCount > 0) parts.Add($"state.vscdb ({dbCount})");
-        var reason = !keyringOk ? keyringErr : !string.IsNullOrWhiteSpace(fbErr) ? $"系统凭据已写入，但同步桌面回退凭据失败：{fbErr}" : dbErr;
-        return new(ok, keyringOk, dbCount, 0, fallbackCount, ok ? $"已同步反重力凭据（{string.Join(" / ", parts)}）。" : $"写入反重力凭据失败：{reason ?? "未知错误"}");
+        var storageCount = 0;
+        string? storageError = null;
+        foreach (var path in env.GetCandidateAppStoragePaths().Where(File.Exists))
+        {
+            try
+            {
+                var data = JsonNode.Parse(AtomicIo.ReadTextShared(path))?.AsObject()
+                    ?? throw new JsonException("无法解析登录设置");
+                bool changed = false;
+                foreach (var prefix in new[] { "agy", "jetski" })
+                {
+                    string key = $"{prefix}.onboarding.lastLoginUsername";
+                    if (!data.ContainsKey(key) && !data.ContainsKey($"{prefix}.onboarding.lastLoginIsGcpTos")) continue;
+                    data[key] = account.Email.Trim();
+                    data[$"{prefix}.onboarding.lastLoginIsGcpTos"] = isGcp ? "true" : "false";
+                    changed = true;
+                }
+                if (changed)
+                {
+                    AtomicIo.WriteText(path, data.ToJsonString(JsonRead.Indented));
+                    storageCount++;
+                }
+            }
+            catch (Exception ex) { storageError = $"同步 app_storage.json 失败：{ex.Message}"; }
+        }
+
+        var error = fbErr ?? dbErr ?? storageError;
+        var ok = error is null && fallbackCount > 0;
+        return new(ok, true, dbCount, storageCount, fallbackCount,
+            ok ? "已同步反重力凭据。" : $"反重力凭据未完全同步：{error ?? "未写入回退文件"}");
+    }
+
+    internal static string? VerifySwitchedAccount(AntigravityAccountRecord account, AntigravityEnvironmentPaths env, bool afterRestart)
+    {
+        // A fallback file can still contain our write after the actual client has
+        // rejected the session and cleared the system credential.
+        if (ReadKeyringPayload(env) is not { Length: > 0 } raw || !TryParseKeyringOrFileJson(raw, out var applied))
+            return "客户端没有保留系统登录凭据，请重新授权目标账号。";
+        if (applied.RefreshToken != account.RefreshToken ||
+            (!string.IsNullOrEmpty(applied.Email) && !string.Equals(applied.Email, account.Email, StringComparison.OrdinalIgnoreCase)))
+            return "系统凭据与目标账号不一致，请检查是否有其他工具同时在切换账号。";
+        if (!afterRestart && account.HasUsableAccessTokenNow && applied.AccessToken != account.AccessToken)
+            return "未能核对目标账号的访问令牌。";
+        if (afterRestart && (string.IsNullOrWhiteSpace(applied.AccessToken) ||
+            applied.ExpiryTimestampSeconds.GetValueOrDefault() <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            return "客户端重启后未取得有效访问令牌，请重新授权。";
+
+        foreach (var path in env.GetCandidateAppStoragePaths().Where(File.Exists))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(AtomicIo.ReadTextShared(path));
+                foreach (var key in new[] { "agy.onboarding.lastLoginUsername", "jetski.onboarding.lastLoginUsername" })
+                    if (doc.RootElement.TryGetProperty(key, out var email)
+                        && !string.Equals(email.GetString()?.Trim(), account.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return "客户端登录邮箱与目标账号不一致，请检查是否有其他切号工具覆盖登录状态。";
+            }
+            catch (Exception ex) { return $"无法核对客户端登录设置：{ex.Message}"; }
+        }
+        return null;
     }
 
     public static bool InjectIntoStateDb(string dbPath, AntigravityAccountRecord account, bool isGcpTos, out string error, bool createIfMissing = false)
@@ -198,7 +256,7 @@ internal static class AntigravityCredentialStore
 
         string Build(bool withId)
         {
-            var obj = new Dictionary<string, object?> { ["token"] = new Dictionary<string, object?> { ["access_token"] = a.AccessToken, ["token_type"] = "Bearer", ["refresh_token"] = a.RefreshToken, ["expiry"] = expStr }, ["auth_method"] = "consumer" };
+            var obj = new Dictionary<string, object?> { ["token"] = new Dictionary<string, object?> { ["access_token"] = a.AccessToken, ["token_type"] = "Bearer", ["refresh_token"] = a.RefreshToken, ["expiry"] = expStr }, ["auth_method"] = a.IsGcpTos || (!a.IsGcpTosProbed && AntigravityOAuthService.IsGcpEnterpriseClient(a.OAuthClientKey)) ? "enterprise" : "consumer" };
             if (!string.IsNullOrWhiteSpace(a.Email)) obj["id_token_email"] = a.Email.Trim();
             if (withId && !string.IsNullOrWhiteSpace(a.IdToken)) obj["id_token"] = a.IdToken.Trim();
             return JsonSerializer.Serialize(obj, JsonRead.Compact);
@@ -239,39 +297,98 @@ internal static class AntigravityCredentialStore
             try { AtomicIo.WriteText(env.MockKeyringFilePath, payloadJson); return true; }
             catch (Exception ex) { error = ex.Message; return false; }
         }
-        var bytes = Encoding.UTF8.GetBytes(payloadJson);
-        if (bytes.Length > WindowsMaxCredentialBlobBytes) { error = $"反重力系统凭据大小超出 Windows Credential Manager 上限（{bytes.Length} > {WindowsMaxCredentialBlobBytes} 字节）"; return false; }
+        var code = WriteWindowsCredential(KeyringTarget, Encoding.UTF8.GetBytes(payloadJson));
+        error = DescribeCredentialError(code);
+        return code == 0;
+    }
 
+    internal const int NoLogonSession = 1312;
+
+    internal static string? DescribeCredentialError(int code) => code switch
+    {
+        0 => null,
+        NoLogonSession => "当前 Windows 登录会话无法访问凭据库（1312）。请退出 FTC Switcher，用普通桌面模式重新打开。",
+        8 => "Windows 凭据库内存不足（Win32=8）。",
+        1784 => "凭据超过 Windows 的 2560 字节限制。",
+        13 => "无法核对 Windows 凭据库写入结果。",
+        _ => $"Windows 凭据库操作失败（Win32={code}）。"
+    };
+
+    internal static int CheckDesktopKeyring(string stage, int size = 564)
+    {
+        var code = ProbeWindowsCredentialStore(size);
+        try
+        {
+            // Keep just the latest outcome. No credential data, account identifiers or paths.
+            var result = new { checkedUtc = DateTime.UtcNow, pid = Environment.ProcessId, stage,
+                elevated = StartupElevationService.IsCurrentProcessElevated(), win32 = code };
+            AtomicIo.WriteText(Path.Combine(SwitcherSettings.GetAppDataRoot(), "cache", "keyring-check.json"),
+                JsonSerializer.Serialize(result));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return code;
+    }
+
+    // Use a random target and synthetic bytes only. Reading a fallback file, or
+    // checking the Windows session ID, does not establish CredWrite access.
+    internal static int ProbeWindowsCredentialStore(int size = 564)
+    {
+        if (size <= 0 || size > WindowsMaxCredentialBlobBytes) return 1784;
+        var target = $"FtcSwitcher:probe:{Guid.NewGuid():N}";
+        var sample = new string('x', size);
+        var code = WriteWindowsCredential(target, Encoding.ASCII.GetBytes(sample));
+        if (code != 0) return code;
+        try
+        {
+            if (ReadWindowsCredential(target, out code) != sample && code == 0) code = 13;
+        }
+        finally
+        {
+            if (!CredDeleteW(target, CredGeneric, 0) && code == 0) code = Marshal.GetLastWin32Error();
+        }
+        return code;
+    }
+
+    private static int WriteWindowsCredential(string target, byte[] bytes)
+    {
+        if (bytes.Length > WindowsMaxCredentialBlobBytes) return 1784;
         IntPtr tp = IntPtr.Zero, up = IntPtr.Zero, bp = IntPtr.Zero;
         try
         {
-            tp = Marshal.StringToCoTaskMemUni(KeyringTarget); up = Marshal.StringToCoTaskMemUni(KeyringUser);
+            tp = Marshal.StringToCoTaskMemUni(target); up = Marshal.StringToCoTaskMemUni(KeyringUser);
             bp = Marshal.AllocCoTaskMem(bytes.Length); Marshal.Copy(bytes, 0, bp, bytes.Length);
             var cred = new NativeCredential { Type = CredGeneric, TargetName = tp, CredentialBlobSize = (uint)bytes.Length, CredentialBlob = bp, Persist = CredPersistLocal, UserName = up };
-            if (!CredWriteW(ref cred, 0))
-            {
-                var w = Marshal.GetLastWin32Error();
-                error = w == 8 ? "Windows Credential Manager 容量不足 (Win32=8)，请清理系统凭据后重试" : $"Windows CredWriteW 失败 (Win32={w})";
-                return false;
-            }
-            return true;
+            return CredWriteW(ref cred, 0) ? 0 : Marshal.GetLastWin32Error();
         }
-        catch (Exception ex) { error = ex.Message; return false; }
-        finally { if (tp != IntPtr.Zero) Marshal.FreeCoTaskMem(tp); if (up != IntPtr.Zero) Marshal.FreeCoTaskMem(up); if (bp != IntPtr.Zero) Marshal.FreeCoTaskMem(bp); }
+        finally
+        {
+            if (tp != IntPtr.Zero) Marshal.FreeCoTaskMem(tp);
+            if (up != IntPtr.Zero) Marshal.FreeCoTaskMem(up);
+            if (bp != IntPtr.Zero) Marshal.FreeCoTaskMem(bp);
+        }
     }
 
     private static string? ReadKeyringPayload(AntigravityEnvironmentPaths env)
     {
         if (!env.UseRealWindowsKeyring) return File.Exists(env.MockKeyringFilePath) ? AtomicIo.ReadTextShared(env.MockKeyringFilePath) : null;
-        if (!CredReadW(KeyringTarget, CredGeneric, 0, out var ptr) || ptr == IntPtr.Zero) return null;
+        return ReadWindowsCredential(KeyringTarget, out _);
+    }
+
+    private static string? ReadWindowsCredential(string target, out int error)
+    {
+        error = 0;
+        if (!CredReadW(target, CredGeneric, 0, out var ptr))
+        {
+            error = Marshal.GetLastWin32Error();
+            return null;
+        }
+        if (ptr == IntPtr.Zero) return null;
         try
         {
             var c = Marshal.PtrToStructure<NativeCredential>(ptr);
             if (c.CredentialBlob == IntPtr.Zero || c.CredentialBlobSize == 0) return null;
-            var buf = new byte[c.CredentialBlobSize]; Marshal.Copy(c.CredentialBlob, buf, 0, buf.Length);
-            return Encoding.UTF8.GetString(buf);
+            return Marshal.PtrToStringUTF8(c.CredentialBlob, checked((int)c.CredentialBlobSize));
         }
-        catch { return null; }
         finally { CredFree(ptr); }
     }
 

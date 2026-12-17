@@ -39,12 +39,18 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     private bool _pendingNoteExpanded;
     private bool _isBusy;
     private bool _needsOAuthClientConfig;
-    private bool _isWaitingOAuthCallback;
+    private readonly System.Windows.Forms.Timer _oauthTimer = new() { Interval = 180 };
+    private uint _clipboardSequence;
+    private long _pastedAt;
+    private bool _shown;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
     private bool _switchImmediately = true;
 
     private AntigravityOAuthLoopbackSession? _oauthSession;
     private AntigravityNativeCliLoginSession? _nativeLoginSession;
-    private CancellationTokenSource? _oauthWaitCts;
+    private CancellationTokenSource? _nativeStartCts;
     private CancellationTokenSource? _opCts;
 
     private readonly UiCanvasPanel _tabBarPanel = new();
@@ -153,10 +159,14 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         if (_activeTab == AddAccountTab.OAuth) EnsurePreparedOAuthSession();
         ApplyActiveTabLayout();
 
+        _oauthTimer.Tick += async (_, _) => await CheckAuthorizationAsync();
         Shown += async (_, _) =>
         {
+            _shown = true;
+            ActiveControl = _activeTab == AddAccountTab.OAuth ? _startOAuthButton : _startImportButton;
+            if (_activeTab != AddAccountTab.OAuth) return;
             if (startOAuthClientKey is not null) await HandleStartOAuthAsync();
-            else ActiveControl = _activeTab == AddAccountTab.OAuth ? _startOAuthButton : _startImportButton;
+            else EnsurePreparedOAuthSession();
         };
     }
 
@@ -209,7 +219,6 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         if (_enterpriseAccountType == enterprise && !_useNativeCliOAuth) return;
         _enterpriseAccountType = enterprise;
         _useNativeCliOAuth = false;
-        CancelPendingOAuthWait();
         ResetPreparedOAuthSession();
         EnsurePreparedOAuthSession();
     }
@@ -219,7 +228,6 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         if (_useNativeCliOAuth == useNative && (!useNative || !_enterpriseAccountType)) return;
         _useNativeCliOAuth = useNative;
         if (useNative) _enterpriseAccountType = false;
-        CancelPendingOAuthWait();
         ResetPreparedOAuthSession();
         EnsurePreparedOAuthSession();
     }
@@ -351,6 +359,16 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         _manualCodeBox.Font = UiPaintCache.PixelFont(11.6, false, DeviceDpi, mono: true);
         _manualCodeBox.PlaceholderText = "粘贴授权码 (4/0A...) 或完整回调地址，例如：http://localhost:.../oauth-callback?code=...";
 
+        _manualCodeBox.TextChanged += (_, _) =>
+        {
+            _pastedAt = _manualCodeBox.TextLength > 0 ? Environment.TickCount64 : 0;
+        };
+        _manualCodeBox.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await HandleManualOAuthSubmitAsync();
+        };
         _submitManualCodeButton.Font = UiPaintCache.PixelFont(12.0, false, DeviceDpi);
         _submitManualCodeButton.Click += async (_, _) => await HandleManualOAuthSubmitAsync();
 
@@ -485,7 +503,7 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     private void SwitchTab(AddAccountTab tab)
     {
         if (_activeTab == tab) return;
-        if (_activeTab == AddAccountTab.OAuth) CancelPendingOAuthWait();
+        if (_activeTab == AddAccountTab.OAuth) ResetPreparedOAuthSession();
         _activeTab = tab;
         if (tab == AddAccountTab.OAuth) EnsurePreparedOAuthSession();
         ApplyActiveTabLayout();
@@ -613,7 +631,7 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         var gcpItem = new ToolStripMenuItem("企业 / GCP (Vertex AI)") { Checked = !_useNativeCliOAuth && _enterpriseAccountType };
         gcpItem.Click += (_, _) => SetEnterpriseClientForTest(true);
         var regenItem = new ToolStripMenuItem("重新生成授权链接");
-        regenItem.Click += (_, _) => { CancelPendingOAuthWait(); ResetPreparedOAuthSession(); EnsurePreparedOAuthSession(); };
+        regenItem.Click += (_, _) => { ResetPreparedOAuthSession(); EnsurePreparedOAuthSession(); };
         var cfgItem = new ToolStripMenuItem("🔧 配置 / 清除本地 Google OAuth 客户端…");
         cfgItem.Click += (_, _) => OpenOAuthClientConfigDialog();
         var swCheck = new ToolStripMenuItem("授权后立即切换到该账号") { Checked = _switchImmediately };
@@ -630,26 +648,19 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         if (_useNativeCliOAuth)
         {
             _needsOAuthClientConfig = false;
-            _oauthSession?.Dispose();
-            _oauthSession = null;
-            if (_nativeLoginSession is not null && _nativeLoginSession.IsProcessAlive)
-            {
-                _oauthUrlBox.Text = _nativeLoginSession.UpdateLoginHint(_pendingEmailBox.Text);
-                SetStatus(_oauthStatusLabel, "官方 OAuth 登录链接已就绪，完成后请粘贴授权码到下方并点「✓ 确认」。");
-            }
-            else
-            {
-                _nativeLoginSession?.Dispose();
-                _nativeLoginSession = null;
-                _oauthUrlBox.Text = string.Empty;
-                _oauthUrlBox.PlaceholderText = "点击下方「开始 OAuth 授权」或「复制」自动生成官方登录链接";
-                SetStatus(_oauthStatusLabel, "官方原生 OAuth 已就绪（脱离 Cockpit 免配置授权），点「开始 OAuth 授权」即可登录。");
-            }
+            _oauthUrlBox.PlaceholderText = "正在生成官方授权链接…";
             LayoutOAuthTab();
+            if (_shown && _nativeLoginSession is null && _nativeStartCts is null)
+                _ = PrepareNativeAsync();
             return;
         }
 
-        if (_oauthSession is not null && _oauthSession.ClientKey == OAuthClientKey) { _needsOAuthClientConfig = false; LayoutOAuthTab(); UpdateOAuthUrlWithLoginHint(); return; }
+        if (_oauthSession is not null && _oauthSession.ClientKey == OAuthClientKey)
+        {
+            UpdateOAuthUrlWithLoginHint();
+            if (_shown && !_oauthTimer.Enabled) StartListening();
+            return;
+        }
         ResetPreparedOAuthSession();
         if (!AntigravityOAuthService.HasConfiguredClient(OAuthClientKey, _appDataOverride))
         {
@@ -663,7 +674,8 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
             _needsOAuthClientConfig = false;
             _oauthSession = new AntigravityOAuthLoopbackSession(OAuthClientKey, _appDataOverride, _pendingEmailBox.Text);
             _oauthUrlBox.Text = _oauthSession.AuthorizationUrl;
-            SetStatus(_oauthStatusLabel, "授权回调监听已就绪，点击「开始 OAuth 授权」或复制链接。");
+            SetStatus(_oauthStatusLabel, "在任意浏览器打开链接，完成登录后将自动识别。");
+            if (_shown) StartListening();
             LayoutOAuthTab();
         }
         catch (Exception ex) { SetStatus(_oauthStatusLabel, $"启动本地监听失败：{ex.Message}", isError: true); }
@@ -678,7 +690,6 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
                 _useNativeCliOAuth = true;
             else if (!dlg.ClearedConfig)
                 _useNativeCliOAuth = false;
-            CancelPendingOAuthWait();
             ResetPreparedOAuthSession();
             EnsurePreparedOAuthSession();
         }
@@ -715,258 +726,217 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
         catch (Exception ex) { SetStatus(_oauthStatusLabel, ex.Message, isError: true); }
     }
 
-    private void CancelPendingOAuthWait()
+    private void StartListening()
     {
-        var cts = _oauthWaitCts; _oauthWaitCts = null;
-        if (cts is not null) { try { cts.Cancel(); } catch { } cts.Dispose(); }
-        _isWaitingOAuthCallback = false;
-        _startOAuthButton.Text = "开始 OAuth 授权";
+        _clipboardSequence = GetClipboardSequenceNumber();
+        _oauthTimer.Start();
     }
 
     private void ResetPreparedOAuthSession()
     {
+        _oauthTimer.Stop();
+        _nativeStartCts?.Cancel();
+        _nativeStartCts = null;
         _oauthSession?.Dispose(); _oauthSession = null;
         _nativeLoginSession?.Dispose(); _nativeLoginSession = null;
-        _oauthUrlBox.Text = string.Empty;
+        _oauthUrlBox.Clear();
+        _oauthUrlBox.PlaceholderText = "";
+        _manualCodeBox.Clear();
+        _startOAuthButton.Text = "开始 OAuth 授权";
+        SetBusy(false);
     }
 
-    private async Task<AntigravityNativeCliLoginSession?> EnsureFreshNativeLoginSessionAsync()
+    private async Task PrepareNativeAsync(string? notice = null)
     {
-        if (_nativeLoginSession is not null && _nativeLoginSession.IsProcessAlive)
+        using var start = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _nativeStartCts = start;
+        _startOAuthButton.Enabled = _continueOAuthButton.Enabled = _copyOAuthUrlButton.Enabled = _submitManualCodeButton.Enabled = false;
+        _oauthUrlBox.PlaceholderText = "正在生成官方授权链接…";
+        SetStatus(_oauthStatusLabel, notice ?? "正在生成官方授权链接…", isError: notice is not null);
+        var hint = _pendingEmailBox.Text;
+        var (session, error) = await Task.Run(() => AntigravityNativeCliLoginSession.StartAsync(hint, start.Token));
+        if (IsDisposed || !ReferenceEquals(start, _nativeStartCts)) { session?.Dispose(); return; }
+        _nativeStartCts = null;
+        SetBusy(false);
+        if (session is null)
         {
-            _oauthUrlBox.Text = _nativeLoginSession.UpdateLoginHint(_pendingEmailBox.Text);
-            return _nativeLoginSession;
+            _oauthUrlBox.PlaceholderText = "链接生成失败，点击下方按钮重试";
+            SetStatus(_oauthStatusLabel, error ?? "官方授权链接生成失败。", isError: true);
+            return;
         }
-
-        _nativeLoginSession?.Dispose();
-        _nativeLoginSession = null;
-        SetBusy(true);
-        SetStatus(_oauthStatusLabel, "正在通过官方 Antigravity CLI 生成独立 OAuth 登录链接…");
-        try
-        {
-            using var startCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            _opCts = startCts;
-            var emailHint = _pendingEmailBox.Text;
-            var (session, err) = await Task.Run(() => AntigravityNativeCliLoginSession.StartAsync(emailHint, startCts.Token));
-            if (IsDisposed) { session?.Dispose(); return null; }
-            if (session is null)
-            {
-                SetStatus(_oauthStatusLabel, err ?? "生成官方 OAuth 登录链接失败。", isError: true);
-                return null;
-            }
-            _nativeLoginSession = session;
-            _oauthUrlBox.Text = session.AuthorizationUrl;
-            return session;
-        }
-        finally
-        {
-            if (!IsDisposed) SetBusy(false);
-        }
+        _nativeLoginSession = session;
+        _oauthUrlBox.Text = session.UpdateLoginHint(_pendingEmailBox.Text);
+        SetStatus(_oauthStatusLabel, notice ?? "登录后自动识别。若浏览器显示授权码，直接复制即可自动提交。", isError: notice is not null);
+        StartListening();
     }
 
     private async Task HandleCopyAuthorizationLinkAsync()
     {
-        if (_isBusy) return;
-        if (_useNativeCliOAuth)
-        {
-            var native = await EnsureFreshNativeLoginSessionAsync();
-            if (native is null || IsDisposed) return;
-            try
-            {
-                Clipboard.SetText(native.AuthorizationUrl);
-                SetStatus(_oauthStatusLabel, "已复制官方登录链接（支持无痕窗口）：登录后请把页面授权码粘贴到下方并点「✓ 确认」。", isSuccess: true);
-                _manualCodeBox.Focus();
-            }
-            catch { SetStatus(_oauthStatusLabel, "剪贴板暂时不可用。", isError: true); }
-            return;
-        }
-
-        EnsurePreparedOAuthSession();
-        if (_oauthSession is null) return;
+        if (_isBusy || _nativeStartCts is not null) return;
+        if (_useNativeCliOAuth && _nativeLoginSession is null) await PrepareNativeAsync();
+        else EnsurePreparedOAuthSession();
+        if (IsDisposed || _oauthUrlBox.TextLength == 0) return;
         try
         {
-            Clipboard.SetText(_oauthSession.AuthorizationUrl);
-            SetStatus(_oauthStatusLabel, "已复制授权链接，请在浏览器打开完成登录（支持无痕窗口）…", isSuccess: true);
+            Clipboard.SetText(_oauthUrlBox.Text);
+            SetStatus(_oauthStatusLabel, "已复制，支持其他浏览器。登录后自动识别，也可复制页面显示的授权码。", isSuccess: true);
+            _manualCodeBox.Focus();
         }
-        catch { SetStatus(_oauthStatusLabel, "剪贴板暂时不可用。", isError: true); return; }
-        if (!_isWaitingOAuthCallback) await AwaitOAuthCallbackAndCompleteAsync(_oauthSession);
+        catch { SetStatus(_oauthStatusLabel, "剪贴板暂时不可用。", isError: true); }
     }
 
     private async Task HandleStartOAuthAsync()
     {
-        if (_isBusy) return;
-        if (_useNativeCliOAuth)
-        {
-            // Always start a fresh 60s native session if previous one exited
-            var native = await EnsureFreshNativeLoginSessionAsync();
-            if (native is null || IsDisposed) return;
-            try
-            {
-                native.OpenInDefaultBrowser();
-                SetStatus(_oauthStatusLabel, "已在浏览器打开官方 Google 登录页：完成登录后复制页面显示的授权码粘贴到下方并点「✓ 确认」。", isSuccess: true);
-                _manualCodeBox.Focus();
-            }
-            catch (Exception ex) { SetStatus(_oauthStatusLabel, $"无法打开浏览器，请复制上方链接手动打开：{ex.Message}", isError: true); }
-            return;
-        }
-
-        EnsurePreparedOAuthSession();
-        if (_oauthSession is null)
-        {
-            if (!AntigravityOAuthService.HasConfiguredClient(OAuthClientKey, _appDataOverride)) OpenOAuthClientConfigDialog();
-            if (_oauthSession is null) return;
-        }
+        if (_isBusy || _nativeStartCts is not null) return;
+        if (_useNativeCliOAuth && _nativeLoginSession is null) await PrepareNativeAsync();
+        else EnsurePreparedOAuthSession();
+        if (IsDisposed) return;
+        if (_needsOAuthClientConfig) { OpenOAuthClientConfigDialog(); return; }
         try
         {
-            _oauthSession.OpenInDefaultBrowser();
-            SetStatus(_oauthStatusLabel, "已在浏览器打开 Google 登录页，完成后会自动回调（或点击「我已授权，继续」）。");
-        }
-        catch (Exception ex) { SetStatus(_oauthStatusLabel, $"无法打开浏览器，请复制上方链接手动打开：{ex.Message}", isError: true); }
-        if (!_isWaitingOAuthCallback) await AwaitOAuthCallbackAndCompleteAsync(_oauthSession);
-    }
-
-    private async Task HandleContinueAfterAuthAsync()
-    {
-        if (_isBusy) return;
-        if (!string.IsNullOrWhiteSpace(_manualCodeBox.Text)) { await HandleManualOAuthSubmitAsync(); return; }
-        if (_useNativeCliOAuth)
-        {
-            SetStatus(_oauthStatusLabel, "请将浏览器授权完成页面显示的授权码（4/0A...）粘贴到下方输入框后点「✓ 确认」。");
+            if (_nativeLoginSession is not null) _nativeLoginSession.OpenInDefaultBrowser();
+            else if (_oauthSession is not null) _oauthSession.OpenInDefaultBrowser();
+            else return;
+            SetStatus(_oauthStatusLabel, "浏览器已打开。登录后自动识别，若显示授权码，复制即可。");
             _manualCodeBox.Focus();
-            return;
         }
-        EnsurePreparedOAuthSession();
-        if (_oauthSession is null) return;
-        if (_oauthSession.HasCompletedCallback && !_isWaitingOAuthCallback) { await AwaitOAuthCallbackAndCompleteAsync(_oauthSession); return; }
-        if (!_isWaitingOAuthCallback) { SetStatus(_oauthStatusLabel, "正在监听授权回调，请先在浏览器完成登录或粘贴下方回调地址…"); await AwaitOAuthCallbackAndCompleteAsync(_oauthSession); return; }
-        SetStatus(_oauthStatusLabel, "仍在等待浏览器回调；若地址栏已跳转失败，请直接复制到下方手动输入框并点「确认」。");
-        _manualCodeBox.Focus();
+        catch { SetStatus(_oauthStatusLabel, "打开浏览器失败，请复制链接手动打开。", isError: true); }
     }
 
-    private async Task AwaitOAuthCallbackAndCompleteAsync(AntigravityOAuthLoopbackSession session)
-    {
-        _isWaitingOAuthCallback = true;
-        _startOAuthButton.Text = "重新在浏览器打开授权页";
-        using var waitCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-        _oauthWaitCts = waitCts;
-        try
-        {
-            var (code, cbErr) = await session.WaitForCallbackAsync(waitCts.Token);
-            if (IsDisposed || !ReferenceEquals(_oauthSession, session)) return;
-            _isWaitingOAuthCallback = false;
-            _startOAuthButton.Text = "开始 OAuth 授权";
+    private Task HandleContinueAfterAuthAsync() => CheckAuthorizationAsync(checkNow: true);
+    private Task HandleManualOAuthSubmitAsync() => CheckAuthorizationAsync(checkNow: true, manual: true);
 
-            if (string.IsNullOrWhiteSpace(code))
+    private async Task CheckAuthorizationAsync(bool checkNow = false, bool manual = false)
+    {
+        if (IsDisposed || !Visible || _isBusy || _activeTab != AddAccountTab.OAuth || _nativeStartCts is not null) return;
+        var native = _nativeLoginSession;
+        var local = _oauthSession;
+        if (native is null && local is null) { EnsurePreparedOAuthSession(); return; }
+
+        // Check the terminal result before consuming any code. The CLI may already
+        // have saved the account and exited while the browser was in front.
+        var capture = native?.PollLogin();
+        if (capture is { Success: false })
+        {
+            bool expired = native!.SecondsLeft <= 1 && !native.CodeSubmitted;
+            ResetPreparedOAuthSession();
+            if (expired) await PrepareNativeAsync("上个链接已过期，已更换链接，请重新复制。");
+            else SetStatus(_oauthStatusLabel, capture.Message + " 点击开始授权重试。", isError: true);
+            return;
+        }
+        if (capture?.Token is not null || local?.HasCompletedCallback == true)
+        {
+            await CompleteAuthorizationAsync(capture, local);
+            return;
+        }
+
+        if (native is not null)
+        {
+            if (native.CodeSubmitted) return;
+            var caption = $"开始 OAuth 授权（剩余 {native.SecondsLeft} 秒）";
+            if (_startOAuthButton.Text != caption) { _startOAuthButton.Text = caption; _startOAuthButton.Invalidate(); }
+        }
+
+        string raw = _manualCodeBox.Text.Trim();
+        bool pasted = _pastedAt != 0 && Environment.TickCount64 - _pastedAt >= 350;
+        if (pasted) _pastedAt = 0;
+        if (raw.Length == 0 && !manual)
+        {
+            var sequence = GetClipboardSequenceNumber();
+            if (sequence != _clipboardSequence)
             {
-                if (!waitCts.IsCancellationRequested) { SetStatus(_oauthStatusLabel, cbErr ?? "未收到授权回调。", isError: true); ResetPreparedOAuthSession(); EnsurePreparedOAuthSession(); }
+                try
+                {
+                    var text = Clipboard.GetText().Trim();
+                    _clipboardSequence = sequence;
+                    if (IsCopiedAuthorization(text, native?.State ?? local?.State)) raw = text;
+                }
+                catch (System.Runtime.InteropServices.ExternalException) { /* Retry on the next tick. */ }
+            }
+        }
+        else if (!checkNow)
+        {
+            if (!pasted) return;
+            if (AntigravityOAuthService.ExtractCodeFromManualInput(raw, out _) is not { Length: >= 20 })
+            {
+                SetStatus(_oauthStatusLabel, "请检查授权码是否完整，或粘贴本次登录后的回调地址。", isError: true);
                 return;
             }
+        }
 
-            SetBusy(true);
-            using var exCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            _opCts = exCts;
-            SetStatus(_oauthStatusLabel, "已收到授权回调，正在换取令牌并读取账号配额…");
+        if (raw.Length == 0)
+        {
+            if (checkNow) SetStatus(_oauthStatusLabel, manual ? "请粘贴授权码或回调地址。" : "还未收到回调，仍在自动检测。若页面有授权码，请复制。");
+            return;
+        }
+        string error;
+        bool accepted = native is not null ? native.TrySubmitAuthorizationCode(raw, out error) : local!.TrySubmitManualInput(raw, out error);
+        if (!accepted) { SetStatus(_oauthStatusLabel, error, isError: true); return; }
+        _manualCodeBox.Clear();
+        SetStatus(_oauthStatusLabel, "已收到授权码，正在等待授权结果…");
+        if (local is not null) await CompleteAuthorizationAsync(null, local);
+        else
+        {
+            _startOAuthButton.Text = "正在验证授权码…";
+            _manualCodeBox.ReadOnly = true;
+            _submitManualCodeButton.Enabled = _continueOAuthButton.Enabled = _copyOAuthUrlButton.Enabled = _startOAuthButton.Enabled = false;
+        }
+    }
 
-            var (acc, msg) = await Task.Run(() => AntigravitySwitchCoordinator.CompleteOAuthCodeImportAsync(code, session.RedirectUri, session.ClientKey, _settings, _appDataOverride, exCts.Token));
-            if (IsDisposed) return;
+    internal static bool IsCopiedAuthorization(string text, string? state)
+    {
+        if (text.Length is < 20 or > 8192) return false;
+        if (!text.StartsWith("4/", StringComparison.Ordinal) && !text.StartsWith("4%2F", StringComparison.OrdinalIgnoreCase)
+            && (string.IsNullOrEmpty(state) || !text.Contains("state=", StringComparison.Ordinal))) return false;
+        return AntigravityOAuthService.TryValidateManualCode(text, state, out var code, out _) && code.Length >= 20;
+    }
 
-            if (acc is not null)
+    private async Task CompleteAuthorizationAsync(NativeCliLoginCaptureResult? capture, AntigravityOAuthLoopbackSession? local)
+    {
+        _oauthTimer.Stop();
+        SetBusy(true);
+        using var exchange = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        _opCts = exchange;
+        try
+        {
+            SetStatus(_oauthStatusLabel, "已识别授权，正在保存账号…");
+            (AntigravityAccountRecord? acc, string msg) result;
+            if (capture?.Token is { } token)
             {
-                if (!string.IsNullOrWhiteSpace(_pendingNoteBox.Text) && string.IsNullOrWhiteSpace(acc.Notes))
-                    AntigravityVault.UpdateAccountMetadata(acc.AccountKey, _pendingNoteBox.Text, acc.Tags, _appDataOverride);
-                ImportedAccounts = [acc];
-                SetStatus(_oauthStatusLabel, msg, isSuccess: true);
-                await Task.Delay(550);
-                if (!IsDisposed) { DialogResult = DialogResult.OK; Close(); }
+                _nativeLoginSession?.Dispose();
+                _nativeLoginSession = null;
+                result = await Task.Run(() => AntigravitySwitchCoordinator.CompleteTokenImportAsync(
+                    token, capture.Email, token.ClientKey, _settings, _appDataOverride, exchange.Token));
             }
             else
             {
-                SetStatus(_oauthStatusLabel, msg, isError: true);
-                ResetPreparedOAuthSession();
-                EnsurePreparedOAuthSession();
+                var (code, error) = await local!.WaitForCallbackAsync(exchange.Token);
+                if (string.IsNullOrEmpty(code)) { SetStatus(_oauthStatusLabel, error ?? "授权未完成。", isError: true); return; }
+                result = await Task.Run(() => AntigravitySwitchCoordinator.CompleteOAuthCodeImportAsync(
+                    code, local.RedirectUri, local.ClientKey, _settings, _appDataOverride, exchange.Token));
             }
+            if (IsDisposed) return;
+            var (acc, msg) = result;
+            if (acc is null) { SetStatus(_oauthStatusLabel, msg, isError: true); return; }
+            if (!string.IsNullOrWhiteSpace(_pendingNoteBox.Text) && string.IsNullOrWhiteSpace(acc.Notes))
+                AntigravityVault.UpdateAccountMetadata(acc.AccountKey, _pendingNoteBox.Text, acc.Tags, _appDataOverride);
+            ImportedAccounts = [acc];
+            DialogResult = DialogResult.OK;
+            Close();
         }
         catch (Exception ex)
         {
-            if (!IsDisposed) { SetStatus(_oauthStatusLabel, $"OAuth 授权失败：{ex.Message}", isError: true); ResetPreparedOAuthSession(); EnsurePreparedOAuthSession(); }
+            if (!IsDisposed) SetStatus(_oauthStatusLabel, $"OAuth 授权失败：{ex.Message}", isError: true);
         }
         finally
         {
-            if (ReferenceEquals(_oauthWaitCts, waitCts)) _oauthWaitCts = null;
-            _isWaitingOAuthCallback = false;
-            if (!IsDisposed) { _startOAuthButton.Text = "开始 OAuth 授权"; SetBusy(false); }
+            _opCts = null;
+            if (!IsDisposed && ImportedAccounts.Count == 0)
+            {
+                ResetPreparedOAuthSession();
+                _oauthUrlBox.PlaceholderText = "本次授权未完成，点击开始授权或复制以获取新链接";
+            }
         }
-    }
-
-    private async Task HandleManualOAuthSubmitAsync()
-    {
-        if (_isBusy) return;
-        if (_useNativeCliOAuth)
-        {
-            if (_nativeLoginSession is null || !_nativeLoginSession.IsProcessAlive)
-            {
-                SetStatus(_oauthStatusLabel, "请先点击「开始 OAuth 授权」生成登录链接（或会话已超时，请重新点击）。", isError: true);
-                return;
-            }
-            var rawCode = _manualCodeBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(rawCode))
-            {
-                SetStatus(_oauthStatusLabel, "请粘贴浏览器页面显示的授权码后再点「✓ 确认」。", isError: true);
-                _manualCodeBox.Focus();
-                return;
-            }
-
-            SetBusy(true);
-            using var exCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            _opCts = exCts;
-            SetStatus(_oauthStatusLabel, "正在通过官方 Antigravity OAuth 换取令牌并读取实时配额…");
-            try
-            {
-                var session = _nativeLoginSession;
-                var cap = await Task.Run(() => session.SubmitAuthorizationCodeAsync(rawCode, exCts.Token));
-                if (IsDisposed) return;
-                if (!cap.Success || cap.Token is null)
-                {
-                    SetStatus(_oauthStatusLabel, cap.Message, isError: true);
-                    ResetPreparedOAuthSession();
-                    return;
-                }
-
-                var (acc, msg) = await Task.Run(() => AntigravitySwitchCoordinator.CompleteTokenImportAsync(
-                    cap.Token, cap.Email ?? _pendingEmailBox.Text, cap.Token.ClientKey, _settings, _appDataOverride, exCts.Token));
-                if (IsDisposed) return;
-
-                if (acc is not null)
-                {
-                    if (!string.IsNullOrWhiteSpace(_pendingNoteBox.Text) && string.IsNullOrWhiteSpace(acc.Notes))
-                        AntigravityVault.UpdateAccountMetadata(acc.AccountKey, _pendingNoteBox.Text, acc.Tags, _appDataOverride);
-                    ImportedAccounts = [acc];
-                    SetStatus(_oauthStatusLabel, msg, isSuccess: true);
-                    await Task.Delay(550);
-                    if (!IsDisposed) { DialogResult = DialogResult.OK; Close(); }
-                }
-                else
-                {
-                    SetStatus(_oauthStatusLabel, msg, isError: true);
-                    ResetPreparedOAuthSession();
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!IsDisposed) { SetStatus(_oauthStatusLabel, $"官方 OAuth 授权失败：{ex.Message}", isError: true); ResetPreparedOAuthSession(); }
-            }
-            finally
-            {
-                if (!IsDisposed) SetBusy(false);
-            }
-            return;
-        }
-
-        EnsurePreparedOAuthSession();
-        if (_oauthSession is null) return;
-        var oauthSession = _oauthSession;
-        if (!oauthSession.TrySubmitManualInput(_manualCodeBox.Text, out var err)) { SetStatus(_oauthStatusLabel, err, isError: true); return; }
-        if (!_isWaitingOAuthCallback) await AwaitOAuthCallbackAndCompleteAsync(oauthSession);
     }
 
     private async Task HandleBatchTokenImportAsync()
@@ -1045,7 +1015,9 @@ internal sealed class AntigravityAddAccountForm : ModernFormBase
     {
         if (disposing)
         {
-            CancelPendingOAuthWait();
+            _oauthTimer.Dispose();
+            _nativeStartCts?.Cancel();
+            _nativeStartCts = null;
             try { _opCts?.Cancel(); } catch { }
             _opCts?.Dispose();
             _oauthSession?.Dispose();

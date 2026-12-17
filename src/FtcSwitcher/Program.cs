@@ -41,6 +41,15 @@ internal static class Program
                 return 0;
         }
 
+        // Task Scheduler can supply an elevated logon without the interactive
+        // user's credential set. Fall back once, without changing startup preferences.
+        if (string.IsNullOrWhiteSpace(parsed.AntigravityHome) && string.IsNullOrWhiteSpace(parsed.AppDataRoot)
+            && (parsed.NoElevate || StartupElevationService.IsCurrentProcessElevated())
+            && AntigravityCredentialStore.CheckDesktopKeyring("startup") == AntigravityCredentialStore.NoLogonSession
+            && StartupElevationService.IsCurrentProcessElevated()
+            && StartupElevationService.TryRestartInDesktopSession(args))
+            return 0;
+
         TrayIconFactory.EnsureWindowsNotificationIdentity(parsed.AppDataRoot);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
@@ -113,6 +122,7 @@ internal static class Program
                   FtcSwitcher.exe --import-auth <file>               导入 Codex auth.json 到多账号列表
                   FtcSwitcher.exe --repair-sessions                  解锁 Codex 旧对话并清理跨账号加密块
                   --- 反重力 (Antigravity) 命令 ---
+                  FtcSwitcher.exe --ag-check-keyring                 用临时数据检查当前 Windows 会话的凭据读写
                   FtcSwitcher.exe --ag-status                        输出反重力当前账号、额度与已存账号列表 JSON
                   FtcSwitcher.exe --ag-switch <email-or-key>         切换到指定反重力账号（支持 --hot-switch / --restart-desktop）
                   FtcSwitcher.exe --ag-switch-next                   一键切换到剩余额度最高的备用反重力账号
@@ -146,6 +156,14 @@ internal static class Program
                   FtcSwitcher.exe --remove-startup-task              移除管理员开机自启任务计划
                 """);
             return 0;
+        }
+
+        if (options.AgCheckKeyring)
+        {
+            var code = AntigravityCredentialStore.ProbeWindowsCredentialStore();
+            WriteJson(w, new { success = code == 0, elevated = StartupElevationService.IsCurrentProcessElevated(),
+                win32 = code, message = AntigravityCredentialStore.DescribeCredentialError(code) });
+            return code == 0 ? 0 : 1;
         }
 
         if (options.StartupStatus)
@@ -593,6 +611,7 @@ internal sealed class CliOptions
     public string? AntigravityHome { get; private set; }
     public string? AppDataRoot { get; private set; }
     public bool AgStatus { get; private set; }
+    public bool AgCheckKeyring { get; private set; }
     public string? AgSwitchTarget { get; private set; }
     public bool AgSwitchNext { get; private set; }
     public string? AgImportToken { get; private set; }
@@ -640,7 +659,7 @@ internal sealed class CliOptions
 
     public bool IsCliCommand => ShowHelp || StatusOnly || Toggle || RepairSessions || CheckQuotaFailover
         || !string.IsNullOrWhiteSpace(SwitchTarget) || !string.IsNullOrWhiteSpace(ImportAuthPath)
-        || AgStatus || AgSwitchNext || AgImportLocal || AgCheckQuotaFailover
+        || AgStatus || AgCheckKeyring || AgSwitchNext || AgImportLocal || AgCheckQuotaFailover
         || ImportCockpitAll || AgImportCockpit || CodexImportCockpit
         || !string.IsNullOrWhiteSpace(AgSwitchTarget) || !string.IsNullOrWhiteSpace(AgImportToken)
         || !string.IsNullOrWhiteSpace(GeminiRelayPackWorkspace) || !string.IsNullOrWhiteSpace(GeminiRelayCliWorkspace) || !string.IsNullOrWhiteSpace(GeminiMcpServeWorkspace)
@@ -678,6 +697,7 @@ internal sealed class CliOptions
                 case "--ag-home": o.AntigravityHome = Next(); break;
                 case "--appdata": o.AppDataRoot = Next(); break;
                 case "--ag-status": o.AgStatus = true; break;
+                case "--ag-check-keyring": o.AgCheckKeyring = true; break;
                 case "--ag-switch": o.AgSwitchTarget = Next(); break;
                 case "--ag-switch-next": o.AgSwitchNext = true; break;
                 case "--ag-import-token": o.AgImportToken = Next(); break;

@@ -305,20 +305,31 @@ internal static class AntigravityOAuthService
         var trimmed = rawInput?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed)) return null;
 
-        string? qStr = Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
-            ? uri.Query
-            : (trimmed.StartsWith('/') || trimmed.Contains("code=", StringComparison.OrdinalIgnoreCase)
-                ? (trimmed.IndexOf('?') is >= 0 and var qi ? trimmed[qi..] : trimmed)
-                : null);
-
-        if (qStr is not null)
+        if (trimmed.Length > 8192 || trimmed.Any(char.IsControl)) return null;
+        if (trimmed.Contains('?') || trimmed.Contains("code=", StringComparison.OrdinalIgnoreCase))
         {
-            var q = ParseQueryString(qStr);
+            var query = trimmed[(trimmed.IndexOf('?') + 1)..].Split('#')[0];
+            var q = ParseQueryString(query);
             q.TryGetValue("state", out parsedState);
-            if (q.TryGetValue("code", out var codeVal) && !string.IsNullOrWhiteSpace(codeVal)) return codeVal;
+            if (q.ContainsKey("error") || !q.TryGetValue("code", out var code)) return null;
+            trimmed = code;
         }
+        else trimmed = Uri.UnescapeDataString(trimmed);
 
-        return trimmed;
+        return trimmed.Length > 2 && trimmed.StartsWith("4/", StringComparison.Ordinal)
+            && trimmed.Skip(2).All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')
+            ? trimmed : null;
+    }
+
+    internal static bool TryValidateManualCode(string raw, string? expectedState, out string code, out string error)
+    {
+        code = ExtractCodeFromManualInput(raw, out var state) ?? "";
+        error = "";
+        if (code.Length == 0)
+            error = "请粘贴 4/ 开头的授权码或含 code 的回调地址。";
+        else if ((state is not null || raw.Contains('?')) && !string.IsNullOrEmpty(expectedState) && state != expectedState)
+            error = "回调地址的 state 与本次授权不匹配，请使用当前链接。";
+        return error.Length == 0;
     }
 
     internal static Dictionary<string, string> ParseQueryString(string query)
@@ -521,14 +532,7 @@ internal sealed class AntigravityOAuthLoopbackSession : IDisposable
 
     public bool TrySubmitManualInput(string rawInput, out string error)
     {
-        error = string.Empty;
-        var code = AntigravityOAuthService.ExtractCodeFromManualInput(rawInput, out var parsedState);
-        if (string.IsNullOrWhiteSpace(code)) { error = "请粘贴回调 URL 或有效的授权码 (code)。"; return false; }
-        if (!string.IsNullOrWhiteSpace(parsedState) && !string.Equals(parsedState, State, StringComparison.Ordinal))
-        {
-            error = "回调链接的 state 与当前授权会话不匹配，请使用本次生成的授权链接。";
-            return false;
-        }
+        if (!AntigravityOAuthService.TryValidateManualCode(rawInput, State, out var code, out error)) return false;
         if (!_codeTcs.TrySetResult((code.Trim(), null))) { error = "当前授权回调已处理，请勿重复提交。"; return false; }
         return true;
     }
@@ -614,16 +618,16 @@ internal sealed class AntigravityOAuthLoopbackSession : IDisposable
                 }
 
                 var q = AntigravityOAuthService.ParseQueryString(queryStr);
+                if (!q.TryGetValue("state", out var retState) || !string.Equals(retState, State, StringComparison.Ordinal))
+                {
+                    await WriteRespAsync(stream, "400 Bad Request", "text/html", BuildHtml("授权状态校验失败", "State 校验不匹配，请返回 FTC Switcher 重试。", false), ct).ConfigureAwait(false);
+                    return;
+                }
+
                 if (q.TryGetValue("error", out var oauthErr) && !string.IsNullOrWhiteSpace(oauthErr))
                 {
                     await WriteRespAsync(stream, "400 Bad Request", "text/html", BuildHtml("授权未完成", $"Google 返回错误：{WebUtility.HtmlEncode(oauthErr)}", false), ct).ConfigureAwait(false);
                     _codeTcs.TrySetResult((null, $"Google 授权被拒绝：{oauthErr}"));
-                    return;
-                }
-
-                if (!q.TryGetValue("state", out var retState) || !string.Equals(retState, State, StringComparison.Ordinal))
-                {
-                    await WriteRespAsync(stream, "400 Bad Request", "text/html", BuildHtml("授权状态校验失败", "State 校验不匹配，请返回 FTC Switcher 重试。", false), ct).ConfigureAwait(false);
                     return;
                 }
 

@@ -66,9 +66,19 @@ internal static class AntigravitySwitchCoordinator
                 bool changed = false;
                 var normProj = AntigravityVault.NormalizeProjectId(matchedActive.ProjectId);
                 if (matchedActive.ProjectId != normProj) { matchedActive.ProjectId = normProj; changed = true; }
-                if (liveHasAt && matchedActive.RefreshToken != liveCred.RefreshToken) { matchedActive.RefreshToken = liveCred.RefreshToken; matchedActive.IdToken = liveCred.IdToken ?? matchedActive.IdToken; changed = true; }
                 var liveExp = liveCred.ExpiryTimestampSeconds ?? 0;
-                if (liveHasAt && (string.IsNullOrWhiteSpace(matchedActive.AccessToken) || liveExp > matchedActive.ExpiryTimestampSeconds)) { matchedActive.AccessToken = liveCred.AccessToken!; matchedActive.ExpiryTimestampSeconds = liveExp; changed = true; }
+                // Never mix a stale desktop refresh token with a newer OAuth grant for the same email.
+                if (liveHasAt && (string.IsNullOrWhiteSpace(matchedActive.AccessToken) || liveExp > matchedActive.ExpiryTimestampSeconds))
+                {
+                    if (matchedActive.RefreshToken != liveCred.RefreshToken)
+                    {
+                        matchedActive.RefreshToken = liveCred.RefreshToken;
+                        matchedActive.IdToken = liveCred.IdToken;
+                    }
+                    matchedActive.AccessToken = liveCred.AccessToken!;
+                    matchedActive.ExpiryTimestampSeconds = liveExp;
+                    changed = true;
+                }
                 if (AntigravityVault.NormalizeProjectId(liveCred.ProjectId) is { } lp && string.IsNullOrWhiteSpace(matchedActive.ProjectId)) { matchedActive.ProjectId = lp; changed = true; }
                 if (changed) AntigravityVault.SaveAccount(matchedActive, appDataOverride);
             }
@@ -334,18 +344,23 @@ internal static class AntigravitySwitchCoordinator
     {
         if (string.IsNullOrWhiteSpace(tok.RefreshToken)) return (null, "授权响应缺少 refresh_token。");
         var clientKey = !string.IsNullOrWhiteSpace(clientKeyOverride) ? clientKeyOverride : tok.ClientKey;
-        var ui = await AntigravityOAuthService.FetchUserInfoAsync(tok.AccessToken, ct).ConfigureAwait(false);
-        var email = !string.IsNullOrWhiteSpace(ui?.Email) ? ui.Email
-            : !string.IsNullOrWhiteSpace(emailHint) ? emailHint.Trim()
-            : $"antigravity-{AntigravityVault.ComputeAccountKey(null, tok.RefreshToken)[..8]}@google.oauth";
-        var q = await AntigravityQuotaService.ProbeLiveQuotaAsync(tok.AccessToken, null, null, ct).ConfigureAwait(false);
+        using var identityTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        identityTimeout.CancelAfter(TimeSpan.FromSeconds(6));
+        var ui = await AntigravityOAuthService.FetchUserInfoAsync(tok.AccessToken, identityTimeout.Token).ConfigureAwait(false);
+        var email = !string.IsNullOrWhiteSpace(ui?.Email) ? ui.Email : emailHint?.Trim();
+        if (string.IsNullOrWhiteSpace(email))
+            return (null, "未能读取 Google 登录邮箱，请检查网络后重新授权。");
+        using var quotaTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        quotaTimeout.CancelAfter(TimeSpan.FromSeconds(4));
+        var q = await AntigravityQuotaService.ProbeLiveQuotaAsync(tok.AccessToken, null, null, quotaTimeout.Token).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         var ex = AntigravityVault.FindByEmail(email, appDataOverride) ?? AntigravityVault.FindByRefreshToken(tok.RefreshToken, appDataOverride);
         var mq = q is not null ? MergeQuotaPreservingLastSuccess(q, ex?.PersistedQuota, email) : ex?.PersistedQuota;
 
         var rec = new AntigravityAccountRecord
         {
             AccountKey = ex?.AccountKey ?? AntigravityVault.ComputeAccountKey(email, tok.RefreshToken), Email = email, DisplayName = ui?.DisplayName ?? ex?.DisplayName,
-            RefreshToken = tok.RefreshToken, AccessToken = tok.AccessToken, IdToken = tok.IdToken ?? ex?.IdToken, ExpiryTimestampSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + tok.ExpiresInSeconds,
+            RefreshToken = tok.RefreshToken, AccessToken = tok.AccessToken, IdToken = tok.IdToken, ExpiryTimestampSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + tok.ExpiresInSeconds,
             ProjectId = AntigravityVault.NormalizeProjectId(mq?.ProjectId ?? ex?.ProjectId), SubscriptionTier = mq?.SubscriptionTier ?? ex?.SubscriptionTier,
             IsGcpTos = mq?.IsGcpTos ?? AntigravityOAuthService.IsGcpEnterpriseClient(clientKey), IsGcpTosProbed = mq?.IsGcpTos.HasValue == true || (ex?.IsGcpTosProbed ?? false),
             OAuthClientKey = tok.ClientKey, GrantedScopes = tok.GrantedScopes ?? ex?.GrantedScopes, IsForbidden = mq?.IsForbidden ?? false, ForbiddenReason = mq?.ForbiddenReason,
@@ -382,7 +397,9 @@ internal static class AntigravitySwitchCoordinator
             TrySyncFreshTokenFromLocalCockpit(rec, appDataOverride);
         if (refreshToken && rec.HasUsableAccessTokenNow && (!rec.IsGcpTosProbed || (rec.IsGcpTos && string.IsNullOrWhiteSpace(rec.ProjectId)) || string.IsNullOrWhiteSpace(rec.SubscriptionTier)))
         {
-            var m = await AntigravityQuotaService.FetchProjectMetadataAsync(rec.AccessToken, rec.ProjectId, rec.IsGcpTos, ct).ConfigureAwait(false);
+            using var metadataTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            metadataTimeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var m = await AntigravityQuotaService.FetchProjectMetadataAsync(rec.AccessToken, rec.ProjectId, rec.IsGcpTos, metadataTimeout.Token).ConfigureAwait(false);
             if (AntigravityVault.NormalizeProjectId(m.ProjectId) is { } vp && rec.ProjectId != vp) { rec.ProjectId = vp; changed = true; }
             if (!string.IsNullOrWhiteSpace(m.SubscriptionTier) && !string.Equals(rec.SubscriptionTier, m.SubscriptionTier, StringComparison.OrdinalIgnoreCase)) { rec.SubscriptionTier = m.SubscriptionTier; changed = true; }
             if (m.IsGcpTos.HasValue && (rec.IsGcpTos != m.IsGcpTos.Value || !rec.IsGcpTosProbed)) { rec.IsGcpTos = m.IsGcpTos.Value; rec.IsGcpTosProbed = true; changed = true; }
@@ -405,37 +422,54 @@ internal static class AntigravitySwitchCoordinator
             if (!prepOk) return new(false, prepErr ?? $"准备账号 {rec.Email} 失败。", false, false, await Query().ConfigureAwait(false));
 
             var env = new AntigravityEnvironmentPaths(antigravityHomeOverride);
-            var canDelegateRefreshToClient = env.UseRealWindowsKeyring && rec.RefreshToken.Trim().StartsWith("1//", StringComparison.Ordinal);
-            if (!rec.HasUsableAccessTokenNow && !canDelegateRefreshToClient && (env.UseRealWindowsKeyring || refreshTokenBeforeSwitch))
-                return new(false, string.IsNullOrWhiteSpace(rec.RefreshToken) ? "目标账号缺少授权凭据，请先登录。" : "目标账号的访问令牌已过期或缺失。请先配置本地 OAuth 客户端或重新授权该账号。", false, false, await Query().ConfigureAwait(false));
-            var usedClientAutoRefresh = !rec.HasUsableAccessTokenNow && canDelegateRefreshToClient;
+            if (rec.IsPendingAuthorization || (!rec.HasUsableAccessTokenNow && (env.UseRealWindowsKeyring || refreshTokenBeforeSwitch)))
+                return new(false, rec.IsPendingAuthorization ? "目标账号缺少授权凭据，请先登录。" : "目标账号的访问令牌已过期或缺失，请先刷新或重新授权。", false, false, await Query().ConfigureAwait(false));
+            if (env.UseRealWindowsKeyring && refreshTokenBeforeSwitch && !rec.Email.EndsWith("@google.oauth", StringComparison.OrdinalIgnoreCase))
+            {
+                using var identityTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                identityTimeout.CancelAfter(TimeSpan.FromSeconds(4));
+                var identity = await AntigravityOAuthService.FetchUserInfoAsync(rec.AccessToken, identityTimeout.Token).ConfigureAwait(false);
+                if (identity is not null && !string.Equals(identity.Email, rec.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return new(false, "目标凭据属于另一个 Google 账号，请重新授权。已保留当前登录。", false, false, await Query().ConfigureAwait(false));
+            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             AntigravityCredentialApplyResult? lastApply = null;
             bool Apply() { lastApply = AntigravityCredentialStore.ApplyAccountCredentials(rec, env); return lastApply.Success; }
-            bool hot = false, restarted = false; string desktopMsg; string? launchFail = null;
+            bool hot = false, restarted = false; string desktopMsg;
 
             if (syncRealSystemProcesses && string.IsNullOrWhiteSpace(antigravityHomeOverride))
             {
+                // Check the same Windows session and payload size before closing the desktop.
+                var size = Encoding.UTF8.GetByteCount(AntigravityCredentialStore.BuildKeyringPayloadJson(rec));
+                var probe = AntigravityCredentialStore.CheckDesktopKeyring("before-switch", size);
+                if (probe != 0)
+                    return new(false, $"未重启反重力。{AntigravityCredentialStore.DescribeCredentialError(probe)}", false, false, await Query().ConfigureAwait(false));
+                cancellationToken.ThrowIfCancellationRequested();
                 var o = await AntigravityDesktopController.ApplyAndRefreshClientAsync(preferHotSwitch, restartRunningDesktop, launchDesktopIfClosed, Apply).ConfigureAwait(false);
                 (hot, restarted, desktopMsg) = (o.HotSwitched, o.Restarted, o.Message);
                 if (!o.Success)
-                {
-                    if (!o.CredentialsApplied || lastApply?.Success != true) return new(false, lastApply?.Message ?? o.Message, false, restarted, await Query().ConfigureAwait(false));
-                    launchFail = o.Message;
-                }
+                    return new(false, lastApply is { Success: false } ? lastApply.Message : o.Message, false, restarted, await Query().ConfigureAwait(false));
             }
             else { Apply(); desktopMsg = lastApply?.Message ?? "已写入反重力凭据。"; }
 
             if (lastApply?.Success != true) return new(false, lastApply?.Message ?? "未写入反重力账号凭据。", false, false, await Query().ConfigureAwait(false));
-            var applied = AntigravityCredentialStore.ReadActiveClientCredential(env);
-            if (applied?.RefreshToken != rec.RefreshToken || (rec.HasUsableAccessTokenNow && applied?.AccessToken != rec.AccessToken))
-                return new(false, "无法核对写入的目标账号凭据，请检查系统凭据库或回退文件权限。", hot, restarted, await Query().ConfigureAwait(false));
+            if (restarted || hot)
+            {
+                // Give the new language server time to read/refresh the credentials
+                // and write its own login state before reporting success.
+                await Task.Delay(TimeSpan.FromSeconds(4), cancellationToken).ConfigureAwait(false);
+                if (!AntigravityDesktopController.IsAntigravityRunning())
+                    return new(false, "反重力启动后已退出，未能确认登录状态。", hot, restarted, await Query().ConfigureAwait(false));
+            }
+            var verificationError = AntigravityCredentialStore.VerifySwitchedAccount(rec, env, restarted || hot);
+            if (verificationError is not null)
+                return new(false, verificationError, hot, restarted, await Query().ConfigureAwait(false));
 
             rec.LastUsedAtUtc = DateTime.UtcNow; AntigravityVault.SaveAccount(rec, appDataOverride);
             settings.SelectedAntigravityAccountKey = rec.AccountKey; settings.LastAntigravitySwitchUtc = rec.LastUsedAtUtc; settings.TrySave(appDataOverride);
             var upd = await Query().ConfigureAwait(false);
-            if (launchFail is not null) return new(false, launchFail, hot, false, upd);
-            return new(true, $"已切换到反重力账号 {rec.DisplayLabel}。{desktopMsg}{(usedClientAutoRefresh ? "（已写入长期刷新令牌，反重力客户端将自动换取最新访问令牌）" : "")}{(rec.LacksAiCodeScope ? "（提示：该账号缺少 aicode 权限，如客户端自动登出请使用 OAuth 重新授权）" : "")}", hot, restarted, upd);
+            return new(true, $"已切换到反重力账号 {rec.DisplayLabel}。{desktopMsg}{(rec.LacksAiCodeScope ? "（提示：该账号缺少 aicode 权限，如客户端自动登出请使用 OAuth 重新授权）" : "")}", hot, restarted, upd);
         }
         finally { SwitchGate.Release(); }
     }
