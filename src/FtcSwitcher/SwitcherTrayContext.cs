@@ -21,7 +21,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private readonly ToolStripMenuItem _codexAccountsSubMenu, _agAccountsSubMenu;
     private readonly ToolStripMenuItem _multiInstanceMenuItem, _toggleBadgeStyleMenuItem;
-    private readonly ToolStripMenuItem _orbAlwaysVisibleMenuItem, _startupMenuItem, _adminStatusMenuItem;
+    private readonly ToolStripMenuItem _orbAlwaysVisibleMenuItem, _meetingModeMenuItem, _startupMenuItem, _adminStatusMenuItem;
     private bool _syncingStartupCheck;
 
     private readonly System.Windows.Forms.Timer _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer, _idleMemoryTrimTimer;
@@ -58,6 +58,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private TokenUsageForm? _tokenUsageForm;
     private AccountManagerForm? _accountManagerForm;
     private CloudSyncForm? _cloudSyncForm;
+    private Forge.ForgeWorkshopForm? _forgeWorkshopForm;
+    private Companion.AetherControlCenterForm? _aetherControlCenterForm;
     private readonly object _usageCacheLock = new();
     private readonly Dictionary<(TokenUsageSourceFilter Source, TokenUsageRangePreset Range), TokenUsageSummaryReport> _usageCache = new();
     private readonly Dictionary<TokenUsageRangePreset, DateTime> _usageRangeRefreshedUtc = new();
@@ -106,6 +108,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _toggleBadgeStyleMenuItem = MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球", ToggleBadgeStyle);
 
         _orbAlwaysVisibleMenuItem = CheckItem("悬浮球桌面全局常驻", _settings.OrbAlwaysVisible, v => { _settings.OrbAlwaysVisible = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
+        _meetingModeMenuItem = CheckItem("🤫 会议/演示模式（隐藏伴侣与停采）", false, v => SetMeetingMode(v));
         _startupMenuItem = CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup);
         var isAdminNow = StartupElevationService.IsCurrentProcessElevated();
         _adminStatusMenuItem = isAdminNow
@@ -126,6 +129,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             LazySubMenu("🛡 刷新与防封策略", PopulateQuotaPolicyMenuItems),
             new ToolStripSeparator(),
             MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog),
+            MenuItem("✨ Project AETHER 控制中心…", OpenAetherControlCenterDialog),
+            MenuItem("🎬 创作工坊 (Forge)…", OpenForgeWorkshopDialog),
+            _meetingModeMenuItem,
             _toggleBadgeStyleMenuItem,
             _orbAlwaysVisibleMenuItem,
             _startupMenuItem,
@@ -312,6 +318,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _geminiRelayForm is { IsDisposed: false } || _mobileRemoteForm is { IsDisposed: false }
         || _styleStudioForm is { IsDisposed: false } || _tokenUsageForm is { IsDisposed: false }
         || _accountManagerForm is { IsDisposed: false } || _cloudSyncForm is { IsDisposed: false }
+        || _forgeWorkshopForm is { IsDisposed: false } || _aetherControlCenterForm is { IsDisposed: false }
         || _activeRadialWheel is { IsDisposed: false }
         || _screenshotPinManager?.IsSnipOverlayActive == true;
 
@@ -1804,6 +1811,59 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         });
     }
 
+    private void OpenAetherControlCenterDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_aetherControlCenterForm is not { IsDisposed: false })
+                {
+                    var services = new Companion.AetherControlCenterServices
+                    {
+                        EventAggregator = _companionEvents,
+                        OtlpReceiver = _localOtlpReceiver,
+                        InitialRemoteControlEnabled = _mobileRemoteServer?.IsRunning == true,
+                        IsExistingUser = true
+                    };
+                    var f = new Companion.AetherControlCenterForm(_palette, _settings.CornerStyle, services);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_aetherControlCenterForm, f)) _aetherControlCenterForm = null; ScheduleIdleMemoryTrim(2200, force: true); };
+                    _aetherControlCenterForm = f;
+                }
+                var target = _aetherControlCenterForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开 Project AETHER 控制中心失败：{ex.Message}"); }
+            return 0;
+        });
+    }
+
+    private void OpenForgeWorkshopDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_forgeWorkshopForm is not { IsDisposed: false })
+                {
+                    var f = new Forge.ForgeWorkshopForm(_palette);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_forgeWorkshopForm, f)) _forgeWorkshopForm = null; ScheduleIdleMemoryTrim(2200, force: true); };
+                    _forgeWorkshopForm = f;
+                }
+                var target = _forgeWorkshopForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开创作工坊失败：{ex.Message}"); }
+            return 0;
+        });
+    }
+
     private void ApplyStyleSettingsChanged()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -2564,6 +2624,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     internal Companion.MeetingExitSummary? SetMeetingMode(bool active, string? reason = null)
     {
+        if (_meetingModeMenuItem.Checked != active)
+            _meetingModeMenuItem.Checked = active;
         if (active)
         {
             _meetingMode.Enter(reason);
@@ -2623,7 +2685,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _menu.Dispose();
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
-            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm, _companionBubble, _activeRadialWheel })
+            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm, _forgeWorkshopForm, _aetherControlCenterForm, _companionBubble, _activeRadialWheel })
                 try { f?.Close(); f?.Dispose(); } catch { }
             _screenshotPinManager?.Dispose();
             _screenshotPinManager = null;
