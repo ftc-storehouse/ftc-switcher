@@ -7,6 +7,8 @@ import { NprController } from './npr.js';
 import { SmearFrameController, createSmearBladeMaterial } from './smearShader.js';
 import { HrtfSpatialAudioSynth } from './hrtfAudio.js';
 import { DawnPerformanceDirector, parseControlCommand } from './dawnPerformance.js';
+import { createBaselineCapabilities, detectRendererCapabilities, createTelemetrySummary } from './rendererCaps.js';
+import { Relit25DPortraitController, parseRelit25DControlCommand } from './relit25d.js';
 
 const canvas = document.getElementById('stage');
 
@@ -40,6 +42,19 @@ const supportsHalfFloatRt = Boolean(
   renderer.capabilities.isWebGL2 &&
   (gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'))
 );
+
+// T-21: Record WebGPU/WebGL2 capability tier while keeping the single-sample WebGL2 path intact.
+let rendererCaps = createBaselineCapabilities({ gl, renderer, options: { activeRenderer: 'WebGLRenderer' } });
+let rendererCapsSummary = createTelemetrySummary(rendererCaps);
+void detectRendererCapabilities({
+  navigator: window.navigator,
+  gl,
+  renderer,
+  options: { activeRenderer: 'WebGLRenderer' },
+}).then((caps) => {
+  rendererCaps = caps;
+  rendererCapsSummary = createTelemetrySummary(caps);
+}).catch(() => {});
 
 function createSceneTarget(w, h) {
   return new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
@@ -130,6 +145,27 @@ const fallback = buildFallbackAvatar();
 scene.add(fallback.group);
 nprController.attach(fallback.group);
 smearController.attach(fallback.group);
+
+// T-16: Optional 2.5D normal/depth relit portrait layer (disabled by default; cleanly disposed on S3).
+const relit25dController = new Relit25DPortraitController({ enabled: false });
+relit25dController.attach(scene);
+
+function syncRelit25DVisibility() {
+  const use25d = relit25dController.enabled;
+  if (currentVrm) {
+    currentVrm.scene.visible = !use25d;
+    fallback.group.visible = false;
+  } else {
+    fallback.group.visible = !use25d;
+  }
+}
+
+window.addEventListener('pointermove', (ev) => {
+  if (!relit25dController.enabled || disposed) return;
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  relit25dController.setMouseNormalized((ev.clientX / w) * 2 - 1, 1 - (ev.clientY / h) * 2);
+});
 
 // 《一羽破晓》 & Q combo 3D stage props (hidden while idle; share single-sample Z-Buffer).
 const dawnStageGroup = new THREE.Group();
@@ -344,6 +380,7 @@ async function loadVrmFromSafeRelativePath(relPath) {
     nprController.attach(vrm.scene);
     nprController.applyOptions(renderOpts);
     smearController.attach(vrm.scene);
+    syncRelit25DVisibility();
   } catch (err) {
     if (loadingModelKey === trimmed) loadingModelKey = null;
     if (gen !== loadGeneration) return;
@@ -596,6 +633,7 @@ function renderFrame(nowMs) {
       vrmLoaded,
       vrmError,
       effekseerLoaded: false,
+      rendererCaps: rendererCapsSummary,
     });
   }
 
@@ -609,6 +647,8 @@ function renderFrame(nowMs) {
       gpuFrameMsP95: 0,
       vrmLoaded,
       vrmError,
+      rendererCaps: rendererCapsSummary,
+      relit25d: relit25dController.getTelemetry(),
       performance: {
         ...dawnDirector.getTelemetry(),
         smear: smearController.getTelemetry(),
@@ -653,6 +693,7 @@ function handleHostMessage(msg) {
           windArcFrontMat.dispose();
           hitMaskReader.dispose();
           nprController.dispose();
+          relit25dController.dispose();
           sceneTarget.dispose();
           fxaaMaterial.dispose();
           fxaaQuad.geometry.dispose();
@@ -679,6 +720,12 @@ function handleHostMessage(msg) {
       smearController.reset();
       break;
     case 'control': {
+      const relitCmd = parseRelit25DControlCommand(msg);
+      if (relitCmd) {
+        relit25dController.applyControlCommand(relitCmd);
+        syncRelit25DVisibility();
+        break;
+      }
       const parsed = parseControlCommand(msg);
       if (parsed) {
         if (parsed.muted !== undefined) hrtfAudio.setMuted(parsed.muted);
