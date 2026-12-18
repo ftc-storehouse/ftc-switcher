@@ -28,6 +28,7 @@ internal static class P0FoundationTests
         TestDxgiAdapterSelectionRules();
         TestCompanionEventAggregatorAndNoSilenceCompletion();
         TestExternalApprovalsFilterCompanionSelfTrigger();
+        TestStageContractsAndCalibrationIsolation();
         PhaseUpgradeTests.RunPhase2CompanionStateMachineAndRadialWheelTest();
     }
 
@@ -160,6 +161,31 @@ internal static class P0FoundationTests
         {
             try { Directory.Delete(tmpRoot, true); } catch { }
         }
+    }
+
+    internal static void TestStageContractsAndCalibrationIsolation()
+    {
+        Assert(StageProtocolVersion.Current.IsCompatibleWith(new(1, 3)), "同主版本应兼容");
+        Assert(!StageProtocolVersion.Current.IsCompatibleWith(new(2, 0)), "跨主版本应拒绝");
+
+        var gt730 = LocalDeviceCalibration.RecommendInitialTier("NVIDIA GeForce GT 730", 0x10DE, 4UL << 30, 99);
+        Assert(gt730.InitialTier == StageQualityTier.PowerSaver, $"GT 730 应从节能起测，实际 {gt730.InitialTier}");
+        Assert(Math.Abs(gt730.TargetIdleFps - 24.75) < 0.01 && Math.Abs(gt730.TargetInteractFps - 49.5) < 0.01 && Math.Abs(gt730.TargetSkillFps - 33.0) < 0.01,
+            $"99Hz 应使用整数分频，实际 idle={gt730.TargetIdleFps}, interact={gt730.TargetInteractFps}, skill={gt730.TargetSkillFps}");
+
+        var rtx = LocalDeviceCalibration.RecommendInitialTier("NVIDIA GeForce RTX 5070 Ti", 0x10DE, 16UL << 30, 120);
+        Assert(rtx.InitialTier == StageQualityTier.Quality, $"5070 Ti 应从画质起测，实际 {rtx.InitialTier}");
+
+        // Ensure calibration file is excluded from CloudSyncFilter
+        Assert(CloudSyncFilter.ShouldExcludeFile("stage-calibration.json", 512, 1024 * 1024, out _),
+            "stage-calibration.json 必须被云同步过滤排除");
+        Assert(!CloudSyncFilter.ShouldExcludeFile("dawn-manifest.json", 512, 1024 * 1024, out _),
+            "普通作品清单不应被误排除");
+
+        // Round-trip serialization
+        var json = LocalDeviceCalibration.Serialize(gt730);
+        var back = LocalDeviceCalibration.Deserialize(json);
+        Assert(back is not null && back.CurrentTier == gt730.CurrentTier && back.DisplayRefreshHz == 99, "校准往返失败");
     }
 
     internal static string LocateRepoFile(params string[] relativeParts)
