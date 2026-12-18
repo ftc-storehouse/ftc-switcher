@@ -39,6 +39,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private readonly CompanionEventAggregator _companionEvents = new();
     private readonly True3D.StageQualityGovernor _stageQualityGovernor = new(True3D.StageQualityTier.Balanced);
     private readonly Companion.MeetingModeController _meetingMode = new();
+    private Companion.AetherCompanionRuntime? _aetherRuntime;
     private LocalOtlpEventReceiver? _localOtlpReceiver;
     private bool _antiCheatSuppressed;
     private readonly Dictionary<string, string> _lastExternalApprovalTools = new(StringComparer.OrdinalIgnoreCase);
@@ -1820,13 +1821,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             {
                 if (_aetherControlCenterForm is not { IsDisposed: false })
                 {
-                    var services = new Companion.AetherControlCenterServices
-                    {
-                        EventAggregator = _companionEvents,
-                        OtlpReceiver = _localOtlpReceiver,
-                        InitialRemoteControlEnabled = _mobileRemoteServer?.IsRunning == true,
-                        IsExistingUser = true
-                    };
+                    var runtime = EnsureAetherRuntime();
+                    var services = runtime.BuildControlCenterServices(
+                        initialRemoteControlEnabled: _mobileRemoteServer?.IsRunning == true,
+                        isExistingUser: true);
                     var f = new Companion.AetherControlCenterForm(_palette, _settings.CornerStyle, services);
                     f.FormClosed += (_, _) => { if (ReferenceEquals(_aetherControlCenterForm, f)) _aetherControlCenterForm = null; ScheduleIdleMemoryTrim(2200, force: true); };
                     _aetherControlCenterForm = f;
@@ -2621,6 +2619,32 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     internal True3D.StageQualityGovernor StageQualityGovernor => _stageQualityGovernor;
     internal Companion.MeetingModeController MeetingMode => _meetingMode;
+    internal Companion.AetherCompanionRuntime? AetherRuntime => _aetherRuntime;
+
+    private Companion.AetherCompanionRuntime EnsureAetherRuntime()
+    {
+        if (_aetherRuntime is { IsDisposed: false })
+            return _aetherRuntime;
+
+        var runtime = new Companion.AetherCompanionRuntime(new Companion.AetherCompanionRuntimeOptions(
+            InitialRemoteControlEnabled: _mobileRemoteServer?.IsRunning == true,
+            StageRouterOptions: new True3D.StageBackendRouterOptions(MeetingController: _meetingMode),
+            OnHideAllTopMostWindows: () =>
+            {
+                try
+                {
+                    True3D.PerformanceStage.Stop();
+                    True3D.DesktopVfxStage.AbortActiveStage();
+                    _companionBubble?.Hide();
+                    _badgeForm.Hide();
+                }
+                catch { }
+            }));
+        if (_meetingMode.IsActive)
+            runtime.SetMeetingMode(true, "托盘会议模式同步");
+        _aetherRuntime = runtime;
+        return runtime;
+    }
 
     internal Companion.MeetingExitSummary? SetMeetingMode(bool active, string? reason = null)
     {
@@ -2628,7 +2652,10 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _meetingModeMenuItem.Checked = active;
         if (active)
         {
-            _meetingMode.Enter(reason);
+            if (_aetherRuntime is { IsDisposed: false } rt)
+                rt.SetMeetingMode(true, reason);
+            else
+                _meetingMode.Enter(reason);
             True3D.PerformanceStage.Stop();
             True3D.DesktopVfxStage.AbortActiveStage();
             _companionBubble?.Hide();
@@ -2636,7 +2663,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             return null;
         }
 
-        var summary = _meetingMode.Exit();
+        var summary = _aetherRuntime is { IsDisposed: false } activeRt
+            ? activeRt.SetMeetingMode(false, reason).ExitSummary
+            : _meetingMode.Exit();
         if (!_antiCheatSuppressed)
             TrackHostWindow();
         return summary;
@@ -2648,6 +2677,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         {
             _localOtlpReceiver?.Dispose();
             _localOtlpReceiver = null;
+            _aetherRuntime?.Dispose();
+            _aetherRuntime = null;
             message = "本地 OTLP/Hook 接收器已关闭。";
             return true;
         }
@@ -2691,6 +2722,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _screenshotPinManager = null;
             _localOtlpReceiver?.Dispose();
             _localOtlpReceiver = null;
+            _aetherRuntime?.Dispose();
+            _aetherRuntime = null;
             _mobileRemoteServer?.Dispose();
             _mobileAgents?.Dispose();
             _geminiMcpServer?.Dispose();
