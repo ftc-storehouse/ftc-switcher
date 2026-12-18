@@ -35,6 +35,12 @@ internal static partial class AvatarRenderer
     {
         if (orbRect.Width < 12f || orbRect.Height < 12f) return;
 
+        if (recipe.IsTrue3D)
+        {
+            PaintTrue3DStaticOrb(g, orbRect, recipe, quotaPct, shortChipText, themeAccent, palette, healthy, busy, dpi, showOuterRing, appDataRoot, onPortraitAsyncLoaded);
+            return;
+        }
+
         if (recipe.IsAnimePortrait)
         {
             AnimePortrait3DEngine.Paint3DPortraitOrb(g, orbRect, recipe, quotaPct, shortChipText, themeAccent, palette,
@@ -210,6 +216,58 @@ internal static partial class AvatarRenderer
             UiPaintCache.DrawRounded(g, chipRect, ringColor, Color.FromArgb(235, Color.White), (int)(chipH / 2f), Math.Max(1f, 1.15f * scale));
             var fPx = Math.Clamp(orbRect.Width * 0.145 * 96.0 / Math.Max(96.0, dpi), 9.5, 13.5);
             UiTypography.DrawLayeredAlphaText(g, shortChipText, UiPaintCache.NumericBadgeFont(fPx, dpi), chipRect, Color.White, addContrastShadow: true);
+        }
+    }
+
+    private static void PaintTrue3DStaticOrb(
+        Graphics g,
+        RectangleF orbRect,
+        AvatarRecipe recipe,
+        double? quotaPct,
+        string shortChipText,
+        Color themeAccent,
+        SwitcherPalette palette,
+        bool healthy,
+        bool busy,
+        double dpi,
+        bool showOuterRing,
+        string? appDataRoot,
+        Action? onAsyncLoaded)
+    {
+        var cfg = recipe.True3D ?? new True3DAvatarConfig();
+        float qRatio = quotaPct.HasValue ? (float)Math.Clamp(quotaPct.Value / 100.0, 0.0, 1.0) : (healthy ? 0.86f : 0.15f);
+        int quotaBucket = Math.Clamp((int)MathF.Round(qRatio * 20f) * 5, 0, 100);
+        int px = Math.Clamp((int)MathF.Round(MathF.Max(orbRect.Width, orbRect.Height)), 48, 256);
+        var cacheKey = True3D.True3DStaticCache.ComputeCacheKey(recipe, px, cfg.SavedYawDeg, cfg.SavedPitchDeg, quotaBucket);
+
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+        var drawRect = RectangleF.Inflate(orbRect, orbRect.Width * 0.10f, orbRect.Height * 0.10f);
+        bool drew = True3D.True3DStaticCache.TryDrawCached(g, drawRect, cacheKey, appDataRoot, out bool exact);
+        if (!drew)
+        {
+            var ringC = ParseHex(cfg.ArtifactPrimaryHex, themeAccent);
+            var phRect = RectangleF.Inflate(orbRect, -orbRect.Width * 0.15f, -orbRect.Height * 0.15f);
+            using var br = new SolidBrush(Color.FromArgb(42, ringC));
+            g.FillEllipse(br, phRect);
+            g.DrawEllipse(UiPaintCache.Pen(ringC, MathF.Max(2f, orbRect.Width * 0.04f)), phRect);
+        }
+
+        if (!exact && onAsyncLoaded is not null)
+            True3D.True3DStaticCache.RequestBackgroundRefresh(recipe, px, cfg.SavedYawDeg, cfg.SavedPitchDeg, qRatio, appDataRoot, onAsyncLoaded);
+
+        if (recipe.ShowQuotaChip && showOuterRing && !string.IsNullOrWhiteSpace(shortChipText))
+        {
+            var ringBase = ParseHex(cfg.ArtifactPrimaryHex, themeAccent);
+            var ringColor = busy || !healthy ? palette.WarningDot : UiRings.QuotaToneColor(quotaPct, ringBase, palette);
+            float scale = (float)(dpi / 96.0);
+            float cw = MathF.Max(26f * scale, orbRect.Width * 0.36f);
+            float ch = Math.Clamp(14.5f * scale, 13f * scale, 18f * scale);
+            var chipRect = new Rectangle((int)Math.Round(orbRect.X + (orbRect.Width - cw) / 2f), (int)Math.Round(orbRect.Bottom - ch * 0.72f), (int)Math.Round(cw), (int)Math.Round(ch));
+            UiPaintCache.DrawRounded(g, chipRect, Color.FromArgb(205, 15, 23, 42), Color.FromArgb(215, ringColor), (int)(ch / 2f), 1.1f);
+            UiTypography.DrawLayeredAlphaText(g, shortChipText, UiPaintCache.NumericBadgeFont(9.8, dpi), chipRect, Color.White, addContrastShadow: false);
         }
     }
 

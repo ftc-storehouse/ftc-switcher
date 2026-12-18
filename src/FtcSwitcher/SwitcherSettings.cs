@@ -89,6 +89,9 @@ internal sealed class SwitcherSettings
     public AvatarRecipe? CustomAvatar { get; set; }
     public bool CompanionStatusBubblesEnabled { get; set; } = true;
     public bool CompanionCareLinesEnabled { get; set; } = true;
+    public bool True3DPersistentGpuOrb { get; set; } = true;
+    public bool True3DLowRamStaticMode { get; set; } = false;
+    public bool OrbLeftDragMovesWindow { get; set; } = false;
 
     // Startup Elevation & Cloud Sync Quick Preferences
     public bool AlwaysRunAsAdministrator { get; set; } = false;
@@ -97,6 +100,19 @@ internal sealed class SwitcherSettings
     public int CloudSyncStartupDelaySeconds { get; set; } = 5;
     public DateTime? CloudSyncLastUtc { get; set; }
     public string? CloudSyncLastSummary { get; set; }
+
+    // V4 True 3D Action, Theatrical Skill VFX, Window Dock, Desktop GI & Audio/Typing Pulse Preferences
+    public bool SkillCutInBannerEnabled { get; set; } = true;
+    public bool SkillSfxEnabled { get; set; } = true;
+    public bool SkillScreenShatterEnabled { get; set; } = true;
+    public bool SkillFileIllusionEnabled { get; set; } = true;
+    public bool SkillGlobalHotkeysEnabled { get; set; } = true;
+    public bool True3DDesktopGiEnabled { get; set; } = true;
+    public bool True3DFullscreenYieldEnabled { get; set; } = true;
+    public bool True3DMusicPulseEnabled { get; set; } = false;
+    public bool True3DTypingAuraEnabled { get; set; } = true;
+    public int True3DDockMode { get; set; } = 0; // 0=FreeFloat, 1=SitOnWindowTop, 2=PeekWindowSide, 3=SitOnTaskbar
+    public bool AiBugSlashEnabled { get; set; } = true;
 
     public static string GetAppDataRoot(string? overrideRoot = null)
     {

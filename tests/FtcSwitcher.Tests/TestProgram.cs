@@ -104,6 +104,21 @@ internal static class TestProgram
             return PhaseUpgradeTests.RenderAllAcceptanceScreenshots(args[1], args.Length >= 3 ? args[2] : null);
         }
 
+        if (args.Length >= 1 && args[0].Equals("--verify-true3d-isolation", StringComparison.OrdinalIgnoreCase))
+        {
+            return True3DUpgradeTests.ExecuteCleanMainProcessIsolationCheck();
+        }
+
+        if (args.Length >= 2 && args[0].Equals("--render-true3d-proof", StringComparison.OrdinalIgnoreCase))
+        {
+            return True3DUpgradeTests.RenderTrue3DVisualProofs(args[1]);
+        }
+
+        if (args.Length >= 2 && args[0].Equals("--render-v4-proof", StringComparison.OrdinalIgnoreCase))
+        {
+            return True3DUpgradeTests.RenderV4VisualProofs(args[1]);
+        }
+
         Run("解析：识别顶层模式、模型与网关定义（忽略子表）", ParseSnapshotDetectsGatewayAndProviders);
         Run("彻底隔离：切到账号模式清空网关段与代理项，切回完整恢复", FullIsolationStripsAndRestoresGateways);
         Run("分模式记忆 model", RemembersModelPerMode);
@@ -184,6 +199,11 @@ internal static class TestProgram
         Run("阶段 1：裸眼 3D/4D 功德神环 + 5 种 3D 模式兼容 + 300Hz 渲染基准 (<=3.3ms) + 待机内存 (<10MB)", PhaseUpgradeTests.RunPhase1NakedEyeHalo300FpsAndMemoryTest);
         Run("阶段 2：活体 AI 伴侣状态机（完成/确认/低额/续命/角色关怀开关）+ 6 扇区毛玻璃轮盘菜单", PhaseUpgradeTests.RunPhase2CompanionStateMachineAndRadialWheelTest);
         Run("阶段 3：全平台 Context Beam + 截图即诊 AI 速解 + AI 编程战报卡片 + 样式工坊社区精选广场", PhaseUpgradeTests.RunPhase3ContextBeamDiagnoseBattleCardAndCommunityTest);
+        Run("真 3D 升级 1：官方 CC0 VRM 高模多材质加载 + 41项 BlendShape 笑容弧度/坏笑/Wink + 24+ 3D背饰 + 300Hz GPU 基准", True3DUpgradeTests.RunTrue3DVrmPipelineAndBlendShapesTest);
+        Run("真 3D 升级 2：--gpu-3d-host 独立进程渲染闭环 + 主进程零加载 d3d11.dll + 待机内存严格 < 10 MB 红线", True3DUpgradeTests.RunTrue3DIsolatedGpuHostAndMainProcessRamRedlineTest);
+        Run("V4 升级 1：2x 动态无边界放大零裁切翅膀 + 64x64 透明像素点击穿透 + 全身鞋底清晰", True3DUpgradeTests.RunV4ZeroClipZoomAndAlphaHitTest);
+        Run("V4 升级 2：128 骨骼 GPU 蒙皮 + SpringBone 物理 + .vrma/.vmd/.bvh 动捕 + 召唤武器残影 + 300Hz 基准", True3DUpgradeTests.RunV4Skeleton128BoneMocapSpringAndWeaponTest);
+        Run("V4 升级 3：56 位全动漫原著技能 + FTCS1 技能码 + 16 格贴图集 + 只读安全碎屏/文件幻术 + 3 秒 GIF 导出", True3DUpgradeTests.RunV4All56SkillsVfxAtlasSafeIllusionAndGifTest);
         Run("合规治理 1：v4 迁移、低频/被动/手动刷新、冷却抖动、重置窗口跳过与 429 指数退避", QuotaGovernanceTests.RunComplianceThrottlingAndGuardTest);
         Run("合规治理 2：去请求放大(3→1)、去沙箱域名、403/invalid_grant 熔断解锁、零在线缓存切号与官方 agy 解析", QuotaGovernanceTests.RunAmplificationCircuitBreakerAndOfficialCliTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);

@@ -97,6 +97,15 @@ for ($attempt = 1; $attempt -le 5; $attempt++) {
 }
 Write-Host "已安装：$destExe"
 
+$srcModels = Join-Path $outDir "models"
+if (Test-Path -LiteralPath $srcModels) {
+    $destModels = Join-Path $installDir "models"
+    New-Item -ItemType Directory -Path $destModels -Force | Out-Null
+    Copy-Item -Path (Join-Path $srcModels "*") -Destination $destModels -Recurse -Force
+    $modelCount = (Get-ChildItem -LiteralPath $destModels -File -ErrorAction SilentlyContinue).Count
+    Write-Host "已同步内置 3D 模型：$destModels ($modelCount 个文件)"
+}
+
 if (-not $NoDesktopShortcut) {
     try {
         $desktopDir = [Environment]::GetFolderPath("Desktop")

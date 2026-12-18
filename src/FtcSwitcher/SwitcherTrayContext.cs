@@ -38,6 +38,12 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private readonly CompanionStateEngine _companionEngine = new();
     private CompanionBubbleForm? _companionBubble;
     private OrbRadialWheelForm? _activeRadialWheel;
+    private True3D.AudioSpectrumPulseService? _audioPulseService;
+    private System.Windows.Forms.Timer? _pulseTimer;
+    private SkillHotkeyWindow? _skillHotkeyWindow;
+    private CompanionLiveState _lastCompanionAnimState = CompanionLiveState.Idle;
+    private long _lastQuickComboTicks;
+    private bool _lastPulseNonZero;
     private int _companionPollTicks, _companionProbeInFlight;
     private bool _trimForceNext, _initialRefreshTrimmed;
     private GeminiRelayForm? _geminiRelayForm;
@@ -257,6 +263,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         });
 
         ScheduleStartupCloudSyncIfConfigured();
+        ScreenshotAiDiagnoseService.ErrorDiagnosedForBugSlash += OnErrorDiagnosedForBugSlash;
+        SyncV4CompanionSystems();
     }
 
     private GeminiWebMcpServer GetOrCreateGeminiMcpServer() => _geminiMcpServer ??= new GeminiWebMcpServer();
@@ -313,8 +321,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _badgeForm.BadgeRightClicked += (_, pt) => ShowCompactBadgeMenu(pt);
         _badgeForm.RadialWheelRequested += (_, center) => OpenOrbRadialWheel(center);
         _badgeForm.ToggleStyleRequested += (_, _) => ToggleBadgeStyle();
+        _badgeForm.TriplePokeTriggered += (_, pt) => TriggerAnimeSkill(isUltimate: false, customOrigin: pt);
         _badgeForm.BadgeDragCompleted += (_, topLeft) =>
         {
+            if (_badgeForm.DockMode != True3D.OrbDockMode.FreeFloat)
+            {
+                _settings.True3DDockMode = 0;
+                _badgeForm.SetDockMode(True3D.OrbDockMode.FreeFloat);
+            }
             if (_settings.BadgeStyle == BadgeVisualMode.CuteOrb && _settings.OrbAlwaysVisible)
             {
                 _settings.OrbScreenX = topLeft.X;
@@ -553,6 +567,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _badgeContextMenu.Items.Add(MenuItem("☁️ 云同步与我的记忆…", OpenCloudSyncDialog));
         _badgeContextMenu.Items.Add(MenuItem("🧺 桌面晾衣架", () => _screenshotPinManager?.ToggleClothesline()));
         _badgeContextMenu.Items.Add(MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog));
+        _badgeContextMenu.Items.Add(LazySubMenu("⚡ 动作与技能演武", PopulateSkillArenaMenuItems));
         _badgeContextMenu.Items.Add(MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球", ToggleBadgeStyle));
         _badgeContextMenu.Items.Add(CheckItem("悬浮球桌面全局常驻", _settings.OrbAlwaysVisible, v =>
         {
@@ -571,6 +586,22 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _settings.CompanionCareLinesEnabled = v;
             _settings.TrySave(_appDataOverride);
         }));
+        if (_settings.OrbMascot == OrbMascotKind.CustomAvatar && _settings.CustomAvatar?.IsTrue3D == true)
+        {
+            _badgeContextMenu.Items.Add(CheckItem("左键拖动改为移动悬浮球（关闭则左键360°旋转）", _settings.OrbLeftDragMovesWindow, v =>
+            {
+                _settings.OrbLeftDragMovesWindow = v;
+                _settings.TrySave(_appDataOverride);
+                _badgeForm.ConfigureTrue3DPreferences(_settings.OrbLeftDragMovesWindow, !_settings.True3DLowRamStaticMode, _appDataOverride);
+            }));
+            _badgeContextMenu.Items.Add(CheckItem("极速硬件 GPU 常驻渲染（0ms 丝滑旋转，推荐开启）", !_settings.True3DLowRamStaticMode, v =>
+            {
+                _settings.True3DLowRamStaticMode = !v;
+                _settings.True3DPersistentGpuOrb = v;
+                _settings.TrySave(_appDataOverride);
+                _badgeForm.ConfigureTrue3DPreferences(_settings.OrbLeftDragMovesWindow, !_settings.True3DLowRamStaticMode, _appDataOverride);
+            }));
+        }
         _badgeContextMenu.Items.Add(CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup));
         _badgeContextMenu.Items.Add(new ToolStripSeparator());
         _badgeContextMenu.Items.Add(MenuItem("退出 FTC Switcher", ExitCleanly));
@@ -687,6 +718,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                         characterName: _settings.CustomAvatar?.Name,
                         accent: _palette.AccentAntigravity);
                     _badgeForm.SetCompanionLiveState(_companionEngine.CurrentState);
+                    SyncCompanionSkeletonReaction(_companionEngine.CurrentState);
                     if (note.HasValue)
                     {
                         ShowCompanionNotification(note.Value);
@@ -704,12 +736,284 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible) return;
         if (note.BounceOrb)
             _badgeForm.TriggerCompanionBounce(note.FlashHalo ? note.AccentColor : null);
+        if (note.State == CompanionLiveState.TaskCompleted)
+            _badgeForm.LiveViewport?.PlayOneShotActionById("happy_jump", allowUpperMask: false);
+        else if (note.FlashHalo)
+            _badgeForm.LiveViewport?.PlayOneShotActionById("spin_hero", allowUpperMask: false);
         if (_companionBubble is null || _companionBubble.IsDisposed)
         {
             _companionBubble = new CompanionBubbleForm();
             _companionBubble.BubbleClicked += (_, _) => ShowFlyoutAtBestAnchor();
         }
         _companionBubble.ShowBubble(_badgeForm.Bounds, note.Text, note.AccentColor, _palette.IsDark, note.DurationMs);
+    }
+
+    // ==================== V4 Action, 56-Character Skills, Window Docking & Rhythm Pulse ====================
+
+    private void SyncV4CompanionSystems()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var targetDock = (True3D.OrbDockMode)Math.Clamp(_settings.True3DDockMode, 0, 3);
+        if (_badgeForm.DockMode != targetDock)
+            _badgeForm.SetDockMode(targetDock);
+
+        _badgeForm.LiveViewport?.SetEnvironmentToggles(_settings.True3DDesktopGiEnabled, _settings.True3DFullscreenYieldEnabled);
+
+        // Global skill hotkeys (Ctrl+Shift+Q / R / G) — skip during isolated test overrides
+        bool wantHotkeys = _settings.SkillGlobalHotkeysEnabled && string.IsNullOrWhiteSpace(_appDataOverride);
+        if (wantHotkeys && _skillHotkeyWindow is null)
+        {
+            _skillHotkeyWindow = new SkillHotkeyWindow(OnGlobalSkillHotkeyPressed);
+        }
+        else if (!wantHotkeys && _skillHotkeyWindow is not null)
+        {
+            _skillHotkeyWindow.Dispose();
+            _skillHotkeyWindow = null;
+        }
+
+        // WASAPI music beat & zero-privacy typing cadence pulse timer (strictly on-demand!)
+        bool wantPulse = _settings.True3DMusicPulseEnabled || _settings.True3DTypingAuraEnabled;
+        if (wantPulse)
+        {
+            if (_pulseTimer is null)
+            {
+                _pulseTimer = new System.Windows.Forms.Timer { Interval = 55 };
+                _pulseTimer.Tick += (_, _) => TickAudioAndTypingPulse();
+            }
+            if (!_pulseTimer.Enabled) _pulseTimer.Start();
+            if (_audioPulseService is not null)
+            {
+                _audioPulseService.MusicPulseEnabled = _settings.True3DMusicPulseEnabled;
+                _audioPulseService.TypingAuraEnabled = _settings.True3DTypingAuraEnabled;
+            }
+        }
+        else
+        {
+            _pulseTimer?.Stop();
+            if (_audioPulseService is not null)
+            {
+                _audioPulseService.Dispose();
+                _audioPulseService = null;
+            }
+            if (_lastPulseNonZero)
+            {
+                _lastPulseNonZero = false;
+                _badgeForm.LiveViewport?.SetMusicAndTypingPulse(0f, 0f);
+            }
+        }
+    }
+
+    private void TickAudioAndTypingPulse()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        var vp = _badgeForm.LiveViewport;
+        if (vp is null || !_badgeForm.Visible || _settings.BadgeStyle != BadgeVisualMode.CuteOrb)
+            return;
+
+        if (_audioPulseService is null)
+        {
+            _audioPulseService = new True3D.AudioSpectrumPulseService
+            {
+                MusicPulseEnabled = _settings.True3DMusicPulseEnabled,
+                TypingAuraEnabled = _settings.True3DTypingAuraEnabled
+            };
+        }
+
+        var (beat, typing) = _audioPulseService.Sample(0.055f);
+        bool nonZero = beat > 0.01f || typing > 0.01f;
+        if (nonZero || _lastPulseNonZero)
+        {
+            _lastPulseNonZero = nonZero;
+            vp.SetMusicAndTypingPulse(beat, typing);
+        }
+    }
+
+    private void SyncCompanionSkeletonReaction(CompanionLiveState nextState)
+    {
+        if (nextState == _lastCompanionAnimState) return;
+        _lastCompanionAnimState = nextState;
+        var vp = _badgeForm.LiveViewport;
+        if (vp is null || !_badgeForm.Visible) return;
+
+        if (nextState == CompanionLiveState.AiThinking)
+            vp.PlayOneShotActionById("thinking_chin", allowUpperMask: true);
+        else if (nextState == CompanionLiveState.TaskCompleted)
+            vp.PlayOneShotActionById("happy_jump", allowUpperMask: false);
+    }
+
+    private void OnErrorDiagnosedForBugSlash(Point dialogCenter)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_settings.AiBugSlashEnabled) return;
+        _uiContext.Post(_ =>
+        {
+            if (Volatile.Read(ref _disposed) == 0 && _settings.AiBugSlashEnabled)
+                TriggerAnimeSkill(isUltimate: true, customSkill: True3D.AnimeSkillCatalog.BugSlashSkill, customOrigin: dialogCenter);
+        }, null);
+    }
+
+    private void OnGlobalSkillHotkeyPressed(int hotkeyId)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_settings.SkillGlobalHotkeysEnabled) return;
+        switch (hotkeyId)
+        {
+            case SkillHotkeyWindow.IdBasicCombo:
+                TriggerAnimeSkill(isUltimate: false);
+                break;
+            case SkillHotkeyWindow.IdUltimate:
+                TriggerAnimeSkill(isUltimate: true);
+                break;
+            case SkillHotkeyWindow.IdGravitySandbox:
+                TriggerAnimeSkill(isUltimate: false, customSkill: True3D.AnimeSkillCatalog.GravityCollapseSandboxSkill);
+                break;
+        }
+    }
+
+    private void TriggerAnimeSkill(bool isUltimate, True3D.SkillVfxDescriptor? customSkill = null, Point? customOrigin = null)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+
+        var pack = True3D.AnimeSkillCatalog.ResolveForRecipe(_settings.CustomAvatar);
+        var skill = customSkill ?? (isUltimate ? pack.UltimateSkill : pack.BasicSkill);
+        var origin = customOrigin ?? (_badgeForm.Visible
+            ? new Point(_badgeForm.Left + _badgeForm.Width / 2, _badgeForm.Top + _badgeForm.Height / 2)
+            : Cursor.Position);
+
+        var vp = _badgeForm.LiveViewport;
+        if (vp is not null && _badgeForm.Visible)
+        {
+            var pCol = True3D.True3DMeshAccumulator.HexToLinear(skill.PrimaryHex, new System.Numerics.Vector3(0.22f, 0.78f, 1f));
+            var sCol = True3D.True3DMeshAccumulator.HexToLinear(skill.SecondaryHex, new System.Numerics.Vector3(0.68f, 0.35f, 1f));
+            long now = Environment.TickCount64;
+            if (!isUltimate && customSkill is null && now - _lastQuickComboTicks <= 1450)
+            {
+                _lastQuickComboTicks = now;
+                vp.TriggerComboHit(skill.Weapon == True3D.SummonWeaponKind.None ? True3D.SummonWeaponKind.Katana : skill.Weapon, pCol);
+            }
+            else
+            {
+                if (!isUltimate && customSkill is null) _lastQuickComboTicks = now;
+                var clip = True3D.VrmaVmdMotionLoader.GetBuiltinOrDefault(skill.MotionClipId);
+                vp.TriggerSkillPerformance(clip, skill.Weapon, pCol, sCol, skill.ImpactNormTime, skill.EnableBulletTime, skill.GhostMode);
+            }
+        }
+
+        var opts = new True3D.SkillPlaybackOptions(
+            _settings.SkillCutInBannerEnabled,
+            _settings.SkillSfxEnabled,
+            _settings.SkillScreenShatterEnabled,
+            _settings.SkillFileIllusionEnabled);
+        True3D.DesktopVfxStage.LaunchFullscreenSkill(skill, origin, opts, vp);
+    }
+
+    private void PopulateSkillArenaMenuItems(ToolStripItemCollection target)
+    {
+        target.Clear();
+        var pack = True3D.AnimeSkillCatalog.ResolveForRecipe(_settings.CustomAvatar);
+        target.Add(new ToolStripMenuItem($"当前角色：{pack.CharacterName}（{pack.Series}）") { Enabled = false });
+        target.Add(new ToolStripSeparator());
+        target.Add(MenuItem($"⚔ 释放小技 / 连招：{pack.BasicSkill.SkillTitle} (Ctrl+Shift+Q)", () => TriggerAnimeSkill(isUltimate: false)));
+        target.Add(MenuItem($"🔥 释放全屏奥义：{pack.UltimateSkill.SkillTitle} (Ctrl+Shift+R)", () => TriggerAnimeSkill(isUltimate: true)));
+        target.Add(MenuItem("🌌 桌面重力坍缩沙盒（Ctrl+Shift+G · 鼠标抓扔图标）", () => TriggerAnimeSkill(isUltimate: false, customSkill: True3D.AnimeSkillCatalog.GravityCollapseSandboxSkill)));
+        target.Add(MenuItem("⚡ 次元居合 · 一刀斩 BUG！", () => TriggerAnimeSkill(isUltimate: true, customSkill: True3D.AnimeSkillCatalog.BugSlashSkill)));
+        target.Add(new ToolStripSeparator());
+
+        var dockMenu = new ToolStripMenuItem("🪟 桌面窗口物理停靠");
+        dockMenu.DropDownItems.Add(MenuItem("自由悬浮", () => SetDockModeAndPersist(0), _settings.True3DDockMode == 0));
+        dockMenu.DropDownItems.Add(MenuItem("坐活动窗口顶边", () => SetDockModeAndPersist(1), _settings.True3DDockMode == 1));
+        dockMenu.DropDownItems.Add(MenuItem("扒窗口侧边偷看", () => SetDockModeAndPersist(2), _settings.True3DDockMode == 2));
+        dockMenu.DropDownItems.Add(MenuItem("贴靠任务栏坐姿", () => SetDockModeAndPersist(3), _settings.True3DDockMode == 3));
+        target.Add(dockMenu);
+
+        target.Add(CheckItem("🎵 WASAPI 桌面音乐频谱律动", _settings.True3DMusicPulseEnabled, v =>
+        {
+            _settings.True3DMusicPulseEnabled = v;
+            _settings.TrySave(_appDataOverride);
+            SyncV4CompanionSystems();
+        }));
+        target.Add(CheckItem("⌨ 零隐私打字节拍充能光晕", _settings.True3DTypingAuraEnabled, v =>
+        {
+            _settings.True3DTypingAuraEnabled = v;
+            _settings.TrySave(_appDataOverride);
+            SyncV4CompanionSystems();
+        }));
+        target.Add(new ToolStripSeparator());
+        target.Add(MenuItem("⛔ 立即停止当前特效与动作 (Esc)", () =>
+        {
+            True3D.DesktopVfxStage.AbortActiveStage();
+            _badgeForm.LiveViewport?.CancelActionsAndSkill();
+        }));
+    }
+
+    private void SetDockModeAndPersist(int modeVal)
+    {
+        _settings.True3DDockMode = Math.Clamp(modeVal, 0, 3);
+        _settings.TrySave(_appDataOverride);
+        SyncV4CompanionSystems();
+        if (_settings.True3DDockMode == 0) TrackHostWindow();
+    }
+
+    private sealed class SkillHotkeyWindow : NativeWindow, IDisposable
+    {
+        public const int IdBasicCombo = 0x4660;
+        public const int IdUltimate = 0x4661;
+        public const int IdGravitySandbox = 0x4662;
+
+        private const int WmHotkey = 0x0312;
+        private const uint ModControl = 0x0002;
+        private const uint ModShift = 0x0004;
+        private const uint ModNoRepeat = 0x4000;
+        private const uint VkQ = 0x51;
+        private const uint VkR = 0x52;
+        private const uint VkG = 0x47;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        private readonly Action<int> _onHotkey;
+        private readonly bool _regQ, _regR, _regG;
+        private bool _disposed;
+
+        public SkillHotkeyWindow(Action<int> onHotkey)
+        {
+            _onHotkey = onHotkey;
+            CreateHandle(new CreateParams { Caption = "FtcSwitcherSkillHotkeys" });
+            if (Handle != IntPtr.Zero)
+            {
+                const uint mods = ModControl | ModShift | ModNoRepeat;
+                _regQ = RegisterHotKey(Handle, IdBasicCombo, mods, VkQ);
+                _regR = RegisterHotKey(Handle, IdUltimate, mods, VkR);
+                _regG = RegisterHotKey(Handle, IdGravitySandbox, mods, VkG);
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmHotkey && !_disposed)
+            {
+                try { _onHotkey((int)m.WParam); } catch { }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (Handle != IntPtr.Zero)
+            {
+                if (_regQ) UnregisterHotKey(Handle, IdBasicCombo);
+                if (_regR) UnregisterHotKey(Handle, IdUltimate);
+                if (_regG) UnregisterHotKey(Handle, IdGravitySandbox);
+                DestroyHandle();
+            }
+        }
     }
 
     private void ShowPopup(Rectangle anchor, Action<ToolStripItemCollection> populate)
@@ -793,6 +1097,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _currentHostWindow = app == SwitcherAppTarget.Codex ? (hasCxHost ? cxHost : null) : (hasAgHost ? agHost : null);
 
             var dpi = (uint)Math.Max(96, _badgeForm.DeviceDpi);
+            _badgeForm.ConfigureTrue3DPreferences(_settings.OrbLeftDragMovesWindow, !_settings.True3DLowRamStaticMode, _appDataOverride);
             if (app == SwitcherAppTarget.Codex)
             {
                 var cxPct = (_codexStatus?.ActiveQuota ?? CodexQuotaService.GetCachedQuota(_codexStatus?.Account.SelectedAccountKey))?.EffectiveFiveHourRemainingPercent;
@@ -813,10 +1118,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                     BadgeVisualMode.CuteOrb, _settings.OrbMascot, agPct, _settings.UiWindowOpacityPercent, _settings.CustomAvatar);
             }
 
-            var loc = ResolveGlobalOrbLocation(_badgeForm.Size);
-            if (_badgeForm.Location != loc)
-                CodexDesktopController.MoveTopMostNoActivate(_badgeForm.Handle, loc.X, loc.Y);
+            if (_badgeForm.DockMode == True3D.OrbDockMode.FreeFloat)
+            {
+                var loc = ResolveGlobalOrbLocation(_badgeForm.Size);
+                if (_badgeForm.Location != loc)
+                    CodexDesktopController.MoveTopMostNoActivate(_badgeForm.Handle, loc.X, loc.Y);
+            }
             if (!_badgeForm.Visible) _badgeForm.Show();
+            _badgeForm.LiveViewport?.SetEnvironmentToggles(_settings.True3DDesktopGiEnabled, _settings.True3DFullscreenYieldEnabled);
             return;
         }
 
@@ -1365,6 +1674,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _toggleBadgeStyleMenuItem.Text = _settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球";
         _orbAlwaysVisibleMenuItem.Checked = _settings.OrbAlwaysVisible;
         SyncUiFromStatus();
+        SyncV4CompanionSystems();
     }
 
     private void OpenCloudSyncDialog()
@@ -2107,12 +2417,19 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     {
         if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            ScreenshotAiDiagnoseService.ErrorDiagnosedForBugSlash -= OnErrorDiagnosedForBugSlash;
+            True3D.DesktopVfxStage.AbortActiveStage();
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _cts.Cancel();
             if (_sessionsWatcher is not null) { try { _sessionsWatcher.EnableRaisingEvents = false; } catch { } _sessionsWatcher.Dispose(); _sessionsWatcher = null; }
             _winEventTracker.Dispose();
             foreach (var t in new[] { _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer, _idleMemoryTrimTimer }) { t.Stop(); t.Dispose(); }
             if (_startupCloudSyncTimer is not null) { _startupCloudSyncTimer.Stop(); _startupCloudSyncTimer.Dispose(); _startupCloudSyncTimer = null; }
+            if (_pulseTimer is not null) { _pulseTimer.Stop(); _pulseTimer.Dispose(); _pulseTimer = null; }
+            _audioPulseService?.Dispose();
+            _audioPulseService = null;
+            _skillHotkeyWindow?.Dispose();
+            _skillHotkeyWindow = null;
             _taskbarWatcher?.Dispose();
             _taskbarWatcher = null;
             _trayIcon.Visible = false;

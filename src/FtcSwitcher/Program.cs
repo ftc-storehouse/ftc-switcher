@@ -22,6 +22,10 @@ internal static class Program
     [STAThread]
     internal static int Main(string[] args)
     {
+        // Isolated GPU 3D subprocess fast path (runs BEFORE mutex/settings/elevation so main tray process NEVER loads d3d11.dll!)
+        if (args.Length > 0 && string.Equals(args[0], "--gpu-3d-host", StringComparison.OrdinalIgnoreCase))
+            return True3D.Gpu3DHostProcess.Run(args);
+
         var parsed = CliOptions.Parse(args);
         if (parsed.IsCliCommand)
         {

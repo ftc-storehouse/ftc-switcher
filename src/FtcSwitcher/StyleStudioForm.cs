@@ -190,7 +190,8 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         BuildUi();
         SyncCodeBoxAndName();
         RebuildAvatarSubTab();
-        if (_recipe.IsAnimePortrait) SelectMainTab(1);
+        if (_recipe.IsTrue3D) SelectMainTab(4);
+        else if (_recipe.IsAnimePortrait) SelectMainTab(1);
         RefreshAllVisuals();
         _blinkTimer.Start();
     }
@@ -206,6 +207,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             _nameInput.SelectionLength = 0;
         }
         if (IsStage4DActive()) RequestStudioMotion();
+        if (_mainTabIndex == 4) EnsureStudioLiveViewport();
     }
 
     private bool IsStage4DActive()
@@ -254,6 +256,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         RefreshAvatarEditorSelections();
         RefreshPortraitGallerySelections();
         RefreshPortraitAdjustControls();
+        if (_mainTabIndex == 4) { RefreshTrue3DPaneSelections(); NotifyTrue3DRecipeEdited(commitImmediately: false); }
         UpdateUndoRedoButtons();
         SetCodeStatus("已撤销上一步造型操作", isError: false);
         return true;
@@ -272,6 +275,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         RefreshAvatarEditorSelections();
         RefreshPortraitGallerySelections();
         RefreshPortraitAdjustControls();
+        if (_mainTabIndex == 4) { RefreshTrue3DPaneSelections(); NotifyTrue3DRecipeEdited(commitImmediately: false); }
         UpdateUndoRedoButtons();
         SetCodeStatus("已重做造型操作", isError: false);
         return true;
@@ -314,18 +318,21 @@ internal sealed partial class StyleStudioForm : ModernFormBase
 
     internal void SelectMainTab(int index)
     {
-        index = Math.Clamp(index, 0, 3);
+        index = Math.Clamp(index, 0, 4);
         bool avatarVis = index == 0;
         bool portraitVis = index == 1;
         bool communityVis = index == 2;
         bool themeVis = index == 3;
+        bool true3DVis = index == 4;
         if (_mainTabIndex == index
             && _rightAvatarScroll.Visible == avatarVis
             && _rightPortraitScroll.Visible == portraitVis
             && _rightCommunityScroll.Visible == communityVis
-            && _rightThemeScroll.Visible == themeVis)
+            && _rightThemeScroll.Visible == themeVis
+            && _rightTrue3DScroll.Visible == true3DVis)
             return;
 
+        bool wasTrue3D = _mainTabIndex == 4;
         ClearHoverPreview();
         _mainTabIndex = index;
         _subTabRow.Visible = avatarVis;
@@ -355,6 +362,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         }
 
         _rightThemeScroll.Visible = themeVis;
+
+        _true3DTopBar.Visible = true3DVis;
+        _true3DSubTabRow.Visible = true3DVis;
+        _rightTrue3DScroll.Visible = true3DVis;
+        if (true3DVis) OnEnterTrue3DTab();
+        else if (wasTrue3D) OnLeaveTrue3DTab();
+
         if (!Visible)
         {
             _mainTabSlideX = _mainTabIndex;
@@ -394,13 +408,13 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         int pad = S(16), w = ClientSize.Width, innerW = w - pad * 2;
 
         _headerPanel = CreateModernHeader(
-            "✦ 捏脸与裸眼 3D 动漫样式工坊",
-            $"卡通 {AvatarCatalog.TotalPartCount} 部件自由捏脸 · {AnimePortraitLibrary.BuiltinEntries.Count} 款裸眼 3D 神环动漫真人 & 全网搜图 · 4D 景深视差",
+            "✦ 捏脸与真 3D 动漫样式工坊",
+            $"原生 D3D11 真 3D 模型 (.vrm/.glb) · 360° 旋转 & BlendShape 笑容精调 · 24+ 3D 羽翼/神兵背饰",
             Palette.AccentAntigravity,
             heightDip: 56);
         Controls.Add(_headerPanel);
 
-        // Top Main Segmented Tab Bar (4 sections: 卡通捏脸 / 3D 动漫真人 / 社区精选 / 软件主题)
+        // Top Main Segmented Tab Bar (5 sections: 卡通捏脸 / 2.5D 真人 / 社区精选 / 软件主题 / 真 3D 模型)
         _mainTabBar = new UiCanvasPanel
         {
             Bounds = new Rectangle(pad, S(62), innerW, S(34)),
@@ -411,7 +425,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _mainTabBar.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            var idx = Math.Clamp(e.X * 4 / Math.Max(1, _mainTabBar.Width), 0, 3);
+            var idx = Math.Clamp(e.X * 5 / Math.Max(1, _mainTabBar.Width), 0, 4);
             SelectMainTab(idx);
         };
         Controls.Add(_mainTabBar);
@@ -425,6 +439,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         BuildRightPortraitPane(rightX, bodyY, rightW, bodyH);
         BuildRightCommunityPane(rightX, bodyY, rightW, bodyH);
         BuildRightThemePane(rightX, bodyY, rightW, bodyH);
+        BuildRightTrue3DPane(rightX, bodyY, rightW, bodyH);
 
         _subTabRow.Visible = true;
         _rightAvatarScroll.Visible = true;
@@ -434,6 +449,9 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _communityTopBar.Visible = false;
         _rightCommunityScroll.Visible = false;
         _rightThemeScroll.Visible = false;
+        _true3DTopBar.Visible = false;
+        _true3DSubTabRow.Visible = false;
+        _rightTrue3DScroll.Visible = false;
     }
 
     private void BuildLeftColumn(int x, int y, int w, int h)
@@ -453,6 +471,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _liveStage.MouseEnter += (_, _) => { _stageHovered = true; RequestStudioMotion(); };
         _liveStage.MouseMove += (_, e) =>
         {
+            if (HandleTrue3DStageMouseMove(e)) return;
             var cx = _liveStage.Width / 2f;
             var cy = S(50) + S(68);
             var rx = MathF.Max(S(78), 1f);
@@ -471,9 +490,11 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         _liveStage.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
+            if (HandleTrue3DStageMouseDown(e)) return;
             if (_stageBgToggleRect.Contains(e.Location))
             {
                 _stageDarkBackdrop = !_stageDarkBackdrop;
+                _true3DStageHost?.Invalidate();
                 _liveStage.Invalidate();
             }
             else if (_stageRingToggleRect.Contains(e.Location))
@@ -490,6 +511,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
                 TriggerStageBlink();
             }
         };
+        _liveStage.MouseUp += (_, e) => HandleTrue3DStageMouseUp(e);
         Controls.Add(_liveStage);
 
         // 2. Character Name + Undo / Redo
@@ -1774,6 +1796,16 @@ internal sealed partial class StyleStudioForm : ModernFormBase
 
         try
         {
+            if (_recipe.IsTrue3D && _studioLiveViewport is { IsReady: true })
+            {
+                var snap = _studioLiveViewport.CaptureSnapshotAsync(512, 512, null).GetAwaiter().GetResult();
+                if (snap is not null)
+                {
+                    using (snap) snap.Save(sfd.FileName, System.Drawing.Imaging.ImageFormat.Png);
+                    SetCodeStatus($"✓ 已导出 512×512 高清真 3D 透明头像：{Path.GetFileName(sfd.FileName)}", isError: false);
+                    return;
+                }
+            }
             using var bmp = new Bitmap(512, 512, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
             {
@@ -2035,6 +2067,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         RefreshAvatarEditorSelections();
         RefreshPortraitPaneTheme();
         RefreshCommunityPaneTheme();
+        RefreshTrue3DPaneTheme();
 
         if (IsHandleCreated) DwmRoundedApplied = DwmWindowStyling.TryApplyWindows11RoundedStyle(Handle, Palette.Border, Palette.IsDark);
         Invalidate(true);
@@ -2111,6 +2144,8 @@ internal sealed partial class StyleStudioForm : ModernFormBase
                 alive = true;
             }
 
+            if (StepTrue3DStageMotion(dt)) alive = true;
+
             if (_stageBlinking)
             {
                 _stageBlinkPhase += dt / 0.17f;
@@ -2142,14 +2177,14 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var rad = Math.Min(BtnR + S(2), rect.Height / 2);
         UiPaintCache.DrawRounded(g, outer, Palette.CardBackground, Palette.Border, rad);
 
-        int pad = S(3), tabCount = 4, segW = (rect.Width - pad * 2) / tabCount, segH = rect.Height - pad * 2;
+        int pad = S(3), tabCount = 5, segW = (rect.Width - pad * 2) / tabCount, segH = rect.Height - pad * 2;
         if (!_mainTabSlideReady) { _mainTabSlideX = _mainTabIndex; _mainTabSlideReady = true; }
         var pillX = (int)MathF.Round(pad + _mainTabSlideX * segW);
         var pillW = _mainTabIndex == tabCount - 1 ? (rect.Width - pad - pillX) : segW;
         var pillRect = new Rectangle(pillX, pad, Math.Max(segW, pillW), segH);
         UiPaintCache.DrawRounded(g, pillRect, Palette.AccentAntigravity, Color.Transparent, Math.Max(S(6), rad - S(2)));
 
-        string[] labels = ["✦ 卡通捏脸", "★ 3D 动漫真人", "❖ 社区精选", "◈ 软件主题"];
+        string[] labels = ["✦ 卡通捏脸", "★ 2.5D 真人", "❖ 社区精选", "◈ 软件主题", "❖ 真 3D 模型"];
         bool sliding = MathF.Abs(_mainTabSlideX - _mainTabIndex) > 0.03f;
         for (var i = 0; i < tabCount; i++)
         {
@@ -2182,6 +2217,51 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         }
     }
 
+    private void PaintStudioStageBackdrop(Graphics g, Rectangle fullStageRect, int offsetX = 0, int offsetY = 0)
+    {
+        var stageBg = _stageDarkBackdrop
+            ? Color.FromArgb(20, 26, 40)
+            : (Palette.IsDark ? Palette.CardBackground : Color.FromArgb(247, 250, 255));
+        var stageDeep = _stageDarkBackdrop
+            ? Color.FromArgb(30, 41, 59)
+            : SwitcherPalette.BlendColor(stageBg, Palette.AccentAntigravity, 0.08);
+
+        var st = g.Save();
+        if (offsetX != 0 || offsetY != 0)
+            g.TranslateTransform(offsetX, offsetY);
+
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using (var path = GraphicsPaths.RoundedRect(new Rectangle(0, 0, fullStageRect.Width - 1, fullStageRect.Height - 1), CardR))
+        {
+            using var grad = new LinearGradientBrush(new Point(0, 0), new Point(0, fullStageRect.Height), stageBg, stageDeep);
+            g.FillPath(grad, path);
+            if (offsetX == 0 && offsetY == 0)
+                g.DrawPath(UiPaintCache.Pen(Palette.Border, 1f), path);
+
+            var oldClip = g.Save();
+            g.SetClip(path);
+            var dotCol = _stageDarkBackdrop ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(22, 100, 116, 139);
+            var step = S(16);
+            for (int gx = S(12); gx < fullStageRect.Width; gx += step)
+                for (int gy = S(12); gy < fullStageRect.Height; gy += step)
+                    g.FillEllipse(UiPaintCache.Brush(dotCol), gx, gy, 2f, 2f);
+            using (var spotPath = new GraphicsPath())
+            {
+                var spotD = S(204);
+                spotPath.AddEllipse((fullStageRect.Width - spotD) / 2f, S(24), spotD, spotD);
+                using var spotBr = new PathGradientBrush(spotPath)
+                {
+                    CenterColor = _stageDarkBackdrop ? Color.FromArgb(46, Palette.AccentAntigravity) : Color.FromArgb(42, Color.White),
+                    SurroundColors = [Color.FromArgb(0, Color.White)]
+                };
+                g.FillPath(spotBr, spotPath);
+            }
+            g.Restore(oldClip);
+        }
+        g.Restore(st);
+    }
+
     private void PaintLiveStage(Graphics g, Rectangle rect)
     {
         g.Clear(Palette.Surface);
@@ -2194,45 +2274,21 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var stageDeep = _stageDarkBackdrop
             ? Color.FromArgb(30, 41, 59)
             : SwitcherPalette.BlendColor(stageBg, Palette.AccentAntigravity, 0.08);
-        using (var path = GraphicsPaths.RoundedRect(new Rectangle(0, 0, rect.Width - 1, rect.Height - 1), CardR))
-        {
-            using var grad = new LinearGradientBrush(new Point(0, 0), new Point(0, rect.Height), stageBg, stageDeep);
-            g.FillPath(grad, path);
-            g.DrawPath(UiPaintCache.Pen(Palette.Border, 1f), path);
-
-            // Subtle studio dot grid + soft radial spotlight behind the main avatar orb
-            var oldClip = g.Save();
-            g.SetClip(path);
-            var dotCol = _stageDarkBackdrop ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(22, 100, 116, 139);
-            var step = S(16);
-            for (int gx = S(12); gx < rect.Width; gx += step)
-                for (int gy = S(12); gy < rect.Height; gy += step)
-                    g.FillEllipse(UiPaintCache.Brush(dotCol), gx, gy, 2f, 2f);
-            using (var spotPath = new GraphicsPath())
-            {
-                var spotD = S(204);
-                spotPath.AddEllipse((rect.Width - spotD) / 2f, S(24), spotD, spotD);
-                using var spotBr = new PathGradientBrush(spotPath)
-                {
-                    CenterColor = _stageDarkBackdrop ? Color.FromArgb(46, Palette.AccentAntigravity) : Color.FromArgb(42, Color.White),
-                    SurroundColors = [Color.FromArgb(0, Color.White)]
-                };
-                g.FillPath(spotBr, spotPath);
-            }
-            g.Restore(oldClip);
-        }
+        PaintStudioStageBackdrop(g, rect);
 
         // Top-left live tag (shows highlighted amber pill while hovering a preset / part / swatch!)
         var previewing = _hoverPreviewRecipe is not null;
         var activeRecipe = _hoverPreviewRecipe ?? _recipe;
-        var showCustom = previewing || _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0) || _mainTabIndex is 1 or 2;
+        var showCustom = previewing || _settings.OrbMascot == OrbMascotKind.CustomAvatar || (_mainTabIndex == 0 && _avatarSubTabIndex > 0) || _mainTabIndex is 1 or 2 or 4;
         var activeIsNakedEye = activeRecipe.IsAnimePortrait && AnimePortrait3DEngine.IsNakedEye4DStyle(activeRecipe.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
         var modeTag = previewing
             ? $"预览 · {_hoverPreviewLabel ?? activeRecipe.Name}"
             : (showCustom
-                ? (activeRecipe.IsAnimePortrait
-                    ? $"{(activeIsNakedEye ? "裸眼3D神环" : "3D 真人")} · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}"
-                    : $"卡通 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}")
+                ? (activeRecipe.IsTrue3D
+                    ? $"真 3D · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "VRM 模型" : activeRecipe.Name)}"
+                    : activeRecipe.IsAnimePortrait
+                        ? $"{(activeIsNakedEye ? "裸眼3D神环" : "2.5D 真人")} · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}"
+                        : $"卡通 · {(string.IsNullOrWhiteSpace(activeRecipe.Name) ? "未命名角色" : activeRecipe.Name)}")
                 : "经典萌宠预览");
         var tagBg = previewing
             ? (_stageDarkBackdrop ? Color.FromArgb(62, 54, 34) : Color.FromArgb(254, 243, 199))
@@ -2266,7 +2322,28 @@ internal sealed partial class StyleStudioForm : ModernFormBase
         var stagePal = _stageDarkBackdrop ? SwitcherPalette.ObsidianAurora : Palette;
 
         Action onAsyncLoaded = () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(() => _liveStage?.Invalidate()); };
-        if (showCustom)
+        if (activeRecipe.IsTrue3D)
+        {
+            if (_true3DStageHost?.Visible == true && _studioLiveViewport is not null)
+            {
+                // Native WS_CHILD DirectComposition viewport renders directly on top of _true3DStageHost (zero ghosting!)
+            }
+            else if (_true3DStageSnapshot is not null && _mainTabIndex == 4)
+            {
+                int topPad = S(34), botPad = S(26);
+                var vpRect = new RectangleF(S(8), topPad, Math.Max(64, rect.Width - S(16)), Math.Max(64, rect.Height - topPad - botPad));
+                float sc = MathF.Min(vpRect.Width / _true3DStageSnapshot.Width, vpRect.Height / _true3DStageSnapshot.Height);
+                float dw = _true3DStageSnapshot.Width * sc, dh = _true3DStageSnapshot.Height * sc;
+                g.DrawImage(_true3DStageSnapshot, vpRect.X + (vpRect.Width - dw) / 2f, vpRect.Y + (vpRect.Height - dh) / 2f, dw, dh);
+            }
+            else
+            {
+                AvatarRenderer.PaintAvatarOrb(g, mainRect, activeRecipe, 86, _stageShowOuterRing ? "86%" : "", Palette.AccentAntigravity, stagePal,
+                    healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT, showOuterRing: _stageShowOuterRing,
+                    appDataRoot: _appDataOverride, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY, animTimeSec: _stageAnimTimeSec);
+            }
+        }
+        else if (showCustom)
             AvatarRenderer.PaintAvatarOrb(g, mainRect, activeRecipe, 86, _stageShowOuterRing ? "86%" : "", Palette.AccentAntigravity, stagePal,
                 healthy: true, busy: false, hovered: _stageHovered, dpi: DeviceDpi, blinkT: _stageBlinkT, hoverT: _stageHoverT, showOuterRing: _stageShowOuterRing,
                 appDataRoot: _appDataOverride, onPortraitAsyncLoaded: onAsyncLoaded, tiltX: _stageTiltX, tiltY: _stageTiltY, animTimeSec: _stageAnimTimeSec);
@@ -2298,9 +2375,11 @@ internal sealed partial class StyleStudioForm : ModernFormBase
             captionColor, stageDeep,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
-        var stageRightCaption = activeRecipe.IsAnimePortrait
-            ? (activeIsNakedEye ? "鼠标 3D 视差 · 4D 悬浮神环同步" : "移动鼠标 3D 旋转 · 实时同步悬浮球")
-            : "点击眨眼 · 实时同步桌面悬浮球";
+        var stageRightCaption = activeRecipe.IsTrue3D
+            ? "左键 360° 拖动旋转 · 滚轮缩放 · 双击回正"
+            : activeRecipe.IsAnimePortrait
+                ? (activeIsNakedEye ? "鼠标 3D 视差 · 4D 悬浮神环同步" : "移动鼠标 3D 旋转 · 实时同步悬浮球")
+                : "点击眨眼 · 实时同步桌面悬浮球";
         UiTypography.DrawCrispText(g, stageRightCaption, UiPaintCache.ExactPixelFont(11.5, false, DeviceDpi),
             new Rectangle(S(92), rect.Height - S(20), rect.Width - S(100), S(17)),
             captionColor, stageDeep,
@@ -2363,6 +2442,7 @@ internal sealed partial class StyleStudioForm : ModernFormBase
     {
         if (disposing)
         {
+            DisposeStudioGpuHost();
             _onlineSearchCts?.Cancel();
             _onlineSearchCts?.Dispose();
             _onlineSearchCts = null;

@@ -364,7 +364,11 @@ internal sealed class AvatarRecipe
     [JsonPropertyName("p3")] public AvatarPortrait3DStyle? Portrait3DStyle { get; set; }
     [JsonPropertyName("pd")] public int? Portrait3DDepth { get; set; }
 
-    [JsonIgnore] public bool IsAnimePortrait => !string.IsNullOrWhiteSpace(PortraitId);
+    // True 3D Sculpted Figure ("真 3D 建模") mode — nullable for 100% FTC1 backwards compatibility
+    [JsonPropertyName("t3")] public True3DAvatarConfig? True3D { get; set; }
+
+    [JsonIgnore] public bool IsTrue3D => True3D is { Enabled: true };
+    [JsonIgnore] public bool IsAnimePortrait => !IsTrue3D && !string.IsNullOrWhiteSpace(PortraitId);
 
     public void ClearPortraitMode()
     {
@@ -455,6 +459,7 @@ internal sealed class AvatarRecipe
         PortraitOffsetY = PortraitOffsetY.HasValue ? Math.Clamp(PortraitOffsetY.Value, -45, 45) : null;
         Portrait3DStyle = Portrait3DStyle.HasValue && Enum.IsDefined(Portrait3DStyle.Value) ? Portrait3DStyle.Value : null;
         Portrait3DDepth = Portrait3DDepth.HasValue ? Math.Clamp(Portrait3DDepth.Value, 0, 100) : null;
+        True3D?.Clamp();
         return this;
     }
 

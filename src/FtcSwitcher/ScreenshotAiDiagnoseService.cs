@@ -46,6 +46,13 @@ internal static class ScreenshotAiDiagnoseService
         @"(^\s*[$>#]\s|npm\s|pnpm\s|dotnet\s|git\s|docker\s|python\s|pip\s|cargo\s|kubectl\s|\[INFO\]|\[WARN\]|\[ERROR\]|PS\s+[A-Z]:\\)",
         RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
 
+    public static event Action<Point>? ErrorDiagnosedForBugSlash;
+
+    internal static void NotifyErrorDiagnosed(Point screenCenter)
+    {
+        try { ErrorDiagnosedForBugSlash?.Invoke(screenCenter); } catch { }
+    }
+
     public static (ScreenshotContentKind Kind, string Label) ClassifyText(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return (ScreenshotContentKind.GeneralText, "屏幕文本速览");
@@ -382,6 +389,8 @@ internal sealed class ScreenshotAiDiagnoseDialog : ModernFormBase
         _resultBox.SelectionLength = 0;
         if (!string.IsNullOrWhiteSpace(res.ExtractedCommand))
             _copyResultBtn.Text = "📋 复制修复命令";
+        if (_preloadedResult is null && res.Kind == ScreenshotContentKind.ErrorOrStackTrace)
+            ScreenshotAiDiagnoseService.NotifyErrorDiagnosed(new Point(Left + Width / 2, Top + Height / 2));
     }
 
     private async Task RunDiagnoseAsync()

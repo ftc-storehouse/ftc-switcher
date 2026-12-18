@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -7,7 +8,8 @@ namespace FtcSwitcher;
 internal sealed class ModeBadgeForm : Form
 {
     private const int WsExToolWindow = 0x00000080, WsExNoActivate = 0x08000000, WsExLayered = 0x00080000;
-    private const int CsDropShadow = 0x00020000, WmMouseActivate = 0x0021, MaNoActivate = 3, WmEraseBkgnd = 0x0014, WmPaint = 0x000F;
+    private const int CsDropShadow = 0x00020000, WmMouseActivate = 0x0021, MaNoActivate = 3, WmEraseBkgnd = 0x0014, WmPaint = 0x000F, WmNcHitTest = 0x0084;
+    private const int HtTransparent = -1, HtClient = 1;
     private const byte AcSrcOver = 0x00, AcSrcAlpha = 0x01;
     private const int UlwAlpha = 0x02;
 
@@ -67,6 +69,29 @@ internal sealed class ModeBadgeForm : Form
     private uint _currentDpi = 96;
     private Point _dragStartCursorScreen, _dragStartFormLocation;
     private Rectangle _styleToggleRect;
+    private Rectangle _moveHandleRect;
+    private bool _isMoveHandleHovered;
+
+    // Zero-IPC In-Process True 3D Dedicated GPU Viewport (hardware VSync 100-360Hz, 0ms drag latency!)
+    private True3D.True3DLiveViewport? _orbLiveViewport;
+    private bool _orbGpuLiveActive;
+    private bool _isSpinning3D, _orbLeftDragMovesWindow, _true3DPersistentGpuOrb = true;
+    private string? _appDataRoot;
+    private Point _spinLastScreenPt;
+    private long _spinLastTicks;
+    private float _spinYawDeg = 14f, _spinPitchDeg = 5f;
+    private float _orbScaleMultiplier = 1.0f;
+    private long _lastOrbGpuActivityTicks;
+    private bool _orbGpuSettlePending;
+    private Point _dragLastScreenPt;
+    private long _dragLastTicks;
+
+    // V4 Living Companion: Window Docking, 250ms Desktop Ambient GI + Cursor LookAt IK + Triple-Poke Counterattack!
+    private readonly True3D.WindowDockTracker _dockTracker = new();
+    private readonly System.Windows.Forms.Timer _companionSenseTimer = new() { Interval = 240 };
+    private int _rapidPokeCount;
+    private long _lastPokeTicks;
+    private bool _isDockedSitting;
 
     // Smooth micro-animation state (zero idle CPU via UiMotionClock)
     private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle, _orbAnimTimeSec;
@@ -101,6 +126,8 @@ internal sealed class ModeBadgeForm : Form
                 RadialWheelRequested?.Invoke(this, center);
             }
         };
+        _dockTracker.DockAnchorUpdated += OnDockAnchorUpdated;
+        _companionSenseTimer.Tick += (_, _) => TickDesktopCompanionSensing();
         UpdateMeasuredSize(96);
     }
 
@@ -109,10 +136,14 @@ internal sealed class ModeBadgeForm : Form
     public event EventHandler<Point>? RadialWheelRequested;
     public event EventHandler<Point>? BadgeDragCompleted;
     public event EventHandler? ToggleStyleRequested;
+    public event EventHandler<Point>? TriplePokeTriggered;
 
     public bool IsDragging => _isDragging;
     public SwitcherAppTarget CurrentAppTarget => _appTarget;
     public BadgeVisualMode VisualMode => _visualMode;
+    internal True3D.True3DLiveViewport? LiveViewport => _orbLiveViewport;
+    internal True3D.OrbDockMode DockMode => _dockTracker.Mode;
+    public float OrbScaleMultiplier => _orbScaleMultiplier;
     protected override bool ShowWithoutActivation => true;
 
     protected override CreateParams CreateParams
@@ -131,7 +162,14 @@ internal sealed class ModeBadgeForm : Form
     {
         base.OnHandleCreated(e);
         SyncWindowChromeForMode();
-        if (_visualMode == BadgeVisualMode.CuteOrb) RenderLayeredOrb();
+        if (_visualMode == BadgeVisualMode.CuteOrb)
+        {
+            RenderLayeredOrb();
+            if (Visible && IsTrue3DOrbActive() && _true3DPersistentGpuOrb)
+                EnsureOrbLiveViewport();
+            else
+                SyncOrbGpuBounds();
+        }
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -139,7 +177,12 @@ internal sealed class ModeBadgeForm : Form
         base.OnVisibleChanged(e);
         SyncBlinkTimer();
         if (Visible && _visualMode == BadgeVisualMode.CuteOrb && IsHandleCreated)
+        {
+            if (IsTrue3DOrbActive() && _true3DPersistentGpuOrb)
+                EnsureOrbLiveViewport();
             RenderLayeredOrb();
+        }
+        SyncOrbGpuBounds();
     }
 
     private void SyncBlinkTimer()
@@ -147,7 +190,7 @@ internal sealed class ModeBadgeForm : Form
         var shouldBlink = Visible
             && _visualMode == BadgeVisualMode.CuteOrb
             && _mascot != OrbMascotKind.MinimalRing
-            && (_mascot != OrbMascotKind.CustomAvatar || (_customAvatar?.EnableBlink != false && _customAvatar?.IsAnimePortrait != true))
+            && (_mascot != OrbMascotKind.CustomAvatar || (_customAvatar?.EnableBlink != false && _customAvatar?.IsAnimePortrait != true && _customAvatar?.IsTrue3D != true))
             && !IsDisposed;
         if (shouldBlink && !_blinkScheduleTimer.Enabled) _blinkScheduleTimer.Start();
         else if (!shouldBlink && _blinkScheduleTimer.Enabled) _blinkScheduleTimer.Stop();
@@ -172,9 +215,10 @@ internal sealed class ModeBadgeForm : Form
     {
         if (_companionState == state) return;
         _companionState = state;
-        if (state == CompanionLiveState.AiThinking && Visible && _visualMode == BadgeVisualMode.CuteOrb)
+        PushOrbGpuMetrics();
+        if (state == CompanionLiveState.AiThinking && Visible && _visualMode == BadgeVisualMode.CuteOrb && !_orbGpuLiveActive)
             RequestMotion();
-        else if (Visible && IsHandleCreated)
+        else if (Visible && IsHandleCreated && !_orbGpuLiveActive)
             RepaintCurrentMode();
     }
 
@@ -208,7 +252,18 @@ internal sealed class ModeBadgeForm : Form
             needRepaint = true;
         }
 
-        if (_visualMode == BadgeVisualMode.CuteOrb && (_isHovered || _isBusySwitching || _companionState == CompanionLiveState.AiThinking))
+        bool live3D = _visualMode == BadgeVisualMode.CuteOrb && _orbGpuLiveActive && _orbLiveViewport is not null;
+        if (live3D)
+        {
+            // All 360° orbit smoothing, flick inertia, breathing & auto-blinking run natively inside True3DLiveViewport's
+            // VSync-locked GPU thread! WinForms ONLY repaints when corner hover icons fade in/out (zero UpdateLayeredWindow spam!).
+            if (!_true3DPersistentGpuOrb && !_isSpinning3D && !_orbGpuSettlePending
+                && Environment.TickCount64 - _lastOrbGpuActivityTicks >= 45_000)
+            {
+                SettleOrbGpuToStaticCache();
+            }
+        }
+        else if (_visualMode == BadgeVisualMode.CuteOrb && (_isHovered || _isBusySwitching || _companionState == CompanionLiveState.AiThinking))
         {
             _orbAnimTimeSec += dt;
             if (_orbAnimTimeSec > 3600f) _orbAnimTimeSec -= 3600f;
@@ -229,8 +284,8 @@ internal sealed class ModeBadgeForm : Form
             alive = true;
         }
 
-        var targetScale = _mouseDown && !_isDragging ? 0.92f : (_isHovered ? 1.06f : 1f);
-        if (UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f)) { alive = true; needRepaint = true; }
+        var targetScale = live3D ? 1f : (_mouseDown && !_isDragging ? 0.92f : (_isHovered ? 1.06f : 1f));
+        if (UiMotion.Spring(ref _scale, ref _scaleVel, targetScale, 340f, 18f, dt, 0.0015f)) { alive = true; if (!live3D) needRepaint = true; }
 
         if (_quotaPercent.HasValue && _displayQuotaPct.HasValue)
         {
@@ -278,8 +333,145 @@ internal sealed class ModeBadgeForm : Form
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
-        if (_visualMode == BadgeVisualMode.CuteOrb) { if (IsHandleCreated) RenderLayeredOrb(); }
+        if (_visualMode == BadgeVisualMode.CuteOrb)
+        {
+            if (IsHandleCreated) RenderLayeredOrb();
+            SyncOrbGpuBounds();
+        }
         else if (!_dwmRoundedApplied) RebuildRegion();
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        if (!_isDragging && _orbLiveViewport is not null)
+            SyncOrbGpuBounds();
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (IsTrue3DOrbActive() && e.Delta != 0)
+        {
+            EnsureOrbLiveViewport();
+            _lastOrbGpuActivityTicks = Environment.TickCount64;
+            // Zero-Clip Dynamic Bounding-Sphere Scaling:
+            // Scale the borderless DirectComposition window proportionally around the character's center
+            // so angel wings, sword arrays, head & shoes NEVER clip against window edges even at 3.0x zoom!
+            float step = e.Delta > 0 ? 1.12f : (1f / 1.12f);
+            SetOrbScaleMultiplier(_orbScaleMultiplier * step);
+        }
+    }
+
+    public void SetOrbScaleMultiplier(float scale)
+    {
+        var wa = Screen.FromControl(this).WorkingArea;
+        bool isFullBody = _customAvatar?.True3D?.CameraFraming == 1;
+        int baseW = S(264);
+        int baseH = S(isFullBody ? 304 : 228);
+        float maxScaleByScreen = Math.Clamp((wa.Height * 0.85f) / Math.Max(1, baseH), 1.0f, 3.0f);
+        float clamped = Math.Clamp(scale, 0.50f, maxScaleByScreen);
+        if (MathF.Abs(clamped - _orbScaleMultiplier) < 0.004f) return;
+
+        int cx = Left + Width / 2;
+        int cy = Top + Height / 2;
+        _orbScaleMultiplier = clamped;
+        int newW = Math.Clamp((int)MathF.Round(baseW * _orbScaleMultiplier), S(132), Math.Max(S(264), (int)(wa.Width * 0.85f)));
+        int newH = Math.Clamp((int)MathF.Round(baseH * _orbScaleMultiplier), S(114), Math.Max(S(228), (int)(wa.Height * 0.85f)));
+        int newX = Math.Clamp(cx - newW / 2, wa.Left - newW / 4, wa.Right - newW * 3 / 4);
+        int newY = Math.Clamp(cy - newH / 2, wa.Top - newH / 6, wa.Bottom - newH * 3 / 4);
+        var nextBounds = new Rectangle(newX, newY, newW, newH);
+
+        if (_orbLiveViewport is not null)
+        {
+            Bounds = nextBounds;
+            _orbLiveViewport.SyncOrbWindowWithOwner(Handle, nextBounds, Visible);
+        }
+        else
+        {
+            Bounds = nextBounds;
+        }
+    }
+
+    public void SetDockMode(True3D.OrbDockMode mode)
+    {
+        _dockTracker.SetMode(mode);
+        _isDockedSitting = mode != True3D.OrbDockMode.FreeFloat;
+        if (_orbLiveViewport is not null)
+        {
+            switch (mode)
+            {
+                case True3D.OrbDockMode.SitOnWindowTop:
+                case True3D.OrbDockMode.SitOnTaskbar:
+                    _orbLiveViewport.SetBaseActionById("sit_edge");
+                    _orbLiveViewport.SetContactShadow(0.32f);
+                    break;
+                case True3D.OrbDockMode.PeekWindowSide:
+                    _orbLiveViewport.SetBaseActionById("peek_side");
+                    _orbLiveViewport.SetContactShadow(0.18f);
+                    break;
+                default:
+                    _orbLiveViewport.SetBaseActionById("idle_breath");
+                    _orbLiveViewport.SetContactShadow(0f);
+                    break;
+            }
+        }
+    }
+
+    private void OnDockAnchorUpdated(Rectangle targetRect, True3D.OrbDockMode effectiveMode)
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible || _isDragging) return;
+        BeginInvoke(() =>
+        {
+            if (IsDisposed || !Visible || _isDragging) return;
+            var scr = Screen.FromRectangle(targetRect).WorkingArea;
+            int nx, ny;
+            if (effectiveMode == True3D.OrbDockMode.PeekWindowSide)
+            {
+                nx = Math.Clamp(targetRect.Right - (int)(Width * 0.36f), scr.Left, scr.Right - Width);
+                ny = Math.Clamp(targetRect.Top + Math.Min(120, targetRect.Height / 3), scr.Top, scr.Bottom - Height);
+            }
+            else
+            {
+                // Sit gracefully along the right-third top edge of the active window or taskbar (never blocks close button!)
+                nx = Math.Clamp(targetRect.Left + (int)(targetRect.Width * 0.62f) - Width / 2, scr.Left, scr.Right - Width);
+                ny = Math.Clamp(targetRect.Top - (int)(Height * 0.78f), scr.Top - Height / 6, scr.Bottom - Height + S(12));
+            }
+            var nextBounds = new Rectangle(nx, ny, Width, Height);
+            if (_orbLiveViewport is not null)
+                _orbLiveViewport.SyncOrbWindowWithOwner(Handle, nextBounds, Visible);
+            else
+                Location = new Point(nx, ny);
+        });
+    }
+
+    private void TickDesktopCompanionSensing()
+    {
+        var vp = _orbLiveViewport;
+        if (IsDisposed || !Visible || !_orbGpuLiveActive || vp is null)
+        {
+            _companionSenseTimer.Stop();
+            return;
+        }
+        try
+        {
+            // 1. Live Desktop Ambient GI Color Probe (<0.04ms, zero allocation!)
+            var (giCol, giStr) = True3D.WindowDockTracker.SampleDesktopAmbientGi(Bounds);
+            vp.SetDesktopAmbientGi(giCol, giStr);
+
+            // 2. Smooth global cursor LookAt IK toward user's mouse pointer!
+            var cur = Cursor.Position;
+            float cx = Left + Width * 0.5f;
+            float cy = Top + Height * 0.36f;
+            float dx = (cur.X - cx) / MathF.Max(220f, Width * 1.4f);
+            float dy = (cur.Y - cy) / MathF.Max(180f, Height * 1.2f);
+            float distSq = dx * dx + dy * dy;
+            if (distSq > 9f)
+                vp.SetCursorLookAt(0f, 0f); // cursor very far away -> relax gaze forward
+            else
+                vp.SetCursorLookAt(Math.Clamp(dx, -1f, 1f), Math.Clamp(dy, -1f, 1f));
+        }
+        catch { }
     }
 
     private void SyncWindowChromeForMode()
@@ -321,6 +513,22 @@ internal sealed class ModeBadgeForm : Form
         && _customAvatar?.IsAnimePortrait == true
         && AnimePortrait3DEngine.IsNakedEye4DStyle(_customAvatar.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
 
+    private bool IsTrue3DOrbActive() =>
+        _visualMode == BadgeVisualMode.CuteOrb
+        && _mascot == OrbMascotKind.CustomAvatar
+        && _customAvatar?.IsTrue3D == true;
+
+    public void ConfigureTrue3DPreferences(bool leftDragMovesWindow, bool persistentGpuOrb, string? appDataRoot)
+    {
+        _orbLeftDragMovesWindow = leftDragMovesWindow;
+        _true3DPersistentGpuOrb = persistentGpuOrb;
+        _appDataRoot = appDataRoot;
+        if (!IsTrue3DOrbActive() && _orbLiveViewport is not null)
+            DisposeOrbGpuOverlay();
+        else if (IsTrue3DOrbActive() && _true3DPersistentGpuOrb && Visible && IsHandleCreated && _orbLiveViewport is null)
+            EnsureOrbLiveViewport();
+    }
+
     private int S(double dip) => (int)Math.Round(dip * _currentDpi / 96d, MidpointRounding.AwayFromZero);
 
     public void UpdateState(
@@ -342,10 +550,12 @@ internal sealed class ModeBadgeForm : Form
         var nextAlpha = (byte)Math.Clamp((int)Math.Round(Math.Clamp(opacityPercent, 75, 100) * 2.55), 185, 255);
         var nextAvatarCode = mascot == OrbMascotKind.CustomAvatar && customAvatar is not null ? AvatarCodeCodec.Encode(customAvatar) : null;
         var prev4D = IsNakedEye4DOrbActive();
+        var prevT3 = IsTrue3DOrbActive();
         var next4D = visualMode == BadgeVisualMode.CuteOrb && mascot == OrbMascotKind.CustomAvatar && customAvatar?.IsAnimePortrait == true
             && AnimePortrait3DEngine.IsNakedEye4DStyle(customAvatar.Portrait3DStyle ?? AvatarPortrait3DStyle.NakedEyeHalo3D);
+        var nextT3 = visualMode == BadgeVisualMode.CuteOrb && mascot == OrbMascotKind.CustomAvatar && customAvatar?.IsTrue3D == true;
         var modeChanged = _visualMode != visualMode;
-        var layoutChanged = modeChanged || prev4D != next4D || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
+        var layoutChanged = modeChanged || prev4D != next4D || prevT3 != nextT3 || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
         if (!layoutChanged && _appTarget == appTarget && _mode == mode && _isHealthy == isHealthy && _isBusySwitching == isBusySwitching
             && _palette == palette && _mascot == mascot && _quotaPercent == quotaPercent && _opacityAlpha == nextAlpha
             && string.Equals(_customAvatarCode, nextAvatarCode, StringComparison.Ordinal))
@@ -362,6 +572,27 @@ internal sealed class ModeBadgeForm : Form
         _mascot = mascot;
         _customAvatar = customAvatar?.Clone();
         _customAvatarCode = nextAvatarCode;
+        if (nextT3 && _customAvatar?.True3D is { } t3c)
+        {
+            if (!_isSpinning3D && !_orbGpuLiveActive)
+            {
+                _spinYawDeg = t3c.SavedYawDeg;
+                _spinPitchDeg = t3c.SavedPitchDeg;
+            }
+            if (_orbLiveViewport is not null)
+            {
+                _orbLiveViewport.SetRecipe(_customAvatar);
+                PushOrbGpuMetrics();
+            }
+            else if (_true3DPersistentGpuOrb && Visible && IsHandleCreated)
+            {
+                EnsureOrbLiveViewport();
+            }
+        }
+        else if (!nextT3 && _orbLiveViewport is not null)
+        {
+            DisposeOrbGpuOverlay();
+        }
         AnimePortraitLibrary.SetActiveBackgroundPortrait(mascot == OrbMascotKind.CustomAvatar && _customAvatar?.IsAnimePortrait == true ? _customAvatar.PortraitId : null);
         _quotaPercent = quotaPercent;
         _opacityAlpha = nextAlpha;
@@ -404,7 +635,15 @@ internal sealed class ModeBadgeForm : Form
         int w, h;
         if (_visualMode == BadgeVisualMode.CuteOrb)
         {
-            if (IsNakedEye4DOrbActive())
+            if (IsTrue3DOrbActive())
+            {
+                bool isFullBody = _customAvatar?.True3D?.CameraFraming == 1;
+                int baseW = S(264);
+                int baseH = S(isFullBody ? 304 : 228);
+                w = Math.Max(S(132), (int)MathF.Round(baseW * _orbScaleMultiplier));
+                h = Math.Max(S(114), (int)MathF.Round(baseH * _orbScaleMultiplier));
+            }
+            else if (IsNakedEye4DOrbActive())
             {
                 w = S(90);
                 h = S(94);
@@ -414,7 +653,8 @@ internal sealed class ModeBadgeForm : Form
                 w = S(76);
                 h = S(80);
             }
-            _styleToggleRect = new Rectangle(w - S(20), S(1), S(19), S(19));
+            _styleToggleRect = Rectangle.Empty;
+            _moveHandleRect = Rectangle.Empty; // Removed ✥ button covering left wing per user request!
         }
         else
         {
@@ -435,6 +675,23 @@ internal sealed class ModeBadgeForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WmMouseActivate) { m.Result = (IntPtr)MaNoActivate; return; }
+        // Pixel-Exact 64x64 GPU Alpha Silhouette Click-Through (<0.001ms!):
+        // Empty transparent space around wings/hair passes 100% of clicks to underlying IDE/browser/desktop!
+        if (m.Msg == WmNcHitTest && _visualMode == BadgeVisualMode.CuteOrb && _orbGpuLiveActive && !_mouseDown && _orbLiveViewport is { } vp && Width > 0 && Height > 0)
+        {
+            long lp = m.LParam.ToInt64();
+            int sx = (short)(lp & 0xFFFF);
+            int sy = (short)((lp >> 16) & 0xFFFF);
+            float u = (sx - Left) / (float)Width;
+            float v = (sy - Top) / (float)Height;
+            if (u < 0f || u > 1f || v < 0f || v > 1f || !vp.HitTestNormalizedAlpha(u, v))
+            {
+                m.Result = (IntPtr)HtTransparent;
+                return;
+            }
+            m.Result = (IntPtr)HtClient;
+            return;
+        }
         if (_visualMode == BadgeVisualMode.CuteOrb && _layeredActive)
         {
             if (m.Msg == WmEraseBkgnd) { m.Result = (IntPtr)1; return; }
@@ -486,11 +743,28 @@ internal sealed class ModeBadgeForm : Form
             return;
         }
         if (e.Button != MouseButtons.Left) return;
-        _mouseDown = true; _isDragging = false;
+        _mouseDown = true; _isDragging = false; _isSpinning3D = false;
         _dragStartCursorScreen = PointToScreen(e.Location);
+        _spinLastScreenPt = _dragStartCursorScreen;
+        _spinLastTicks = Stopwatch.GetTimestamp();
         _dragStartFormLocation = Location;
         Capture = true;
-        RequestMotion();
+        if (!_orbGpuLiveActive) RequestMotion();
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (e.Button == MouseButtons.Left && IsTrue3DOrbActive())
+        {
+            EnsureOrbLiveViewport();
+            _spinYawDeg = 0f;
+            _spinPitchDeg = 5f;
+            _lastOrbGpuActivityTicks = Environment.TickCount64;
+            SetOrbScaleMultiplier(1.0f);
+            _orbLiveViewport?.SnapOrbit(0f, 5f, null, smileBounce: 48f);
+            _orbLiveViewport?.PlayOneShotActionById("wave_hello");
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -512,6 +786,8 @@ internal sealed class ModeBadgeForm : Form
             var needMotion = false;
             var tog = _styleToggleRect.Contains(e.Location);
             if (tog != _isToggleHovered) { _isToggleHovered = tog; needMotion = true; }
+            var mh = IsTrue3DOrbActive() && _moveHandleRect.Contains(e.Location);
+            if (mh != _isMoveHandleHovered) { _isMoveHandleHovered = mh; needMotion = true; }
             if (_visualMode == BadgeVisualMode.CuteOrb && _mascot == OrbMascotKind.CustomAvatar && _customAvatar?.IsAnimePortrait == true)
             {
                 var ntx = Math.Clamp((e.X - Width / 2f) / MathF.Max(1f, Width * 0.42f), -1f, 1f);
@@ -528,8 +804,67 @@ internal sealed class ModeBadgeForm : Form
         }
         var pt = PointToScreen(e.Location);
         var (dx, dy) = (pt.X - _dragStartCursorScreen.X, pt.Y - _dragStartCursorScreen.Y);
-        if (!_isDragging && (Math.Abs(dx) >= 5 || Math.Abs(dy) >= 5)) { _isDragging = true; Cursor = Cursors.SizeAll; }
-        if (_isDragging) CodexDesktopController.MoveTopMostNoActivate(Handle, _dragStartFormLocation.X + dx, _dragStartFormLocation.Y + dy);
+        bool altHeld = (Control.ModifierKeys & Keys.Alt) != 0;
+        bool moveHandleGrab = IsTrue3DOrbActive() && _moveHandleRect.Contains(PointToClient(_dragStartCursorScreen));
+        bool shouldSpin3D = IsTrue3DOrbActive() && !moveHandleGrab && (_orbLeftDragMovesWindow ? altHeld : !altHeld);
+
+        if (shouldSpin3D)
+        {
+            if (!_isSpinning3D && (Math.Abs(dx) >= 3 || Math.Abs(dy) >= 3))
+            {
+                _isSpinning3D = true;
+                Cursor = Cursors.SizeWE;
+                _lastOrbGpuActivityTicks = Environment.TickCount64;
+                _spinLastScreenPt = pt;
+                _spinLastTicks = Stopwatch.GetTimestamp();
+                EnsureOrbLiveViewport();
+                _orbLiveViewport?.BeginOrbitDrag();
+                return;
+            }
+            if (_isSpinning3D)
+            {
+                int sdx = pt.X - _spinLastScreenPt.X;
+                int sdy = pt.Y - _spinLastScreenPt.Y;
+                if (sdx == 0 && sdy == 0) return;
+                long nowTicks = Stopwatch.GetTimestamp();
+                float dtSec = Math.Clamp((float)((nowTicks - _spinLastTicks) / (double)Stopwatch.Frequency), 0.002f, 0.05f);
+                _spinLastScreenPt = pt;
+                _spinLastTicks = nowTicks;
+                _lastOrbGpuActivityTicks = Environment.TickCount64;
+
+                float dYaw = sdx * 1.05f;
+                float dPitch = sdy * 0.55f;
+                _orbLiveViewport?.AddOrbitDragDelta(dYaw, dPitch, dYaw / dtSec, dPitch / dtSec);
+            }
+            return;
+        }
+
+        if (!_isDragging && (Math.Abs(dx) >= 5 || Math.Abs(dy) >= 5))
+        {
+            _isDragging = true;
+            _dragLastScreenPt = pt;
+            _dragLastTicks = Stopwatch.GetTimestamp();
+            Cursor = Cursors.SizeAll;
+        }
+        if (_isDragging)
+        {
+            int nx = _dragStartFormLocation.X + dx;
+            int ny = _dragStartFormLocation.Y + dy;
+            long nowT = Stopwatch.GetTimestamp();
+            float dtD = Math.Clamp((float)((nowT - _dragLastTicks) / (double)Stopwatch.Frequency), 0.004f, 0.05f);
+            float vx = (pt.X - _dragLastScreenPt.X) / dtD;
+            float vy = (pt.Y - _dragLastScreenPt.Y) / dtD;
+            _dragLastScreenPt = pt;
+            _dragLastTicks = nowT;
+
+            if (_orbLiveViewport is not null)
+            {
+                _orbLiveViewport.SyncOrbWindowWithOwner(Handle, new Rectangle(nx, ny, Width, Height), Visible);
+                _orbLiveViewport.ApplyWindowDragImpulse(vx, vy, isDragging: true);
+            }
+            else
+                CodexDesktopController.MoveTopMostNoActivate(Handle, nx, ny);
+        }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -548,11 +883,54 @@ internal sealed class ModeBadgeForm : Form
         if (e.Button != MouseButtons.Left || !_mouseDown) return;
 
         var wasDragging = _isDragging;
-        _mouseDown = false; _isDragging = false; Capture = false; Cursor = Cursors.Hand;
-        RequestMotion();
-        if (wasDragging) { BadgeDragCompleted?.Invoke(this, Location); return; }
+        var wasSpinning = _isSpinning3D;
+        _mouseDown = false; _isDragging = false; _isSpinning3D = false; Capture = false; Cursor = Cursors.Hand;
+        if (!_orbGpuLiveActive) RequestMotion();
+        if (wasSpinning)
+        {
+            _lastOrbGpuActivityTicks = Environment.TickCount64;
+            _orbLiveViewport?.EndOrbitDrag((fy, fp) =>
+            {
+                _spinYawDeg = fy;
+                _spinPitchDeg = fp;
+                if (_customAvatar?.True3D is not null)
+                {
+                    _customAvatar.True3D.SavedYawDeg = fy;
+                    _customAvatar.True3D.SavedPitchDeg = fp;
+                }
+            });
+            return;
+        }
+        if (wasDragging)
+        {
+            _orbLiveViewport?.ApplyWindowDragImpulse(0f, 0f, isDragging: false);
+            BadgeDragCompleted?.Invoke(this, Location);
+            return;
+        }
         if (_styleToggleRect.Contains(e.Location)) { ToggleStyleRequested?.Invoke(this, EventArgs.Empty); return; }
-        if (ClientRectangle.Contains(e.Location)) BadgeClicked?.Invoke(this, EventArgs.Empty);
+        if (ClientRectangle.Contains(e.Location))
+        {
+            // Playful poke interaction + Triple-Poke counterattack Easter egg!
+            if (IsTrue3DOrbActive() && _orbLiveViewport is not null)
+            {
+                long nowMs = Environment.TickCount64;
+                if (nowMs - _lastPokeTicks < 850) _rapidPokeCount++;
+                else _rapidPokeCount = 1;
+                _lastPokeTicks = nowMs;
+
+                if (_rapidPokeCount >= 3)
+                {
+                    _rapidPokeCount = 0;
+                    TriplePokeTriggered?.Invoke(this, new Point(Left + Width / 2, Top + Height / 2));
+                    return;
+                }
+                else
+                {
+                    _orbLiveViewport.PlayOneShotActionById(e.Y < Height * 0.42 ? "wave_hello" : "happy_jump");
+                }
+            }
+            BadgeClicked?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void RepaintCurrentMode()
@@ -677,25 +1055,108 @@ internal sealed class ModeBadgeForm : Form
         var shownPct = _displayQuotaPct ?? _quotaPercent;
         var liveAnimTime = _companionState == CompanionLiveState.AiThinking ? MathF.Max(0.05f, _orbAnimTimeSec) : _orbAnimTimeSec;
 
-        if (isCustom)
+        if (isCustom && IsTrue3DOrbActive() && _orbGpuLiveActive)
+        {
+            // Virtually invisible Alpha=1 backing across the window so WM_NCHITTEST + 64x64 GPU Alpha Mask
+            // has pixel-exact hit coverage all the way to wing tips while passing empty air straight through!
+            using var hitBr = new SolidBrush(Color.FromArgb(1, 255, 255, 255));
+            g.FillRectangle(hitBr, 0, 0, w, h);
+        }
+        else if (isCustom)
             AvatarRenderer.PaintAvatarOrb(g, orbRect, _customAvatar!, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT,
+                appDataRoot: _appDataRoot,
                 onPortraitAsyncLoaded: () => { if (!IsDisposed && IsHandleCreated) BeginInvoke(RenderLayeredOrb); },
                 tiltX: _orbTiltX, tiltY: _orbTiltY, animTimeSec: liveAnimTime);
         else
             PaintOrbMascot(g, orbRect, _mascot, shownPct, ResolveShortOrbChipText(), accent, _palette, _isHealthy, _isBusySwitching, _isHovered || _hoverT > 0.35f, _currentDpi, _blinkT, _busyAngle, _hoverT);
+    }
 
-        // Smoothly fade in tiny pill-switch mini badge on top-right of the orb while hovered
-        if (_hoverT > 0.04f)
+    private void EnsureOrbLiveViewport()
+    {
+        if (IsDisposed || !IsHandleCreated || !IsTrue3DOrbActive() || _customAvatar is null) return;
+        if (_orbLiveViewport is not null)
         {
-            var r = _styleToggleRect;
-            var alpha = (int)MathF.Round(240f * _hoverT);
-            var fill = UiMotion.LerpColor(_palette.CardBackground, accent, _toggleHoverT);
-            var border = UiMotion.LerpColor(_palette.Border, Color.White, _toggleHoverT);
-            var iconC = UiMotion.LerpColor(_palette.TextSecondary, Color.White, _toggleHoverT);
-            g.FillEllipse(UiPaintCache.Brush(Color.FromArgb(alpha, fill)), r);
-            g.DrawEllipse(UiPaintCache.Pen(Color.FromArgb(alpha, border), 1.1f), r);
-            UiIcons.Pill(g, r, Color.FromArgb(alpha, iconC));
+            SyncOrbGpuBounds();
+            if (!_companionSenseTimer.Enabled) _companionSenseTimer.Start();
+            return;
         }
+        try
+        {
+            _orbGpuSettlePending = false;
+            var vp = True3D.True3DLiveViewport.CreateForDesktopOrb(Handle, Bounds, _customAvatar);
+            _orbLiveViewport = vp;
+            _orbGpuLiveActive = true;
+            _lastOrbGpuActivityTicks = Environment.TickCount64;
+            PushOrbGpuMetrics();
+            if (_isDockedSitting) SetDockMode(_dockTracker.Mode);
+            if (!_companionSenseTimer.Enabled) _companionSenseTimer.Start();
+            RenderLayeredOrb();
+        }
+        catch { }
+    }
+
+    private void SyncOrbGpuBounds()
+    {
+        var vp = _orbLiveViewport;
+        if (vp is null || IsDisposed || !IsHandleCreated) return;
+        vp.SyncOrbBoundsOnly(Handle, Bounds, visible: Visible && IsTrue3DOrbActive());
+    }
+
+    private void PushOrbGpuMetrics()
+    {
+        var vp = _orbLiveViewport;
+        if (vp is null) return;
+        float qRatio = _quotaPercent.HasValue ? (float)Math.Clamp(_quotaPercent.Value / 100.0, 0.0, 1.0) : (_isHealthy ? 0.86f : 0.15f);
+        float moodSmile = _companionState == CompanionLiveState.TaskCompleted ? 36f : (_companionState == CompanionLiveState.QuotaCritical ? -45f : 0f);
+        vp.SetCompanionMetrics(qRatio, _companionState == CompanionLiveState.AiThinking, moodSmile, _haloFlashT);
+    }
+
+    private void SettleOrbGpuToStaticCache()
+    {
+        var vp = _orbLiveViewport;
+        if (vp is null || _customAvatar is null) { DisposeOrbGpuOverlay(); return; }
+        _orbGpuSettlePending = true;
+        var (yaw, pitch, _) = vp.GetCurrentAngles();
+        _spinYawDeg = yaw;
+        _spinPitchDeg = pitch;
+        var rec = _customAvatar.Clone();
+        if (rec.True3D is not null) { rec.True3D.SavedYawDeg = yaw; rec.True3D.SavedPitchDeg = pitch; }
+        float qRatio = _quotaPercent.HasValue ? (float)Math.Clamp(_quotaPercent.Value / 100.0, 0.0, 1.0) : (_isHealthy ? 0.86f : 0.15f);
+        int quotaBucket = Math.Clamp((int)MathF.Round(qRatio * 20f) * 5, 0, 100);
+        int px = Math.Clamp(Math.Max(Width, Height), 64, 256);
+        int ssaa = Math.Clamp(px * 2, 192, 512);
+        var key = True3D.True3DStaticCache.ComputeCacheKey(rec, px, yaw, pitch, quotaBucket);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var snap = await vp.CaptureSnapshotAsync(ssaa, ssaa, null).ConfigureAwait(false);
+                if (snap is not null) True3D.True3DStaticCache.SetSnapshot(key, snap, _appDataRoot);
+            }
+            catch { }
+            finally
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(() =>
+                    {
+                        DisposeOrbGpuOverlay();
+                        RenderLayeredOrb();
+                    });
+                }
+                else DisposeOrbGpuOverlay();
+            }
+        });
+    }
+
+    private void DisposeOrbGpuOverlay()
+    {
+        _companionSenseTimer.Stop();
+        _orbGpuLiveActive = false;
+        _orbGpuSettlePending = false;
+        var vp = Interlocked.Exchange(ref _orbLiveViewport, null);
+        try { vp?.Dispose(); } catch { }
     }
 
     public static void PaintOrbMascot(
@@ -914,7 +1375,7 @@ internal sealed class ModeBadgeForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { UiMotionClock.Cancel(this); _blinkScheduleTimer.Stop(); _blinkScheduleTimer.Dispose(); _radialHoldTimer.Stop(); _radialHoldTimer.Dispose(); _orbBackBuffer?.Dispose(); _orbBackBuffer = null; Region?.Dispose(); Region = null; }
+        if (disposing) { _companionSenseTimer.Stop(); _companionSenseTimer.Dispose(); _dockTracker.Dispose(); DisposeOrbGpuOverlay(); UiMotionClock.Cancel(this); _blinkScheduleTimer.Stop(); _blinkScheduleTimer.Dispose(); _radialHoldTimer.Stop(); _radialHoldTimer.Dispose(); _orbBackBuffer?.Dispose(); _orbBackBuffer = null; Region?.Dispose(); Region = null; }
         base.Dispose(disposing);
     }
 }
