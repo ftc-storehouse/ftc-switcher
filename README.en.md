@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.3
+# ⚡ FTC Switcher v3.4.0
 
 **All-in-One Windows Companion for AI Coding Workflows**  
 OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divine Halo Companion (300Hz+ / &lt;10 MB Idle RAM) · 6-Sector Frosted Radial Wheel · Universal Context Beam Handoff · OCR AI Quick-Diagnose · AI Coding Battle Cards · Style Studio Community Plaza
 
-[![Version](https://img.shields.io/badge/Version-3.3.2-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.4.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)
@@ -20,6 +20,12 @@ OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divi
 </div>
 
 ---
+
+## v3.4.0 · Dawn
+
+[Download the portable Windows x64 build](https://github.com/ftc-storehouse/ftc-switcher/releases/download/v3.4.0/FtcSwitcher-v3.4.0-win-x64.zip) · [Animation plan and validation notes (Chinese)](docs/superpowers/plans/2026-12-18-dawn-performance.md)
+
+Extract the entire ZIP and run `FtcSwitcher.exe`. Keep the `models` folder beside the executable. The portable build includes the .NET desktop runtime. For a standalone preview, run `Preview.cmd`. Press Q for the three-hit combo, R for the ultimate, Space to pause, and Esc to exit.
 
 ## 🖼️ Screenshots
 

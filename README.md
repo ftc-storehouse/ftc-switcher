@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.3
+# ⚡ FTC Switcher v3.4.0
 
 **面向 Windows 的全能 AI 编程工作台伴侣**  
 OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功德神环活体伴侣（300Hz+ / <10MB 内存）· 6 扇区毛玻璃轮盘 · 全平台 Context Beam 交接 · 截图即诊 AI 速解 · AI 编程战报卡片 · 样式工坊社区精选广场
 
-[![Version](https://img.shields.io/badge/Version-3.3.2-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.4.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)
@@ -20,6 +20,12 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功�
 </div>
 
 ---
+
+## v3.4.0 · 一羽破晓
+
+[下载 Windows x64 便携包](https://github.com/ftc-storehouse/ftc-switcher/releases/download/v3.4.0/FtcSwitcher-v3.4.0-win-x64.zip) · [演出设计与验收记录](docs/superpowers/plans/2026-12-18-dawn-performance.md)
+
+完整解压后运行 `FtcSwitcher.exe`，保留同级的 `models` 文件夹。便携包自带 .NET 桌面运行时。单独试看片段可双击 `Preview.cmd`，按 Q 播放三连击，按 R 播放奥义，空格暂停，Esc 退出。
 
 ## 🖼️ 界面预览
 
@@ -186,7 +192,7 @@ dotnet build FtcSwitcher.sln -c Release
 # 2. 运行全部 70 项隔离沙箱单元与集成测试（绝不触碰真实凭据库或 ~/.codex）
 dotnet run --project tests\FtcSwitcher.Tests -c Release --no-build
 
-# 3. 发布单文件 EXE 并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher（自动更新桌面快捷方式）
+# 3. 发布 EXE 和配套模型并安装到 %LOCALAPPDATA%\Programs\FtcSwitcher（自动更新桌面快捷方式）
 powershell -ExecutionPolicy Bypass -File scripts\Publish-Local.ps1
 
 # 4. （可选）构建原生 Android 客户端 APK（需 JDK 17 + Android SDK 35 + Gradle）
