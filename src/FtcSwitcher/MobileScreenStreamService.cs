@@ -27,7 +27,7 @@ internal sealed record ScreenStreamStats(
     long TargetHwnd,
     string CaptureBackend,
     string EncoderBackend,
-    byte Codec, // 1 = H.264 Annex-B, 2 = JPEG fallback
+    byte Codec, // 1 = H.264 Annex-B, 2 = JPEG fallback, 3 = HEVC Annex-B, 4 = AV1 OBU
     int Width,
     int Height,
     double ActualFps,
@@ -48,12 +48,36 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
     public const int PacketHeaderSize = 24;
     public const byte CodecH264 = 1;
     public const byte CodecJpeg = 2;
+    public const byte CodecHevc = 3;
+    public const byte CodecAv1 = 4;
     public const byte FlagKeyFrame = 0x01;
     public const byte FlagPrivacyWindow = 0x02;
 
     private static readonly byte[] PacketMagic = "FTV1"u8.ToArray();
+    private static readonly Guid GuidVideoFormatAv1 = new("31305641-0000-0010-8000-00aa00389b71");
+    private static readonly Guid GuidVideoFormatHevc = new("43564548-0000-0010-8000-00aa00389b71");
+    private static readonly Guid GuidVideoFormatH264 = new("34363248-0000-0010-8000-00aa00389b71");
+
+    internal readonly record struct CodecProbeSpec(
+        byte CodecId,
+        Guid OutputSubtype,
+        string CodecLabel,
+        bool HardwareOnly,
+        uint EnumFlags,
+        uint? Mpeg2Profile);
+
+    internal static readonly IReadOnlyList<CodecProbeSpec> DefaultCodecProbeOrder =
+    [
+        new(CodecAv1, GuidVideoFormatAv1, "AV1", HardwareOnly: true, 0x04u | 0x40u, null),
+        new(CodecHevc, GuidVideoFormatHevc, "HEVC", HardwareOnly: true, 0x04u | 0x40u, null),
+        new(CodecH264, GuidVideoFormatH264, "H.264", HardwareOnly: true, 0x04u | 0x40u, 66u),
+        new(CodecH264, GuidVideoFormatH264, "H.264", HardwareOnly: false, 0x01u | 0x02u | 0x40u, 66u)
+    ];
 
     private readonly object _gate = new();
+    private readonly AutoResetEvent _wakeEvent = new(false);
+    private readonly Func<ScreenStreamOptions, IDesktopFrameCapturer>? _capturerFactory;
+    private readonly Func<int, int, int, int, int, (IMfVideoEncoder Encoder, int NextCandidateIndex)>? _encoderStepFactory;
     private CancellationTokenSource? _streamCts;
     private Task? _workerTask;
     private volatile bool _isStreaming;
@@ -68,6 +92,16 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
     private long _framesSent;
     private bool _disposed;
 
+    public MobileScreenStreamService() : this(null, null) { }
+
+    internal MobileScreenStreamService(
+        Func<ScreenStreamOptions, IDesktopFrameCapturer>? capturerFactory,
+        Func<int, int, int, int, int, (IMfVideoEncoder Encoder, int NextCandidateIndex)>? encoderStepFactory)
+    {
+        _capturerFactory = capturerFactory;
+        _encoderStepFactory = encoderStepFactory;
+    }
+
     public bool IsStreaming => _isStreaming;
     public ScreenStreamStats GetStats() => new(
         _isStreaming, _currentOptions.Mode, _currentOptions.TargetHwnd,
@@ -79,7 +113,14 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
     public event Action<ScreenStreamStats>? StatsUpdated;
     public event Action<string>? LogEmitted;
 
-    public void RequestKeyFrame() => _forceKeyFrameRequested = true;
+    public void RequestKeyFrame()
+    {
+        _forceKeyFrameRequested = true;
+        if (!_disposed)
+        {
+            try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
+        }
+    }
 
     public (bool Success, string Message) Start(ScreenStreamOptions options)
     {
@@ -125,6 +166,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
             _workerTask = null;
         }
         try { cts?.Cancel(); } catch { }
+        try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
         try { worker?.Wait(1800); } catch { }
         cts?.Dispose();
 
@@ -200,7 +242,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
 
         try
         {
-            capturer = CreateCapturer(opts);
+            capturer = _capturerFactory is not null ? _capturerFactory(opts) : CreateCapturer(opts);
             _captureBackend = capturer.BackendName;
 
             // Grab first frame dimensions to initialize encoder cleanly
@@ -213,28 +255,32 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
             _activeWidth = encW;
             _activeHeight = encH;
 
-            encoder = TryCreateMediaFoundationEncoder(encW, encH, opts.TargetFps, opts.BitrateKbps)
-                ?? new JpegFallbackEncoder(encW, encH, quality: 72);
+            int nextCandidateIdx;
+            (encoder, nextCandidateIdx) = CreateEncoderFromCandidate(0, encW, encH, opts.TargetFps, opts.BitrateKbps);
             _encoderBackend = encoder.BackendName;
             _activeCodec = encoder.CodecId;
+            LogEmitted?.Invoke($"[Stream] 采集={_captureBackend}, 编码={_encoderBackend} (codec={_activeCodec}, {encW}x{encH})");
             StatsUpdated?.Invoke(GetStats());
 
             bgraScaled = new byte[encW * encH * 4];
             nv12Buf = encoder.NeedsNv12 ? new byte[encW * encH * 3 / 2] : null;
 
             var sw = Stopwatch.StartNew();
+            var detector = new FrameChangeDetector();
             long frameIntervalTicks = Stopwatch.Frequency / opts.TargetFps;
             long nextFrameTick = sw.ElapsedTicks;
             long statWindowStart = sw.ElapsedMilliseconds;
             int statFrames = 0;
             uint seq = 0;
             int consecutiveEmptyEncodes = 0;
-            bool triedSyncFallback = false;
+            int pendingKeyFrameRetries = 0;
+            int wgcInitialMisses = 0;
+            bool hasValidFrame = false;
             bool privacyMode = opts.Mode == "window";
 
             while (!ct.IsCancellationRequested && _isStreaming)
             {
-                if (privacyMode && !IsWindow((IntPtr)opts.TargetHwnd))
+                if (privacyMode && _capturerFactory is null && !IsWindow((IntPtr)opts.TargetHwnd))
                 {
                     LogEmitted?.Invoke("[Stream] 隐私目标窗口已关闭，自动结束串流。");
                     break;
@@ -243,20 +289,51 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                 bool captured = capturer.CaptureBgraFrame(bgraScaled, encW, encH, out bool changed);
                 if (!captured)
                 {
-                    Thread.Sleep(12);
+                    if (!hasValidFrame && privacyMode && capturer is WgcWindowCapturer && ++wgcInitialMisses >= 4)
+                    {
+                        LogEmitted?.Invoke("[Stream] WGC 首次抓帧超时，立即回退 SingleWindowPrivacyCapturer。");
+                        try { capturer.Dispose(); } catch { }
+                        capturer = new SingleWindowPrivacyCapturer((IntPtr)opts.TargetHwnd);
+                        _captureBackend = capturer.BackendName;
+                        StatsUpdated?.Invoke(GetStats());
+                    }
+                    else
+                    {
+                        WaitSleepInterruptible(12, ct);
+                    }
+                    PublishStatsIfWindowElapsed(sw, ref statWindowStart, ref statFrames);
                     continue;
                 }
 
-                bool forceIdr = _forceKeyFrameRequested || seq == 0 || (seq % (uint)(opts.TargetFps * 2) == 0);
-                if (forceIdr) _forceKeyFrameRequested = false;
-
-                // Skip redundant non-keyframe work if DXGI reported zero dirty regions & not forced
-                if (!changed && !forceIdr && seq > 1)
+                if (changed) hasValidFrame = true;
+                if (!hasValidFrame)
                 {
-                    WaitNextFrame(sw, ref nextFrameTick, frameIntervalTicks);
+                    PublishStatsIfWindowElapsed(sw, ref statWindowStart, ref statFrames);
+                    WaitSleepInterruptible(12, ct);
                     continue;
                 }
 
+                bool manualKey = _forceKeyFrameRequested;
+                if (manualKey)
+                {
+                    _forceKeyFrameRequested = false;
+                    detector.RequestKeyFrame();
+                }
+
+                bool shouldEmit = detector.ShouldEmitFrame(bgraScaled, changed, out bool detectorForced);
+                // While async hardware MFT has not emitted frame #1 yet, keep feeding the initial frame.
+                if (!shouldEmit && (seq == 0 || pendingKeyFrameRetries > 0))
+                    shouldEmit = true;
+
+                // True 0 FPS idle: skip encoding & sending when pixels are unchanged and no keyframe was requested.
+                if (!shouldEmit)
+                {
+                    PublishStatsIfWindowElapsed(sw, ref statWindowStart, ref statFrames);
+                    WaitNextFrame(sw, ref nextFrameTick, frameIntervalTicks, idle: true, ct);
+                    continue;
+                }
+
+                bool forceIdr = manualKey || detectorForced || pendingKeyFrameRetries > 0 || seq == 0 || (seq % (uint)(opts.TargetFps * 2) == 0);
                 long tsUs = sw.ElapsedTicks * 1_000_000L / Stopwatch.Frequency;
                 byte[]? encoded;
                 bool isKeyFrame;
@@ -274,44 +351,33 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                 if (encoded is { Length: > 0 })
                 {
                     consecutiveEmptyEncodes = 0;
+                    pendingKeyFrameRetries = 0;
                     byte flags = (byte)((isKeyFrame ? FlagKeyFrame : 0) | (privacyMode ? FlagPrivacyWindow : 0));
                     var packet = PackVideoFrame(flags, encoder.CodecId, (ushort)opts.TargetFps, (ushort)encW, (ushort)encH, ++seq, tsUs, encoded);
                     Interlocked.Increment(ref _framesSent);
                     FrameEncoded?.Invoke(packet);
                     statFrames++;
                 }
-                else if (seq == 0 && ++consecutiveEmptyEncodes >= 12)
+                else if (seq > 0 && (manualKey || detectorForced || pendingKeyFrameRetries > 0))
                 {
-                    // Auto-fallback if hardware MFT fails to emit initial IDR frame
+                    pendingKeyFrameRetries = pendingKeyFrameRetries < 3 ? pendingKeyFrameRetries + 1 : 0;
+                }
+                else if (seq == 0 && encoder.CodecId != CodecJpeg && ++consecutiveEmptyEncodes >= 12)
+                {
+                    // Auto-fallback down the codec ladder (AV1 -> HEVC -> H.264 HW -> H.264 SW -> JPEG)
                     LogEmitted?.Invoke($"[Stream] 编码器 {encoder.BackendName} 连续 {consecutiveEmptyEncodes} 帧未出流，自动切换备选编码器。");
                     try { encoder.Dispose(); } catch { }
                     consecutiveEmptyEncodes = 0;
-                    if (!triedSyncFallback)
-                    {
-                        triedSyncFallback = true;
-                        encoder = (IMfVideoEncoder?)MfH264HardwareEncoder.TryCreate(encW, encH, opts.TargetFps, opts.BitrateKbps, softwareOnly: true)
-                            ?? new JpegFallbackEncoder(encW, encH, quality: 72);
-                    }
-                    else
-                    {
-                        encoder = new JpegFallbackEncoder(encW, encH, quality: 72);
-                    }
+                    (encoder, nextCandidateIdx) = CreateEncoderFromCandidate(nextCandidateIdx, encW, encH, opts.TargetFps, opts.BitrateKbps);
                     _encoderBackend = encoder.BackendName;
                     _activeCodec = encoder.CodecId;
                     nv12Buf = encoder.NeedsNv12 ? (nv12Buf ?? new byte[encW * encH * 3 / 2]) : null;
+                    LogEmitted?.Invoke($"[Stream] 已切换编码器={_encoderBackend} (codec={_activeCodec})");
                     StatsUpdated?.Invoke(GetStats());
                 }
 
-                long nowMs = sw.ElapsedMilliseconds;
-                if (nowMs - statWindowStart >= 1000)
-                {
-                    _actualFps = statFrames * 1000.0 / Math.Max(1, nowMs - statWindowStart);
-                    statWindowStart = nowMs;
-                    statFrames = 0;
-                    StatsUpdated?.Invoke(GetStats());
-                }
-
-                WaitNextFrame(sw, ref nextFrameTick, frameIntervalTicks);
+                PublishStatsIfWindowElapsed(sw, ref statWindowStart, ref statFrames);
+                WaitNextFrame(sw, ref nextFrameTick, frameIntervalTicks, idle: false, ct);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -329,7 +395,25 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         }
     }
 
-    private static void WaitNextFrame(Stopwatch sw, ref long nextFrameTick, long intervalTicks)
+    private void PublishStatsIfWindowElapsed(Stopwatch sw, ref long statWindowStart, ref int statFrames)
+    {
+        long nowMs = sw.ElapsedMilliseconds;
+        if (nowMs - statWindowStart >= 1000)
+        {
+            _actualFps = statFrames * 1000.0 / Math.Max(1, nowMs - statWindowStart);
+            statWindowStart = nowMs;
+            statFrames = 0;
+            StatsUpdated?.Invoke(GetStats());
+        }
+    }
+
+    private void WaitSleepInterruptible(int ms, CancellationToken ct)
+    {
+        if (ms <= 0 || ct.IsCancellationRequested || _forceKeyFrameRequested) return;
+        try { _wakeEvent.WaitOne(ms); } catch (ObjectDisposedException) { }
+    }
+
+    private void WaitNextFrame(Stopwatch sw, ref long nextFrameTick, long intervalTicks, bool idle, CancellationToken ct)
     {
         nextFrameTick += intervalTicks;
         long remainingTicks = nextFrameTick - sw.ElapsedTicks;
@@ -339,8 +423,18 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
             return;
         }
         int sleepMs = (int)(remainingTicks * 1000 / Stopwatch.Frequency);
-        if (sleepMs > 1) Thread.Sleep(sleepMs - 1);
-        while (sw.ElapsedTicks < nextFrameTick) Thread.SpinWait(40);
+        if (idle)
+        {
+            if (sleepMs > 0 && !_forceKeyFrameRequested && !ct.IsCancellationRequested)
+                WaitSleepInterruptible(sleepMs, ct);
+            if (_forceKeyFrameRequested)
+                nextFrameTick = sw.ElapsedTicks;
+            return;
+        }
+        if (sleepMs > 1 && !_forceKeyFrameRequested && !ct.IsCancellationRequested)
+            WaitSleepInterruptible(sleepMs - 1, ct);
+        while (sw.ElapsedTicks < nextFrameTick && !_forceKeyFrameRequested && !ct.IsCancellationRequested)
+            Thread.SpinWait(40);
     }
 
     public static byte[] PackVideoFrame(byte flags, byte codec, ushort fps, ushort width, ushort height, uint seq, long tsUs, ReadOnlySpan<byte> payload)
@@ -406,10 +500,10 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         }
     }
 
-    private static IDesktopFrameCapturer CreateCapturer(ScreenStreamOptions opts)
+    private IDesktopFrameCapturer CreateCapturer(ScreenStreamOptions opts)
     {
         if (opts.Mode == "window" && opts.TargetHwnd != 0)
-            return new SingleWindowPrivacyCapturer((IntPtr)opts.TargetHwnd);
+            return CreateWindowCapturer((IntPtr)opts.TargetHwnd, onWgcFallback: reason => LogEmitted?.Invoke($"[Stream] WGC 单窗初始化回退：{reason}"));
         try
         {
             return new DxgiDesktopDuplicationCapturer();
@@ -420,15 +514,130 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         }
     }
 
-    internal static IMfVideoEncoder? TryCreateMediaFoundationEncoder(int width, int height, int fps, int bitrateKbps)
+    internal static IDesktopFrameCapturer CreateWindowCapturer(
+        IntPtr hwnd,
+        Func<IntPtr, IDesktopFrameCapturer?>? tryCreateWgc = null,
+        Func<IntPtr, IDesktopFrameCapturer>? createFallback = null,
+        Action<string>? onWgcFallback = null)
     {
         try
         {
-            var enc = MfH264HardwareEncoder.TryCreate(width, height, fps, bitrateKbps);
-            if (enc is not null) return enc;
+            IDesktopFrameCapturer? wgc;
+            string reason = string.Empty;
+            if (tryCreateWgc is not null)
+                wgc = tryCreateWgc(hwnd);
+            else
+                wgc = WgcWindowCapturer.TryCreate(hwnd, out reason);
+            if (wgc is not null) return wgc;
+            if (!string.IsNullOrWhiteSpace(reason))
+                onWgcFallback?.Invoke(reason);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            onWgcFallback?.Invoke(ex.Message);
+        }
+
+        return createFallback is not null ? createFallback(hwnd) : new SingleWindowPrivacyCapturer(hwnd);
+    }
+
+    private (IMfVideoEncoder Encoder, int NextCandidateIndex) CreateEncoderFromCandidate(
+        int startIndex, int width, int height, int fps, int bitrateKbps)
+    {
+        if (_encoderStepFactory is not null)
+            return _encoderStepFactory(startIndex, width, height, fps, bitrateKbps);
+
+        return SelectEncoderWithFallback(
+            DefaultCodecProbeOrder,
+            startIndex,
+            spec =>
+            {
+                try { return MfH264HardwareEncoder.TryCreateForSpec(spec, width, height, fps, bitrateKbps); }
+                catch { return null; }
+            },
+            () => new JpegFallbackEncoder(width, height, quality: 72));
+    }
+
+    internal static (IMfVideoEncoder Encoder, int NextCandidateIndex) SelectEncoderWithFallback(
+        IReadOnlyList<CodecProbeSpec> candidates,
+        int startIndex,
+        Func<CodecProbeSpec, IMfVideoEncoder?> tryCreate,
+        Func<IMfVideoEncoder> createJpegFallback)
+    {
+        int start = Math.Max(0, startIndex);
+        for (int i = start; i < candidates.Count; i++)
+        {
+            try
+            {
+                var enc = tryCreate(candidates[i]);
+                if (enc is not null)
+                    return (enc, i + 1);
+            }
+            catch { }
+        }
+        return (createJpegFallback(), candidates.Count);
+    }
+
+    internal static IMfVideoEncoder? TryCreateMediaFoundationEncoder(int width, int height, int fps, int bitrateKbps)
+    {
+        for (int i = 0; i < DefaultCodecProbeOrder.Count; i++)
+        {
+            try
+            {
+                var enc = MfH264HardwareEncoder.TryCreateForSpec(DefaultCodecProbeOrder[i], width, height, fps, bitrateKbps);
+                if (enc is not null) return enc;
+            }
+            catch { }
+        }
         return null;
+    }
+
+    /// <summary>
+    /// Exact BGRA frame change detector for 0 FPS idle skipping (with immediate keyframe wakeup).
+    /// </summary>
+    internal sealed class FrameChangeDetector
+    {
+        private byte[]? _previous;
+        private bool _hasBaseline;
+        private bool _keyFramePending;
+
+        public void Reset()
+        {
+            _hasBaseline = false;
+            _keyFramePending = false;
+            _previous = null;
+        }
+
+        public void RequestKeyFrame() => _keyFramePending = true;
+
+        public bool ShouldEmitFrame(ReadOnlySpan<byte> frameBgra, bool capturerReportedDirty, out bool isForcedKeyFrame)
+        {
+            isForcedKeyFrame = _keyFramePending;
+            if (!_hasBaseline || _previous is null || _previous.Length != frameBgra.Length)
+            {
+                _previous = frameBgra.ToArray();
+                _hasBaseline = true;
+                _keyFramePending = false;
+                isForcedKeyFrame = true;
+                return true;
+            }
+
+            if (_keyFramePending)
+            {
+                _keyFramePending = false;
+                if (capturerReportedDirty)
+                    frameBgra.CopyTo(_previous);
+                return true;
+            }
+
+            if (!capturerReportedDirty)
+                return false;
+
+            if (frameBgra.SequenceEqual(_previous))
+                return false;
+
+            frameBgra.CopyTo(_previous);
+            return true;
+        }
     }
 
     // ==================== Win32 Input Injection (Mouse / Keyboard / Unicode) ====================
@@ -561,11 +770,12 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         if (_disposed) return;
         _disposed = true;
         Stop();
+        try { _wakeEvent.Dispose(); } catch { }
     }
 
-    // ==================== Capturers: DXGI Desktop Duplication / Single-Window Privacy / GDI Fallback ====================
+    // ==================== Capturers: DXGI Desktop Duplication / WGC & Single-Window Privacy / GDI Fallback ====================
 
-    private interface IDesktopFrameCapturer : IDisposable
+    internal interface IDesktopFrameCapturer : IDisposable
     {
         string BackendName { get; }
         bool TryGetSourceSize(out int width, out int height);
@@ -693,6 +903,9 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
             IntPtr frameTex = IntPtr.Zero;
             try
             {
+                // Skip GPU->CPU readback when DXGI woke without a desktop image present (e.g. cursor-only event)
+                if (_hasFirstFrame && frameInfo.LastPresentTime == 0 && frameInfo.AccumulatedFrames == 0 && frameInfo.TotalMetadataBufferSize == 0)
+                    return true;
                 _hasFirstFrame = true;
                 changed = true;
                 if (ComQueryInterface(desktopRes, IID_ID3D11Texture2D, out frameTex) < 0) return false;
@@ -738,7 +951,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
     /// Single-window privacy capturer via DWM PrintWindow(PW_RENDERFULLCONTENT).
     /// Strictly isolates target window pixels so unrelated desktop windows/chats/passwords are never leaked.
     /// </summary>
-    private sealed class SingleWindowPrivacyCapturer : IDesktopFrameCapturer
+    internal sealed class SingleWindowPrivacyCapturer : IDesktopFrameCapturer
     {
         private readonly IntPtr _hwnd;
         private IntPtr _memDc;
@@ -855,7 +1068,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         }
     }
 
-    private static void ScaleBgraNearestOrBox(byte* src, int srcPitch, int srcW, int srcH, byte[] dstBgra, int dstW, int dstH)
+    internal static void ScaleBgraNearestOrBox(byte* src, int srcPitch, int srcW, int srcH, byte[] dstBgra, int dstW, int dstH)
     {
         fixed (byte* dst = dstBgra)
         {
@@ -935,52 +1148,60 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         private bool _disposed;
 
         public string BackendName { get; }
-        public byte CodecId => CodecH264;
+        public byte CodecId { get; }
         public bool NeedsNv12 => true;
 
-        private MfH264HardwareEncoder(IntPtr mft, IntPtr eventGen, IntPtr codecApi, bool isAsync, string name, int w, int h, int fps)
+        private MfH264HardwareEncoder(IntPtr mft, IntPtr eventGen, IntPtr codecApi, bool isAsync, byte codecId, string name, int w, int h, int fps)
         {
             _mft = mft; _eventGen = eventGen; _codecApi = codecApi; _isAsync = isAsync;
-            BackendName = name; _width = w; _height = h; _fps = fps;
+            CodecId = codecId; BackendName = name; _width = w; _height = h; _fps = fps;
             _frameDurationHns = 10_000_000L / Math.Max(1, fps);
             _mfStarted = true;
         }
 
         public static MfH264HardwareEncoder? TryCreate(int width, int height, int fps, int bitrateKbps, bool softwareOnly = false)
         {
+            CodecProbeSpec[] specs = softwareOnly
+                ? [new(CodecH264, MFVideoFormat_H264, "H.264", HardwareOnly: false, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, 66u)]
+                : [
+                    new(CodecH264, MFVideoFormat_H264, "H.264", HardwareOnly: true, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, 66u),
+                    new(CodecH264, MFVideoFormat_H264, "H.264", HardwareOnly: false, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, 66u)
+                ];
+            foreach (var spec in specs)
+            {
+                var enc = TryCreateForSpec(spec, width, height, fps, bitrateKbps);
+                if (enc is not null) return enc;
+            }
+            return null;
+        }
+
+        public static MfH264HardwareEncoder? TryCreateForSpec(CodecProbeSpec spec, int width, int height, int fps, int bitrateKbps)
+        {
             if (MFStartup(0x00020070, 1 /*MFSTARTUP_LITE*/) < 0) return null;
             bool started = true;
 
-            // Prefer Hardware H.264 MFT (NVENC / QSV / AMF), fallback to Sync/Async MS H.264 MFT
-            uint[] flagPasses = softwareOnly
-                ? [MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER]
-                : [
-                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
-                ];
-
-            foreach (uint flags in flagPasses)
+            try
             {
                 var inputInfo = new MFT_REGISTER_TYPE_INFO { guidMajorType = MFMediaType_Video, guidSubtype = MFVideoFormat_NV12 };
-                var outputInfo = new MFT_REGISTER_TYPE_INFO { guidMajorType = MFMediaType_Video, guidSubtype = MFVideoFormat_H264 };
+                var outputInfo = new MFT_REGISTER_TYPE_INFO { guidMajorType = MFMediaType_Video, guidSubtype = spec.OutputSubtype };
                 IntPtr* activates = null;
                 uint count = 0;
-                if (MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, &inputInfo, &outputInfo, &activates, &count) < 0 || count == 0 || activates == null)
-                    continue;
+                if (MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, spec.EnumFlags, &inputInfo, &outputInfo, &activates, &count) < 0 || count == 0 || activates == null)
+                    return null;
 
                 try
                 {
                     for (uint i = 0; i < count; i++)
                     {
                         var act = activates[i];
-                        var name = ReadFriendlyName(act) ?? ((flags & MFT_ENUM_FLAG_HARDWARE) != 0 ? "Media Foundation HW H.264" : "Media Foundation H.264");
+                        var name = FormatBackendName(ReadFriendlyName(act), spec);
                         // IMFActivate::ActivateObject (vtable index 33)
                         IntPtr mftObj = IntPtr.Zero;
                         var iid = IID_IMFTransform;
                         if (((delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)(*(void***)act)[33])(act, &iid, &mftObj) < 0 || mftObj == IntPtr.Zero)
                             continue;
 
-                        var enc = TryConfigureMft(mftObj, name, width, height, fps, bitrateKbps);
+                        var enc = TryConfigureMft(mftObj, spec, name, width, height, fps, bitrateKbps);
                         if (enc is not null)
                         {
                             started = false; // ownership transferred
@@ -994,13 +1215,26 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                     for (uint i = 0; i < count; i++) ComRelease(activates[i]);
                     CoTaskMemFree((IntPtr)activates);
                 }
+                return null;
             }
-
-            if (started) MFShutdown();
-            return null;
+            finally
+            {
+                if (started) MFShutdown();
+            }
         }
 
-        private static MfH264HardwareEncoder? TryConfigureMft(IntPtr mft, string name, int w, int h, int fps, int bitrateKbps)
+        internal static string FormatBackendName(string? friendlyName, CodecProbeSpec spec)
+        {
+            if (string.IsNullOrWhiteSpace(friendlyName))
+                return spec.HardwareOnly ? $"Media Foundation HW {spec.CodecLabel}" : $"Media Foundation {spec.CodecLabel}";
+            var trimmed = friendlyName.Trim();
+            bool hasTag = trimmed.Contains(spec.CodecLabel, StringComparison.OrdinalIgnoreCase)
+                || (spec.CodecId == CodecH264 && trimmed.Contains("H264", StringComparison.OrdinalIgnoreCase))
+                || (spec.CodecId == CodecHevc && trimmed.Contains("H.265", StringComparison.OrdinalIgnoreCase));
+            return hasTag ? trimmed : $"{trimmed} ({spec.CodecLabel})";
+        }
+
+        private static MfH264HardwareEncoder? TryConfigureMft(IntPtr mft, CodecProbeSpec spec, string name, int w, int h, int fps, int bitrateKbps)
         {
             IntPtr attrs = IntPtr.Zero, outType = IntPtr.Zero, inType = IntPtr.Zero, eventGen = IntPtr.Zero, codecApi = IntPtr.Zero;
             try
@@ -1029,20 +1263,32 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                     SetCodecApiUInt32(codecApi, CODECAPI_AVEncMPVGOPSize, (uint)Math.Max(15, fps * 2));
                 }
 
-                // Configure Output Media Type (H.264 Baseline, zero B-frames for instant MediaCodec decode)
+                // Configure Output Media Type (AV1 / HEVC / H.264)
                 if (MFCreateMediaType(out outType) < 0) return null;
                 SetAttrGuid(outType, MF_MT_MAJOR_TYPE, MFMediaType_Video);
-                SetAttrGuid(outType, MF_MT_SUBTYPE, MFVideoFormat_H264);
+                SetAttrGuid(outType, MF_MT_SUBTYPE, spec.OutputSubtype);
                 SetAttrUInt32(outType, MF_MT_AVG_BITRATE, (uint)(bitrateKbps * 1000));
                 SetAttrUInt32(outType, MF_MT_INTERLACE_MODE, 2 /*Progressive*/);
                 SetAttrUInt64(outType, MF_MT_FRAME_SIZE, ((ulong)(uint)w << 32) | (uint)h);
                 SetAttrUInt64(outType, MF_MT_FRAME_RATE, ((ulong)(uint)fps << 32) | 1u);
                 SetAttrUInt64(outType, MF_MT_PIXEL_ASPECT_RATIO, (1UL << 32) | 1UL);
-                SetAttrUInt32(outType, MF_MT_MPEG2_PROFILE, 66 /*eAVEncH264VProfile_Base*/);
+                if (spec.Mpeg2Profile is { } profile)
+                    SetAttrUInt32(outType, MF_MT_MPEG2_PROFILE, profile);
 
                 // IMFTransform::SetOutputType (vtable index 16)
                 if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)(*(void***)mft)[16])(mft, 0, outType, 0) < 0)
-                    return null;
+                {
+                    if (spec.CodecId == CodecHevc && spec.Mpeg2Profile is null)
+                    {
+                        SetAttrUInt32(outType, MF_MT_MPEG2_PROFILE, 1u /*eAVEncH265VProfile_Main_420_8*/);
+                        if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)(*(void***)mft)[16])(mft, 0, outType, 0) < 0)
+                            return null;
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                }
 
                 // Configure Input Media Type (NV12)
                 if (MFCreateMediaType(out inType) < 0) return null;
@@ -1061,16 +1307,19 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                 ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int>)(*(void***)mft)[23])(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, IntPtr.Zero);
                 ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, int>)(*(void***)mft)[23])(mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, IntPtr.Zero);
 
-                return new MfH264HardwareEncoder(mft, eventGen, codecApi, isAsync, name, w, h, fps);
+                var created = new MfH264HardwareEncoder(mft, eventGen, codecApi, isAsync, spec.CodecId, name, w, h, fps);
+                eventGen = IntPtr.Zero;
+                codecApi = IntPtr.Zero;
+                return created;
             }
             catch
             {
-                ComRelease(codecApi);
-                ComRelease(eventGen);
                 return null;
             }
             finally
             {
+                ComRelease(codecApi);
+                ComRelease(eventGen);
                 ComRelease(inType);
                 ComRelease(outType);
                 ComRelease(attrs);
@@ -1272,7 +1521,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                 {
                     var result = new byte[curLen];
                     Marshal.Copy((IntPtr)ptr, result, 0, (int)curLen);
-                    if (!isKeyFrame) isKeyFrame = ContainsH264IdrOrSps(result);
+                    if (!isKeyFrame) isKeyFrame = IsEncodedKeyFrame(CodecId, result);
                     return result;
                 }
                 finally { ((delegate* unmanaged[Stdcall]<IntPtr, int>)(*(void***)contiguous)[4])(contiguous); }
@@ -1283,6 +1532,15 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                 ComRelease(sample);
             }
         }
+
+        private static bool IsEncodedKeyFrame(byte codecId, ReadOnlySpan<byte> data) => codecId switch
+        {
+            CodecH264 => ContainsH264IdrOrSps(data),
+            CodecHevc => ContainsHevcKeyOrParamSet(data),
+            CodecAv1 => ContainsAv1SequenceHeader(data),
+            CodecJpeg => true,
+            _ => false
+        };
 
         private static bool ContainsH264IdrOrSps(ReadOnlySpan<byte> data)
         {
@@ -1297,6 +1555,56 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
                         if (nalType is 5 or 7) return true;
                     }
                 }
+            }
+            return false;
+        }
+
+        private static bool ContainsHevcKeyOrParamSet(ReadOnlySpan<byte> data)
+        {
+            for (int i = 0; i < data.Length - 4; i++)
+            {
+                if (data[i] == 0 && data[i + 1] == 0)
+                {
+                    int nalIdx = data[i + 2] == 1 ? i + 3 : (data[i + 2] == 0 && data[i + 3] == 1 ? i + 4 : -1);
+                    if (nalIdx >= 0 && nalIdx < data.Length)
+                    {
+                        int nalType = (data[nalIdx] >> 1) & 0x3F;
+                        if (nalType is 19 or 20 or 21 or 32 or 33) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool ContainsAv1SequenceHeader(ReadOnlySpan<byte> data)
+        {
+            int pos = 0;
+            while (pos < data.Length)
+            {
+                byte hdr = data[pos++];
+                if ((hdr & 0x80) != 0) break; // obu_forbidden_bit must be 0
+                int obuType = (hdr >> 3) & 0x0F;
+                if (obuType == 1 /*OBU_SEQUENCE_HEADER*/) return true;
+                bool hasExt = (hdr & 0x04) != 0;
+                bool hasSize = (hdr & 0x02) != 0;
+                if (hasExt)
+                {
+                    if (pos >= data.Length) break;
+                    pos++;
+                }
+                if (!hasSize) break;
+                ulong size = 0;
+                int shift = 0;
+                bool valid = false;
+                while (pos < data.Length && shift <= 56)
+                {
+                    byte b = data[pos++];
+                    size |= (ulong)(b & 0x7F) << shift;
+                    if ((b & 0x80) == 0) { valid = true; break; }
+                    shift += 7;
+                }
+                if (!valid || size > (ulong)(data.Length - pos)) break;
+                pos += (int)size;
             }
             return false;
         }
@@ -1394,7 +1702,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
 
     // ==================== COM & Win32 Interop Structs & Imports ====================
 
-    private static int ComQueryInterface(IntPtr unk, Guid iid, out IntPtr result)
+    internal static int ComQueryInterface(IntPtr unk, Guid iid, out IntPtr result)
     {
         result = IntPtr.Zero;
         if (unk == IntPtr.Zero) return -1;
@@ -1404,7 +1712,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
         return hr;
     }
 
-    private static void ComRelease(IntPtr unk)
+    internal static void ComRelease(IntPtr unk)
     {
         if (unk != IntPtr.Zero) ((delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(void***)unk)[2])(unk);
     }

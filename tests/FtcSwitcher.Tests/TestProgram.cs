@@ -56,6 +56,7 @@ internal static class TestProgram
         if (args is ["--render-v5-proof",_,..]) return PerformanceProofs.Run(args);
         if (args is ["--test-p0"]) return P0FoundationTests.RunCli();
         if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
+        if (args is ["--test-stream-sr1"]) return StreamHostSr1Tests.RunCli();
         if (args is ["--bench-live-ram"]) return True3DUpgradeTests.RunLiveOrbMemoryProfile();
         if (args is ["--test-performance"])
         {
