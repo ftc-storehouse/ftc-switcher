@@ -29,7 +29,10 @@ internal sealed class CloudSyncForm : ModernFormBase
     private readonly Panel[] _tabPages = new Panel[4];
     private readonly Button[] _tabButtons = new Button[4];
 
-    // Tab 0: Account, Sync, Startup, E2E Passphrase, Notion
+    // Tab 0: Account / Backend, Sync, Startup, E2E Passphrase (SR-0), Notion
+    private readonly ComboBox _backendCombo = new();
+    private readonly Button _backendConfigBtn;
+    private readonly Button _backendTestBtn;
     private readonly Label _accountStatusLbl = new();
     private readonly Label _oauthHintLbl = new();
     private readonly Button _googleSignInBtn;
@@ -45,7 +48,12 @@ internal sealed class CloudSyncForm : ModernFormBase
     private readonly Button _relaunchAdminBtn;
     private readonly Label _e2eStatusLbl = new();
     private readonly TextBox _passphraseBox = new();
+    private readonly TextBox _secretKeyBox = new();
+    private readonly CheckBox _require2SkdCheck = new();
+    private readonly CheckBox _encryptPathsCheck = new();
     private readonly Button _passphraseApplyBtn;
+    private readonly Button _rotatePassphraseBtn;
+    private readonly Button _migrateLegacyBtn;
     private readonly Button _passphraseDisableBtn;
     private readonly CheckBox _notionEnabledCheck = new();
     private readonly TextBox _notionTokenBox = new();
@@ -105,8 +113,10 @@ internal sealed class CloudSyncForm : ModernFormBase
         DragHeaderHeight = 60;
         Font = UiPaintCache.PixelFont(12.2, false, DeviceDpi);
         Text = "FTC Switcher · 云同步与我的记忆中心";
-        ClientSize = new Size(S(900), S(690));
+        ClientSize = new Size(S(920), S(730));
 
+        _backendConfigBtn = MakeFlatButton("⚙ 配置后端", true, Palette.AccentAntigravity);
+        _backendTestBtn = MakeFlatButton("✦ 测试连接");
         _googleSignInBtn = MakeFlatButton("🔑 登录 Google 账号", true, Palette.AccentAntigravity);
         _oauthConfigBtn = MakeFlatButton("⚙ 配置 OAuth 客户端");
         _googleSignOutBtn = MakeFlatButton("退出登录", danger: true);
@@ -114,8 +124,10 @@ internal sealed class CloudSyncForm : ModernFormBase
         _pushOnlyBtn = MakeFlatButton("↑ 推送上云");
         _pullOnlyBtn = MakeFlatButton("↓ 从云端拉取");
         _relaunchAdminBtn = MakeFlatButton("🛡 以管理员身份重启");
-        _passphraseApplyBtn = MakeFlatButton("🔒 启用 / 解锁", true, Palette.AccentAccount);
-        _passphraseDisableBtn = MakeFlatButton("关闭加密");
+        _passphraseApplyBtn = MakeFlatButton("🔒 启用/解锁", true, Palette.AccentAccount);
+        _rotatePassphraseBtn = MakeFlatButton("↻ 改主密码");
+        _migrateLegacyBtn = MakeFlatButton("⬆ 迁移旧版");
+        _passphraseDisableBtn = MakeFlatButton("清除密钥");
         _notionTestBtn = MakeFlatButton("✦ 测试并初始化记忆库");
         _notionSaveBtn = MakeFlatButton("✓ 保存 Notion 配置", true, Palette.AccentAntigravity);
 
@@ -148,7 +160,7 @@ internal sealed class CloudSyncForm : ModernFormBase
     {
         Controls.Add(CreateModernHeader(
             "云同步与「关于我的记忆」中心",
-            "Google Drive 独立账号全量增量同步（Skill / MCP / 个人记忆 / 已登录 Codex & 反重力账号）· 可选 Notion 镜像 · 管理员零延迟秒启",
+            "Google Drive / WebDAV / S3 (R2) 多后端增量同步 · Argon2id 2SKD + DEK 强制凭据加密 · ETag 乐观锁防覆盖",
             Palette.AccentAntigravity,
             heightDip: 60));
 
@@ -205,28 +217,38 @@ internal sealed class CloudSyncForm : ModernFormBase
         int halfW = (w - S(14)) / 2;
         int y = 0;
 
-        // Card 1 (Left-Top): Google Account & OAuth
-        var accCard = MakeCardPanel(0, y, halfW, S(148));
+        // Card 1 (Left-Top): Multi-Backend Storage (Google Drive / WebDAV / S3 / R2)
+        var accCard = MakeCardPanel(0, y, halfW, S(156));
         page.Controls.Add(accCard);
-        int cy = S(10), cx = S(12), cw = halfW - S(24);
-        accCard.Controls.Add(SecLbl("1. 独立 Google 云同步账号（drive.file 最小权限）", cx, cy)); cy += S(22);
-        _accountStatusLbl.Bounds = new Rectangle(cx, cy, cw, S(36));
+        int cy = S(8), cx = S(12), cw = halfW - S(24);
+        accCard.Controls.Add(SecLbl("1. 云存储后端（Google Drive / WebDAV / S3 / R2）", cx, cy)); cy += S(22);
+
+        _backendCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+        _backendCombo.Items.AddRange(["Google Drive (OAuth)", "WebDAV (坚果云 / AList / NAS)", "S3 兼容 / Cloudflare R2"]);
+        _backendCombo.Bounds = new Rectangle(cx, cy, cw - S(186), S(26));
+        _backendCombo.SelectedIndexChanged += (_, _) => HandleBackendSelectionChanged();
+        accCard.Controls.Add(_backendCombo);
+        PlaceBtnIn(accCard, _backendConfigBtn, cx + cw - S(180), cy, S(92), S(26), HandleConfigureSelectedBackend);
+        PlaceBtnIn(accCard, _backendTestBtn, cx + cw - S(82), cy, S(82), S(26), () => _ = HandleTestBackendConnectionAsync());
+        cy += S(32);
+
+        _accountStatusLbl.Bounds = new Rectangle(cx, cy, cw, S(34));
         _accountStatusLbl.ForeColor = Palette.TextPrimary;
-        accCard.Controls.Add(_accountStatusLbl); cy += S(38);
+        accCard.Controls.Add(_accountStatusLbl); cy += S(34);
 
-        _oauthHintLbl.Bounds = new Rectangle(cx, cy, cw, S(28));
+        _oauthHintLbl.Bounds = new Rectangle(cx, cy, cw, S(22));
         _oauthHintLbl.ForeColor = Palette.TextSecondary;
-        _oauthHintLbl.Font = UiPaintCache.PixelFont(11, false, DeviceDpi);
-        accCard.Controls.Add(_oauthHintLbl); cy += S(34);
+        _oauthHintLbl.Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi);
+        accCard.Controls.Add(_oauthHintLbl); cy += S(24);
 
-        PlaceBtnIn(accCard, _googleSignInBtn, cx, cy, S(146), S(30), () => _ = HandleGoogleSignInAsync());
-        PlaceBtnIn(accCard, _oauthConfigBtn, cx + S(154), cy, S(132), S(30), ShowOAuthClientConfigDialog);
-        PlaceBtnIn(accCard, _googleSignOutBtn, cx + cw - S(82), cy, S(82), S(30), () => _ = HandleGoogleSignOutAsync());
+        PlaceBtnIn(accCard, _googleSignInBtn, cx, cy, S(146), S(28), () => _ = HandleGoogleSignInAsync());
+        PlaceBtnIn(accCard, _oauthConfigBtn, cx + S(152), cy, S(132), S(28), ShowOAuthClientConfigDialog);
+        PlaceBtnIn(accCard, _googleSignOutBtn, cx + cw - S(82), cy, S(82), S(28), () => _ = HandleGoogleSignOutAsync());
 
         // Card 2 (Right-Top): Sync Actions & Elevated Zero-Delay Startup
-        var syncCard = MakeCardPanel(halfW + S(14), y, w - halfW - S(14), S(148));
+        var syncCard = MakeCardPanel(halfW + S(14), y, w - halfW - S(14), S(156));
         page.Controls.Add(syncCard);
-        int rx = S(12), ry = S(10), rw = syncCard.Width - S(24);
+        int rx = S(12), ry = S(8), rw = syncCard.Width - S(24);
         syncCard.Controls.Add(SecLbl("2. 双向同步与管理员零延迟开机秒启", rx, ry)); ry += S(24);
 
         PlaceBtnIn(syncCard, _syncNowBtn, rx, ry, S(138), S(32), () => _ = RunSyncUiAsync(CloudSyncDirection.Auto));
@@ -273,56 +295,80 @@ internal sealed class CloudSyncForm : ModernFormBase
         syncCard.Controls.Add(_privilegeStatusLbl);
         PlaceBtnIn(syncCard, _relaunchAdminBtn, rx + rw - S(124), ry - S(4), S(124), S(24), HandleRelaunchAdmin);
 
-        y += S(158);
+        y += S(164);
 
-        // Card 3 (Left-Middle): Optional E2E Passphrase for MCP Secrets
-        var e2eCard = MakeCardPanel(0, y, halfW, S(136));
+        // Card 3 (Left-Middle): SR-0 Mandatory Credential E2E Encryption (Argon2id + 2SKD + DEK + Encrypted Paths)
+        var e2eCard = MakeCardPanel(0, y, halfW, S(182));
         page.Controls.Add(e2eCard);
-        cy = S(10);
-        e2eCard.Controls.Add(SecLbl("3. 账号凭证与 MCP 密钥端到端加密（可选 AES-256-GCM）", cx, cy)); cy += S(22);
-        _e2eStatusLbl.Bounds = new Rectangle(cx, cy, cw, S(34));
+        cy = S(8);
+        e2eCard.Controls.Add(SecLbl("3. 账号/OAuth/MCP 强制端到端加密（Argon2id + 2SKD + DEK）", cx, cy)); cy += S(20);
+        _e2eStatusLbl.Bounds = new Rectangle(cx, cy, cw, S(30));
         _e2eStatusLbl.ForeColor = Palette.TextSecondary;
-        e2eCard.Controls.Add(_e2eStatusLbl); cy += S(36);
+        _e2eStatusLbl.Font = UiPaintCache.PixelFont(10.8, false, DeviceDpi);
+        e2eCard.Controls.Add(_e2eStatusLbl); cy += S(32);
 
         _passphraseBox.UseSystemPasswordChar = true;
-        _passphraseBox.PlaceholderText = "输入同步主密码（至少 6 位；新电脑首次同步输入一次即可解锁）";
-        var ppWrap = WrapRoundedInput(_passphraseBox, 7, new Padding(8, 5, 8, 5));
-        ppWrap.SetBounds(cx, cy, cw, S(28));
-        e2eCard.Controls.Add(ppWrap); cy += S(34);
+        _passphraseBox.PlaceholderText = $"输入主密码（至少 {CloudSyncCrypto.MinPassphraseLength} 位；账号/OAuth/MCP 禁止明文上传）";
+        var ppWrap = WrapRoundedInput(_passphraseBox, 7, new Padding(8, 4, 8, 4));
+        ppWrap.SetBounds(cx, cy, cw, S(26));
+        e2eCard.Controls.Add(ppWrap); cy += S(30);
 
-        PlaceBtnIn(e2eCard, _passphraseApplyBtn, cx, cy, S(134), S(28), () => _ = HandleEnableOrUnlockPassphraseAsync());
-        PlaceBtnIn(e2eCard, _passphraseDisableBtn, cx + S(142), cy, S(96), S(28), HandleDisablePassphrase);
+        _secretKeyBox.PlaceholderText = "2SKD 128-bit Secret Key（FTC2-XXXX-...；新建留空自动生成）";
+        var skWrap = WrapRoundedInput(_secretKeyBox, 7, new Padding(8, 4, 8, 4));
+        skWrap.SetBounds(cx, cy, cw, S(26));
+        e2eCard.Controls.Add(skWrap); cy += S(30);
+
+        _require2SkdCheck.Text = "启用 2SKD 双密钥（Secret Key）";
+        _require2SkdCheck.AutoSize = true;
+        _require2SkdCheck.ForeColor = Palette.TextSecondary;
+        _require2SkdCheck.Location = new Point(cx, cy);
+        e2eCard.Controls.Add(_require2SkdCheck);
+
+        _encryptPathsCheck.Text = "文件名/目录密文封装";
+        _encryptPathsCheck.AutoSize = true;
+        _encryptPathsCheck.ForeColor = Palette.TextSecondary;
+        _encryptPathsCheck.Location = new Point(cx + S(206), cy);
+        e2eCard.Controls.Add(_encryptPathsCheck);
+        cy += S(24);
+
+        int btnGap = S(6);
+        int b1W = S(104), b2W = S(96), b3W = S(96);
+        int b4W = Math.Max(S(74), cw - b1W - b2W - b3W - btnGap * 3);
+        PlaceBtnIn(e2eCard, _passphraseApplyBtn, cx, cy, b1W, S(28), () => _ = HandleEnableOrUnlockPassphraseAsync());
+        PlaceBtnIn(e2eCard, _rotatePassphraseBtn, cx + b1W + btnGap, cy, b2W, S(28), () => _ = HandleRotateMasterPassphraseAsync());
+        PlaceBtnIn(e2eCard, _migrateLegacyBtn, cx + b1W + b2W + btnGap * 2, cy, b3W, S(28), () => _ = HandleMigrateLegacyVaultAsync());
+        PlaceBtnIn(e2eCard, _passphraseDisableBtn, cx + b1W + b2W + b3W + btnGap * 3, cy, b4W, S(28), HandleDisablePassphrase);
 
         // Card 4 (Right-Middle): Optional Notion Bidirectional Memory Mirror
-        var notionCard = MakeCardPanel(halfW + S(14), y, w - halfW - S(14), S(136));
+        var notionCard = MakeCardPanel(halfW + S(14), y, w - halfW - S(14), S(182));
         page.Controls.Add(notionCard);
         ry = S(10);
-        notionCard.Controls.Add(SecLbl("4. 可选：Notion 双向镜像「关于我的记忆」", rx, ry)); ry += S(22);
+        notionCard.Controls.Add(SecLbl("4. 可选：Notion 双向镜像「关于我的记忆」", rx, ry)); ry += S(24);
 
         _notionEnabledCheck.Text = "启用 Notion 个人记忆双向同步（手机随时改，开机自动合并注入）";
         _notionEnabledCheck.AutoSize = true; _notionEnabledCheck.ForeColor = Palette.TextSecondary;
         _notionEnabledCheck.Location = new Point(rx, ry);
-        notionCard.Controls.Add(_notionEnabledCheck); ry += S(24);
+        notionCard.Controls.Add(_notionEnabledCheck); ry += S(28);
 
         _notionTokenBox.UseSystemPasswordChar = true;
         _notionTokenBox.PlaceholderText = "Notion Internal Integration Token (ntn_... / secret_...)";
         var ntWrap = WrapRoundedInput(_notionTokenBox, 7, new Padding(8, 4, 8, 4));
-        ntWrap.SetBounds(rx, ry, (rw - S(8)) / 2, S(26));
-        notionCard.Controls.Add(ntWrap);
+        ntWrap.SetBounds(rx, ry, rw, S(26));
+        notionCard.Controls.Add(ntWrap); ry += S(34);
 
         _notionPageBox.PlaceholderText = "Notion 父页面链接或 Database ID";
         var npWrap = WrapRoundedInput(_notionPageBox, 7, new Padding(8, 4, 8, 4));
-        npWrap.SetBounds(rx + (rw - S(8)) / 2 + S(8), ry, rw - (rw - S(8)) / 2 - S(8), S(26));
+        npWrap.SetBounds(rx, ry, rw, S(26));
         notionCard.Controls.Add(npWrap);
-        ry += S(34);
+        ry += S(38);
 
         PlaceBtnIn(notionCard, _notionTestBtn, rx, ry, S(168), S(28), () => _ = HandleTestNotionAsync());
         PlaceBtnIn(notionCard, _notionSaveBtn, rx + S(176), ry, S(138), S(28), HandleSaveNotionConfig);
 
-        y += S(146);
+        y += S(190);
 
         // Bottom: Live Sync Progress & Log
-        page.Controls.Add(SecLbl("实时同步状态与日志（自动过滤超大依赖与二进制，绝不覆盖冲突旧版）", 0, y)); y += S(20);
+        page.Controls.Add(SecLbl("实时同步状态与日志（强制凭据加密 · ETag 乐观锁防覆盖 · 自动过滤超大依赖与二进制）", 0, y)); y += S(20);
         _syncLogBox.Multiline = true;
         _syncLogBox.ReadOnly = true;
         _syncLogBox.ScrollBars = ScrollBars.Vertical;
@@ -551,27 +597,64 @@ internal sealed class CloudSyncForm : ModernFormBase
         _suppressUiEvents = true;
         try
         {
-            var acc = GoogleCloudAuthService.LoadAccount(_appDataOverride);
-            var oauthCfg = GoogleCloudAuthService.LoadOAuthClientConfig(_appDataOverride);
+            _backendCombo.SelectedIndex = Math.Clamp((int)_config.StorageBackend, 0, 2);
+            bool isGoogle = _config.StorageBackend == CloudStorageBackendKind.GoogleDrive;
+            _googleSignInBtn.Visible = isGoogle;
+            _oauthConfigBtn.Visible = isGoogle;
+            _googleSignOutBtn.Visible = isGoogle;
 
-            if (acc is not null)
+            if (isGoogle)
             {
-                _accountStatusLbl.Text = $"✓ 已登录：{acc.Email}{(string.IsNullOrWhiteSpace(acc.DisplayName) ? "" : $" ({acc.DisplayName})")}\n云端目录：Google Drive / {GoogleDriveSyncProvider.DefaultRootFolderName}";
-                _accountStatusLbl.ForeColor = Palette.HealthyDot;
-                _googleSignInBtn.Text = "↻ 重新授权 / 换号";
-                _googleSignOutBtn.Enabled = true;
+                var acc = GoogleCloudAuthService.LoadAccount(_appDataOverride);
+                var oauthCfg = GoogleCloudAuthService.LoadOAuthClientConfig(_appDataOverride);
+
+                if (acc is not null)
+                {
+                    _accountStatusLbl.Text = $"✓ 已登录：{acc.Email}{(string.IsNullOrWhiteSpace(acc.DisplayName) ? "" : $" ({acc.DisplayName})")}\n云端目录：Google Drive / {GoogleDriveSyncProvider.DefaultRootFolderName}";
+                    _accountStatusLbl.ForeColor = Palette.HealthyDot;
+                    _googleSignInBtn.Text = "↻ 重新授权 / 换号";
+                    _googleSignOutBtn.Enabled = true;
+                }
+                else
+                {
+                    _accountStatusLbl.Text = "未登录 Google 云同步账号（或上方切换 WebDAV / S3 R2 免 OAuth 同步）";
+                    _accountStatusLbl.ForeColor = Palette.TextSecondary;
+                    _googleSignInBtn.Text = "🔑 登录 Google 账号";
+                    _googleSignOutBtn.Enabled = false;
+                }
+
+                _oauthHintLbl.Text = oauthCfg is { IsValid: true }
+                    ? $"OAuth 客户端已就绪（{oauthCfg.ClientId[..Math.Min(18, oauthCfg.ClientId.Length)]}… · drive.file）"
+                    : "首次使用需先点击「配置 OAuth 客户端」填入个人免费 Desktop OAuth Client ID";
+            }
+            else if (_config.StorageBackend == CloudStorageBackendKind.WebDav)
+            {
+                if (_config.WebDav.IsConfigured)
+                {
+                    _accountStatusLbl.Text = $"✓ WebDAV 已配置：{_config.WebDav.EndpointUrl}\n目录：/{_config.WebDav.RootFolder}（账号：{(string.IsNullOrWhiteSpace(_config.WebDav.Username) ? "匿名" : _config.WebDav.Username)}）";
+                    _accountStatusLbl.ForeColor = Palette.HealthyDot;
+                }
+                else
+                {
+                    _accountStatusLbl.Text = "尚未配置 WebDAV 参数（支持坚果云 / AList / 群晖 / Nextcloud，0 OAuth）";
+                    _accountStatusLbl.ForeColor = Palette.TextSecondary;
+                }
+                _oauthHintLbl.Text = "点击上方「⚙ 配置后端」填写地址与密码（本地 DPAPI 加密保存）并「✦ 测试连接」";
             }
             else
             {
-                _accountStatusLbl.Text = "未登录 Google 云同步账号\n（此账号与 Antigravity / Codex 工作号完全独立，切工作号不会掉同步）";
-                _accountStatusLbl.ForeColor = Palette.TextSecondary;
-                _googleSignInBtn.Text = "🔑 登录 Google 账号";
-                _googleSignOutBtn.Enabled = false;
+                if (_config.S3.IsConfigured)
+                {
+                    _accountStatusLbl.Text = $"✓ S3 / R2 已配置：{_config.S3.EndpointUrl}\nBucket：{_config.S3.Bucket} · Prefix：{_config.S3.Prefix} · Region：{_config.S3.Region}";
+                    _accountStatusLbl.ForeColor = Palette.HealthyDot;
+                }
+                else
+                {
+                    _accountStatusLbl.Text = "尚未配置 S3 / Cloudflare R2 参数（免费 10 GB、AWS SigV4、支持 If-Match 乐观锁）";
+                    _accountStatusLbl.ForeColor = Palette.TextSecondary;
+                }
+                _oauthHintLbl.Text = "点击上方「⚙ 配置后端」填写 Endpoint / Bucket / AK / SK（本地 DPAPI 加密保存）";
             }
-
-            _oauthHintLbl.Text = oauthCfg is { IsValid: true }
-                ? $"OAuth 客户端已就绪（{oauthCfg.ClientId[..Math.Min(18, oauthCfg.ClientId.Length)]}… · 非敏感权限 drive.file）"
-                : "首次使用需先点击「配置 OAuth 客户端」填入个人免费 Desktop OAuth Client ID";
 
             _autoStartupSyncCheck.Checked = _config.AutoSyncOnStartup;
             var startupStatus = StartupElevationService.QueryStatus();
@@ -593,20 +676,36 @@ internal sealed class CloudSyncForm : ModernFormBase
                 _relaunchAdminBtn.Text = "🛡 管理员重启";
             }
 
-            if (_config.EncryptMcpSecrets && CloudSyncCrypto.TryGetCachedPassphraseKey(_config, out _))
+            if (_config.EncryptMcpSecrets && CloudSyncCrypto.TryGetCachedVaultKeys(_config, out _, out _, out var vaultVer, out _))
             {
-                _e2eStatusLbl.Text = "🔒 已启用 AES-256-GCM 端到端加密（本机 DPAPI 已记住密钥，开机免输密码）";
-                _e2eStatusLbl.ForeColor = Palette.HealthyDot;
+                if (vaultVer == CloudSyncCrypto.FormatVersionV2)
+                {
+                    var kdfDesc = _config.RequireSecretKey ? "Argon2id-2SKD" : "Argon2id";
+                    var pathDesc = _config.EncryptRemotePaths ? " · 密文路径" : "";
+                    _e2eStatusLbl.Text = $"🔒 SR-0 v2 已解锁（{kdfDesc} + 每对象 DEK{pathDesc} · 本机 DPAPI 缓存）";
+                    _e2eStatusLbl.ForeColor = Palette.HealthyDot;
+                }
+                else
+                {
+                    _e2eStatusLbl.Text = "⚠ 旧版 PBKDF2-SHA256 只读解密模式：可拉取旧密文，上传凭据请先点击「⬆ 迁移旧版」";
+                    _e2eStatusLbl.ForeColor = Palette.WarningDot;
+                }
+                _require2SkdCheck.Checked = _config.RequireSecretKey;
+                _encryptPathsCheck.Checked = _config.EncryptRemotePaths;
             }
             else if (_config.EncryptMcpSecrets)
             {
-                _e2eStatusLbl.Text = "⚠ 已开启加密但本机尚未解锁，请输入同步主密码解锁后即可同步 MCP";
+                _e2eStatusLbl.Text = "⚠ 已开启加密但本机尚未解锁，请输入主密码（及 Secret Key）点击「🔒 启用/解锁」";
                 _e2eStatusLbl.ForeColor = Palette.WarningDot;
+                _require2SkdCheck.Checked = _config.RequireSecretKey;
+                _encryptPathsCheck.Checked = _config.EncryptRemotePaths;
             }
             else
             {
-                _e2eStatusLbl.Text = "当前未启用主密码加密（MCP 配置直接存于个人私密 Google Drive 专属目录）";
+                _e2eStatusLbl.Text = "⚠ 未启用加密：仅同步记忆与技能；账号、OAuth 令牌与 MCP 密钥禁止明文上传";
                 _e2eStatusLbl.ForeColor = Palette.TextSecondary;
+                _require2SkdCheck.Checked = true;
+                _encryptPathsCheck.Checked = true;
             }
 
             _notionEnabledCheck.Checked = _config.Notion.Enabled;
@@ -805,7 +904,9 @@ internal sealed class CloudSyncForm : ModernFormBase
         {
             AppendLog($"✗ 同步失败：{res.Message}");
             if (res.NeedsPassphraseUnlock)
-                AppendLog("🔒 提示：云端已开启主密码加密，请在左侧「MCP 端到端加密」输入同步主密码点击「启用 / 解锁」后再同步。");
+                AppendLog("🔒 提示：云端已开启主密码加密，请在左侧输入主密码（如启用 2SKD 需同时填写 Secret Key）点击「🔒 启用/解锁」。");
+            else if (res.ManifestConflict && !string.IsNullOrWhiteSpace(res.ConflictSnapshotPath))
+                AppendLog($"⚠ HTTP 412 冲突快照已保存至：{res.ConflictSnapshotPath}（未覆盖远端 manifest.json）。");
             else if (res.Message.Contains("drive.googleapis.com", StringComparison.OrdinalIgnoreCase) && res.Message.Contains("403", StringComparison.OrdinalIgnoreCase))
             {
                 var urlMatch = System.Text.RegularExpressions.Regex.Match(res.Message, @"https://console\.[^\s""']+");
@@ -824,9 +925,13 @@ internal sealed class CloudSyncForm : ModernFormBase
         }
         else if (res.NeedsPassphraseUnlock)
         {
-            AppendLog("🔒 提示：云端已开启主密码加密，请在左侧「MCP 端到端加密」输入同步主密码点击「启用 / 解锁」后再同步。");
+            AppendLog("🔒 提示：云端已开启主密码加密，请在左侧输入主密码（及 Secret Key）点击「🔒 启用/解锁」后再同步。");
         }
 
+        if (res.BlockedSensitiveCount > 0)
+            AppendLog($"🔒 安全策略已拦截 {res.BlockedSensitiveCount} 项敏感凭据（账号/OAuth/MCP）明文上传，请先启用至少 {CloudSyncCrypto.MinPassphraseLength} 位主密码加密。");
+        if (res.LegacyEncryptionDetected)
+            AppendLog("ℹ 检测到旧版 PBKDF2-SHA256 密文（已按只读模式解密），建议点击「⬆ 迁移旧版」生成只读备份并升级至 SR-0 v2。");
         foreach (var ch in res.Changes.Take(25))
             AppendLog($"  [{ch.Action}] {ch.RelPath} — {ch.Detail}");
         if (res.SkippedLargeFiles.Count > 0)
@@ -838,25 +943,70 @@ internal sealed class CloudSyncForm : ModernFormBase
         _onSettingsOrStartupChanged?.Invoke();
     }
 
+    private void HandleBackendSelectionChanged()
+    {
+        if (_suppressUiEvents) return;
+        _config.StorageBackend = (CloudStorageBackendKind)Math.Clamp(_backendCombo.SelectedIndex, 0, 2);
+        _config.TrySave(_appDataOverride);
+        AppendLog($"已切换云存储后端为：{_backendCombo.SelectedItem}。");
+        RefreshAccountAndSyncTab();
+    }
+
+    private void HandleConfigureSelectedBackend()
+    {
+        switch (_config.StorageBackend)
+        {
+            case CloudStorageBackendKind.WebDav:
+                ShowWebDavConfigDialog();
+                break;
+            case CloudStorageBackendKind.S3Compatible:
+                ShowS3ConfigDialog();
+                break;
+            case CloudStorageBackendKind.GoogleDrive:
+            default:
+                ShowOAuthClientConfigDialog();
+                break;
+        }
+    }
+
+    private async Task HandleTestBackendConnectionAsync()
+    {
+        if (_isBusy) return;
+        SetBusy(true);
+        try
+        {
+            var (ok, msg) = await CloudSyncEngine.TestStorageConnectionAsync(_config, CancellationToken.None, _appDataOverride);
+            AppendLog(ok ? $"✓ {msg}" : $"✗ {msg}");
+            MessageBox.Show(this, msg, ok ? "连接测试成功" : "连接测试失败", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
     private async Task HandleEnableOrUnlockPassphraseAsync()
     {
         var pw = _passphraseBox.Text;
+        var sk = _secretKeyBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(pw))
         {
-            MessageBox.Show(this, "请先输入同步主密码（至少 6 位）。", "主密码", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, $"请先输入同步主密码（新建至少 {CloudSyncCrypto.MinPassphraseLength} 位）。", "主密码", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         SetBusy(true);
         try
         {
-            // Try unlocking an existing remote verifier first if signed in; otherwise enable new passphrase
-            if (GoogleCloudAuthService.LoadAccount(_appDataOverride) is not null)
+            // Try unlocking an existing remote verifier first if current backend is configured
+            var (resolvedProvider, _) = CloudSyncEngine.ResolveStorageProvider(_config, _appDataOverride);
+            if (resolvedProvider is not null)
             {
-                var unlock = await CloudSyncEngine.UnlockPassphraseAsync(pw, CancellationToken.None, _appDataOverride);
+                var unlock = await CloudSyncEngine.UnlockPassphraseAsync(pw, string.IsNullOrWhiteSpace(sk) ? null : sk, CancellationToken.None, _appDataOverride);
                 if (unlock.Ok)
                 {
                     AppendLog($"✓ {unlock.Message}");
                     _passphraseBox.Clear();
+                    _secretKeyBox.Clear();
                     RefreshAccountAndSyncTab();
                     return;
                 }
@@ -868,9 +1018,33 @@ internal sealed class CloudSyncForm : ModernFormBase
                 }
             }
 
-            var en = await CloudSyncEngine.EnablePassphraseAsync(pw, CancellationToken.None, _appDataOverride);
+            if (!CloudSyncCrypto.ValidateNewPassphrase(pw, out var pwErr))
+            {
+                AppendLog($"✗ {pwErr}");
+                MessageBox.Show(this, pwErr, "主密码强度不足", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var en = await CloudSyncEngine.EnablePassphraseV2Async(
+                pw,
+                requireSecretKey: _require2SkdCheck.Checked,
+                secretKey: string.IsNullOrWhiteSpace(sk) ? null : sk,
+                encryptRemotePaths: _encryptPathsCheck.Checked,
+                argon2Params: null,
+                ct: CancellationToken.None,
+                appDataOverride: _appDataOverride);
             AppendLog(en.Ok ? $"✓ {en.Message}" : $"✗ {en.Message}");
-            if (en.Ok) _passphraseBox.Clear();
+            if (en.Ok)
+            {
+                _passphraseBox.Clear();
+                _secretKeyBox.Clear();
+                if (!string.IsNullOrWhiteSpace(en.SecretKey))
+                    ShowSecretKeyBackupDialog(en.SecretKey);
+            }
+            else
+            {
+                MessageBox.Show(this, en.Message, "启用加密失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             RefreshAccountAndSyncTab();
         }
         finally
@@ -879,11 +1053,342 @@ internal sealed class CloudSyncForm : ModernFormBase
         }
     }
 
+    private async Task HandleRotateMasterPassphraseAsync()
+    {
+        if (_isBusy) return;
+        using var dlg = new Form
+        {
+            Text = "轮换主密码（仅重包 DEK，0 重传云端数据文件）",
+            Size = new Size(S(480), S(280)),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Palette.Surface,
+            ForeColor = Palette.TextPrimary
+        };
+
+        var curPwBox = new TextBox { UseSystemPasswordChar = true, PlaceholderText = "当前主密码" };
+        var curSkBox = new TextBox { PlaceholderText = "当前 Secret Key（本机已缓存可留空）" };
+        var newPwBox = new TextBox { UseSystemPasswordChar = true, PlaceholderText = $"新主密码（至少 {CloudSyncCrypto.MinPassphraseLength} 位）" };
+
+        int dy = S(16);
+        void Row(string lbl, Control ctl)
+        {
+            dlg.Controls.Add(new Label { Text = lbl, Location = new Point(S(16), dy + S(4)), AutoSize = true, ForeColor = Palette.TextSecondary });
+            ctl.Bounds = new Rectangle(S(136), dy, S(312), S(26));
+            dlg.Controls.Add(ctl);
+            dy += S(38);
+        }
+        Row("当前主密码：", curPwBox);
+        Row("当前 Secret Key：", curSkBox);
+        Row("新主密码：", newPwBox);
+
+        var okBtn = MakeFlatButton("✓ 轮换主密码", true, Palette.AccentAntigravity);
+        okBtn.Bounds = new Rectangle(S(244), dy + S(12), S(104), S(32));
+        okBtn.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(curPwBox.Text)) { MessageBox.Show(dlg, "请输入当前主密码。"); return; }
+            if (!CloudSyncCrypto.ValidateNewPassphrase(newPwBox.Text, out var err)) { MessageBox.Show(dlg, err); return; }
+            dlg.DialogResult = DialogResult.OK;
+        };
+        var cancelBtn = MakeFlatButton("取消");
+        cancelBtn.Bounds = new Rectangle(S(356), dy + S(12), S(92), S(32));
+        cancelBtn.Click += (_, _) => dlg.DialogResult = DialogResult.Cancel;
+        dlg.Controls.Add(okBtn);
+        dlg.Controls.Add(cancelBtn);
+
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        SetBusy(true);
+        try
+        {
+            var res = await CloudSyncEngine.RotateMasterPassphraseAsync(
+                curPwBox.Text,
+                newPwBox.Text,
+                string.IsNullOrWhiteSpace(curSkBox.Text) ? null : curSkBox.Text.Trim(),
+                ct: CancellationToken.None,
+                appDataOverride: _appDataOverride);
+            AppendLog(res.Ok ? $"✓ {res.Message}" : $"✗ {res.Message}");
+            MessageBox.Show(this, res.Message, res.Ok ? "主密码轮换完成" : "主密码轮换失败", MessageBoxButtons.OK, res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            RefreshAccountAndSyncTab();
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async Task HandleMigrateLegacyVaultAsync()
+    {
+        if (_isBusy) return;
+        using var dlg = new Form
+        {
+            Text = "迁移旧版 PBKDF2-SHA256 保险库至 SR-0 v2",
+            Size = new Size(S(500), S(320)),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Palette.Surface,
+            ForeColor = Palette.TextPrimary
+        };
+
+        var hint = new Label
+        {
+            Bounds = new Rectangle(S(16), S(12), S(456), S(42)),
+            ForeColor = Palette.TextSecondary,
+            Text = "迁移前会自动校验所有旧版密文解密，并在本地生成只读备份（migration-backups），确认无损后再提交 SR-0 v2（Argon2id + DEK）。"
+        };
+        dlg.Controls.Add(hint);
+
+        var oldPwBox = new TextBox { UseSystemPasswordChar = true, PlaceholderText = "旧版 PBKDF2 主密码" };
+        var newPwBox = new TextBox { UseSystemPasswordChar = true, PlaceholderText = $"新版主密码（至少 {CloudSyncCrypto.MinPassphraseLength} 位）" };
+        var skCheck = new CheckBox { Text = "启用 2SKD 128-bit Secret Key（自动生成）", Checked = true, AutoSize = true, ForeColor = Palette.TextPrimary };
+        var pathCheck = new CheckBox { Text = "启用文件名/目录密文封装", Checked = true, AutoSize = true, ForeColor = Palette.TextPrimary };
+
+        int dy = S(62);
+        void Row(string lbl, Control ctl)
+        {
+            dlg.Controls.Add(new Label { Text = lbl, Location = new Point(S(16), dy + S(4)), AutoSize = true, ForeColor = Palette.TextSecondary });
+            ctl.Bounds = new Rectangle(S(130), dy, S(340), S(26));
+            dlg.Controls.Add(ctl);
+            dy += S(38);
+        }
+        Row("旧版主密码：", oldPwBox);
+        Row("新版主密码：", newPwBox);
+        skCheck.Location = new Point(S(16), dy + S(4)); dlg.Controls.Add(skCheck); dy += S(28);
+        pathCheck.Location = new Point(S(16), dy + S(4)); dlg.Controls.Add(pathCheck); dy += S(34);
+
+        var okBtn = MakeFlatButton("⬆ 开始安全迁移", true, Palette.AccentAntigravity);
+        okBtn.Bounds = new Rectangle(S(244), dy, S(122), S(32));
+        okBtn.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(oldPwBox.Text)) { MessageBox.Show(dlg, "请输入旧版主密码。"); return; }
+            if (!CloudSyncCrypto.ValidateNewPassphrase(newPwBox.Text, out var err)) { MessageBox.Show(dlg, err); return; }
+            dlg.DialogResult = DialogResult.OK;
+        };
+        var cancelBtn = MakeFlatButton("取消");
+        cancelBtn.Bounds = new Rectangle(S(374), dy, S(96), S(32));
+        cancelBtn.Click += (_, _) => dlg.DialogResult = DialogResult.Cancel;
+        dlg.Controls.Add(okBtn);
+        dlg.Controls.Add(cancelBtn);
+
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        SetBusy(true);
+        try
+        {
+            var res = await CloudSyncEngine.MigrateLegacyVaultToV2Async(
+                oldPwBox.Text,
+                newPwBox.Text,
+                requireSecretKey: skCheck.Checked,
+                secretKey: null,
+                encryptRemotePaths: pathCheck.Checked,
+                ct: CancellationToken.None,
+                appDataOverride: _appDataOverride);
+            AppendLog(res.Ok ? $"✓ {res.Message}" : $"✗ {res.Message}");
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.SecretKey))
+                ShowSecretKeyBackupDialog(res.SecretKey);
+            MessageBox.Show(this, res.Message, res.Ok ? "迁移完成" : "迁移失败", MessageBoxButtons.OK, res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            RefreshAccountAndSyncTab();
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void ShowSecretKeyBackupDialog(string secretKey)
+    {
+        using var dlg = new Form
+        {
+            Text = "请妥善备份 2SKD 128-bit Secret Key",
+            Size = new Size(S(520), S(230)),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Palette.Surface,
+            ForeColor = Palette.TextPrimary
+        };
+        dlg.Controls.Add(new Label
+        {
+            Bounds = new Rectangle(S(16), S(14), S(472), S(54)),
+            ForeColor = Palette.TextSecondary,
+            Text = "此 Secret Key 与主密码共同派生端到端加密密钥（2SKD）。新设备首次解锁云端保险库时必须同时提供主密码与此 Secret Key；请立即复制并离线备份："
+        });
+        var box = new TextBox
+        {
+            Bounds = new Rectangle(S(16), S(76), S(472), S(28)),
+            ReadOnly = true,
+            Font = new Font(UiTypography.MonoFamilyName, 10f, FontStyle.Bold),
+            Text = secretKey
+        };
+        dlg.Controls.Add(box);
+
+        var copyBtn = MakeFlatButton("📋 复制 Secret Key", true, Palette.AccentAntigravity);
+        copyBtn.Bounds = new Rectangle(S(244), S(124), S(142), S(32));
+        copyBtn.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(secretKey); } catch { }
+            AppendLog("已复制 2SKD Secret Key 至剪贴板，请尽快妥善离线保存。");
+        };
+        var closeBtn = MakeFlatButton("我已保存");
+        closeBtn.Bounds = new Rectangle(S(394), S(124), S(94), S(32));
+        closeBtn.Click += (_, _) => dlg.DialogResult = DialogResult.OK;
+        dlg.Controls.Add(copyBtn);
+        dlg.Controls.Add(closeBtn);
+        dlg.ShowDialog(this);
+    }
+
+    private void ShowWebDavConfigDialog()
+    {
+        using var dlg = new Form
+        {
+            Text = "配置 WebDAV 云存储（坚果云 / AList / NAS）",
+            Size = new Size(S(520), S(300)),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Palette.Surface,
+            ForeColor = Palette.TextPrimary
+        };
+
+        var urlBox = new TextBox { Text = _config.WebDav.EndpointUrl, PlaceholderText = "例如：https://dav.jianguoyun.com/dav/" };
+        var userBox = new TextBox { Text = _config.WebDav.Username, PlaceholderText = "WebDAV 账号 / 邮箱（可选）" };
+        var passBox = new TextBox { Text = CloudSyncCrypto.UnprotectLocalString(_config.WebDav.ProtectedPassword), UseSystemPasswordChar = true, PlaceholderText = "应用专用密码（本地 DPAPI 加密保存）" };
+        var rootBox = new TextBox { Text = string.IsNullOrWhiteSpace(_config.WebDav.RootFolder) ? GoogleDriveSyncProvider.DefaultRootFolderName : _config.WebDav.RootFolder };
+
+        int dy = S(16);
+        void Row(string lbl, Control ctl)
+        {
+            dlg.Controls.Add(new Label { Text = lbl, Location = new Point(S(16), dy + S(4)), AutoSize = true, ForeColor = Palette.TextSecondary });
+            ctl.Bounds = new Rectangle(S(124), dy, S(364), S(26));
+            dlg.Controls.Add(ctl);
+            dy += S(38);
+        }
+        Row("服务地址：", urlBox);
+        Row("用户名：", userBox);
+        Row("密码：", passBox);
+        Row("同步目录：", rootBox);
+
+        var saveBtn = MakeFlatButton("✓ 保存配置", true, Palette.AccentAntigravity);
+        saveBtn.Bounds = new Rectangle(S(286), dy + S(12), S(98), S(32));
+        saveBtn.Click += (_, _) =>
+        {
+            var ep = urlBox.Text.Trim();
+            if (!Uri.TryCreate(ep, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            {
+                MessageBox.Show(dlg, "请输入有效的 http(s) WebDAV 服务地址。");
+                return;
+            }
+            _config.StorageBackend = CloudStorageBackendKind.WebDav;
+            _config.WebDav.EndpointUrl = ep;
+            _config.WebDav.Username = userBox.Text.Trim();
+            _config.WebDav.ProtectedPassword = CloudSyncCrypto.ProtectLocalString(passBox.Text);
+            _config.WebDav.RootFolder = string.IsNullOrWhiteSpace(rootBox.Text) ? GoogleDriveSyncProvider.DefaultRootFolderName : rootBox.Text.Trim();
+            _config.TrySave(_appDataOverride);
+            dlg.DialogResult = DialogResult.OK;
+        };
+        var cancelBtn = MakeFlatButton("取消");
+        cancelBtn.Bounds = new Rectangle(S(392), dy + S(12), S(96), S(32));
+        cancelBtn.Click += (_, _) => dlg.DialogResult = DialogResult.Cancel;
+        dlg.Controls.Add(saveBtn);
+        dlg.Controls.Add(cancelBtn);
+
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            AppendLog("✓ 已保存 WebDAV 存储后端配置。");
+            RefreshAccountAndSyncTab();
+        }
+    }
+
+    private void ShowS3ConfigDialog()
+    {
+        using var dlg = new Form
+        {
+            Text = "配置 S3 兼容 / Cloudflare R2 对象存储",
+            Size = new Size(S(540), S(410)),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = Palette.Surface,
+            ForeColor = Palette.TextPrimary
+        };
+
+        var epBox = new TextBox { Text = _config.S3.EndpointUrl, PlaceholderText = "例如：https://<account-id>.r2.cloudflarestorage.com" };
+        var bucketBox = new TextBox { Text = _config.S3.Bucket, PlaceholderText = "Bucket 名称" };
+        var regionBox = new TextBox { Text = string.IsNullOrWhiteSpace(_config.S3.Region) ? "auto" : _config.S3.Region, PlaceholderText = "Cloudflare R2 填 auto，AWS 填如 us-east-1" };
+        var prefixBox = new TextBox { Text = string.IsNullOrWhiteSpace(_config.S3.Prefix) ? GoogleDriveSyncProvider.DefaultRootFolderName : _config.S3.Prefix };
+        var akBox = new TextBox { Text = _config.S3.AccessKeyId, PlaceholderText = "Access Key ID" };
+        var skBox = new TextBox { Text = CloudSyncCrypto.UnprotectLocalString(_config.S3.ProtectedSecretAccessKey), UseSystemPasswordChar = true, PlaceholderText = "Secret Access Key（本地 DPAPI 加密保存）" };
+        var pathStyleChk = new CheckBox { Text = "使用 Path-Style URL（R2 / MinIO 推荐开启）", Checked = _config.S3.ForcePathStyle, AutoSize = true, ForeColor = Palette.TextSecondary };
+
+        int dy = S(14);
+        void Row(string lbl, Control ctl)
+        {
+            dlg.Controls.Add(new Label { Text = lbl, Location = new Point(S(16), dy + S(4)), AutoSize = true, ForeColor = Palette.TextSecondary });
+            ctl.Bounds = new Rectangle(S(136), dy, S(372), S(26));
+            dlg.Controls.Add(ctl);
+            dy += S(36);
+        }
+        Row("Endpoint：", epBox);
+        Row("Bucket：", bucketBox);
+        Row("Region：", regionBox);
+        Row("Prefix 目录：", prefixBox);
+        Row("Access Key ID：", akBox);
+        Row("Secret Access Key：", skBox);
+        pathStyleChk.Location = new Point(S(136), dy + S(2));
+        dlg.Controls.Add(pathStyleChk);
+        dy += S(34);
+
+        var saveBtn = MakeFlatButton("✓ 保存配置", true, Palette.AccentAntigravity);
+        saveBtn.Bounds = new Rectangle(S(306), dy + S(4), S(98), S(32));
+        saveBtn.Click += (_, _) =>
+        {
+            var ep = epBox.Text.Trim();
+            if (!Uri.TryCreate(ep, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            {
+                MessageBox.Show(dlg, "请输入有效的 http(s) S3 Endpoint 地址。");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(bucketBox.Text) || string.IsNullOrWhiteSpace(akBox.Text) || string.IsNullOrWhiteSpace(skBox.Text))
+            {
+                MessageBox.Show(dlg, "请完整填写 Bucket、Access Key ID 与 Secret Access Key。");
+                return;
+            }
+            _config.StorageBackend = CloudStorageBackendKind.S3Compatible;
+            _config.S3.EndpointUrl = ep;
+            _config.S3.Bucket = bucketBox.Text.Trim();
+            _config.S3.Region = string.IsNullOrWhiteSpace(regionBox.Text) ? "auto" : regionBox.Text.Trim();
+            _config.S3.Prefix = prefixBox.Text.Trim();
+            _config.S3.AccessKeyId = akBox.Text.Trim();
+            _config.S3.ProtectedSecretAccessKey = CloudSyncCrypto.ProtectLocalString(skBox.Text.Trim());
+            _config.S3.ForcePathStyle = pathStyleChk.Checked;
+            _config.TrySave(_appDataOverride);
+            dlg.DialogResult = DialogResult.OK;
+        };
+        var cancelBtn = MakeFlatButton("取消");
+        cancelBtn.Bounds = new Rectangle(S(412), dy + S(4), S(96), S(32));
+        cancelBtn.Click += (_, _) => dlg.DialogResult = DialogResult.Cancel;
+        dlg.Controls.Add(saveBtn);
+        dlg.Controls.Add(cancelBtn);
+
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            AppendLog("✓ 已保存 S3 / Cloudflare R2 存储后端配置。");
+            RefreshAccountAndSyncTab();
+        }
+    }
+
     private void HandleDisablePassphrase()
     {
         CloudSyncCrypto.ClearPassphraseKey(_config, disableEncryption: true);
         _config.TrySave(_appDataOverride);
-        AppendLog("已关闭本机 MCP 端到端加密开关（下次推送将以私密网盘明文保存）。");
+        AppendLog("已清除本机端到端加密密钥（安全红线：明文模式下仅同步非敏感资产，账号/OAuth/MCP 密钥将被拦截禁止上传）。");
         RefreshAccountAndSyncTab();
     }
 
@@ -1230,8 +1735,9 @@ internal sealed class CloudSyncForm : ModernFormBase
     private void SetBusy(bool busy)
     {
         _isBusy = busy;
-        foreach (var b in new[] { _googleSignInBtn, _syncNowBtn, _pushOnlyBtn, _pullOnlyBtn, _passphraseApplyBtn, _notionTestBtn })
+        foreach (var b in new[] { _backendConfigBtn, _backendTestBtn, _googleSignInBtn, _syncNowBtn, _pushOnlyBtn, _pullOnlyBtn, _passphraseApplyBtn, _rotatePassphraseBtn, _migrateLegacyBtn, _notionTestBtn })
             b.Enabled = !busy;
+        _backendCombo.Enabled = !busy;
         Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
     }
 
