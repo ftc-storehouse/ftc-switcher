@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using FtcSwitcher.Remote;
 using Microsoft.Win32.SafeHandles;
 
 namespace FtcSwitcher;
@@ -91,6 +92,29 @@ internal sealed class MobileConPtyService : IDisposable
 
     public string GetScrollback(string ptyId) =>
         _sessions.TryGetValue(ptyId, out var sess) ? sess.GetScrollback() : string.Empty;
+
+    public bool TryCaptureScreenSnapshot(string ptyId, out VtScreenSnapshot? snapshot)
+    {
+        snapshot = null;
+        if (string.IsNullOrWhiteSpace(ptyId) || !_sessions.TryGetValue(ptyId, out var sess))
+            return false;
+        return sess.TryCaptureScreenSnapshot(out snapshot);
+    }
+
+    public bool TryCaptureAnsiSnapshot(string ptyId, out string ansiFrame, out long stateEpoch, out int cols, out int rows)
+    {
+        ansiFrame = string.Empty;
+        stateEpoch = 0;
+        cols = 0;
+        rows = 0;
+        if (!TryCaptureScreenSnapshot(ptyId, out var snapshot) || snapshot is null)
+            return false;
+        ansiFrame = snapshot.ToAnsiFrame(includeScrollback: true);
+        stateEpoch = snapshot.StateEpoch;
+        cols = snapshot.Cols;
+        rows = snapshot.Rows;
+        return true;
+    }
 
     public bool CloseSession(string ptyId)
     {
@@ -182,6 +206,7 @@ internal sealed class MobileConPtyService : IDisposable
         private readonly StringBuilder _scrollback = new();
         private readonly CancellationTokenSource _cts = new();
 
+        private VtScreenSnapshotEngine? _vtEngine;
         private IntPtr _hPc;
         private IntPtr _hProcess;
         private IntPtr _hThread;
@@ -217,6 +242,7 @@ internal sealed class MobileConPtyService : IDisposable
             _hThread = hThread;
             _writer = writer;
             _reader = reader;
+            _vtEngine = new VtScreenSnapshotEngine(cols, rows);
         }
 
         public static PtySession Start(
@@ -335,6 +361,7 @@ internal sealed class MobileConPtyService : IDisposable
                             _scrollback.Append(text);
                             if (_scrollback.Length > MaxScrollbackChars)
                                 _scrollback.Remove(0, _scrollback.Length - MaxScrollbackChars);
+                            _vtEngine?.Feed(text);
                             seq = ++_seq;
                         }
                         onOutput(this, text, seq);
@@ -377,7 +404,13 @@ internal sealed class MobileConPtyService : IDisposable
             {
                 if (_disposed || !_alive || _hPc == IntPtr.Zero) return false;
                 var hr = ResizePseudoConsole(_hPc, new COORD { X = cols, Y = rows });
-                if (hr == 0) { Cols = cols; Rows = rows; return true; }
+                if (hr == 0)
+                {
+                    Cols = cols;
+                    Rows = rows;
+                    _vtEngine?.Resize(cols, rows);
+                    return true;
+                }
                 return false;
             }
         }
@@ -385,6 +418,20 @@ internal sealed class MobileConPtyService : IDisposable
         public string GetScrollback()
         {
             lock (_lock) return _scrollback.ToString();
+        }
+
+        public bool TryCaptureScreenSnapshot(out VtScreenSnapshot? snapshot)
+        {
+            lock (_lock)
+            {
+                if (_disposed || _vtEngine is null)
+                {
+                    snapshot = null;
+                    return false;
+                }
+                snapshot = _vtEngine.ExportSnapshot();
+                return true;
+            }
         }
 
         public MobilePtySummary ToSummary() => new(PtyId, Title, Path.GetFileName(Shell), WorkingDir, Cols, Rows, IsAlive, Pid, CreatedUtc);
@@ -401,6 +448,8 @@ internal sealed class MobileConPtyService : IDisposable
                 try { _reader?.Dispose(); } catch { }
                 _writer = null;
                 _reader = null;
+                _vtEngine = null;
+                _scrollback.Clear();
                 if (_hPc != IntPtr.Zero)
                 {
                     try { ClosePseudoConsole(_hPc); } catch { }

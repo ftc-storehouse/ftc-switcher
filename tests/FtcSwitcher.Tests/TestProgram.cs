@@ -63,6 +63,7 @@ internal static class TestProgram
         if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
         if (args is ["--test-stream-sr1"]) return StreamHostSr1Tests.RunCli();
         if (args is ["--test-remote-sr2"]) return RemoteEvolutionTests.RunCli();
+        if (args is ["--test-remote-wire"]) return RemoteRuntimeWiringTests.RunCli();
         if (args is ["--bench-live-ram"]) return True3DUpgradeTests.RunLiveOrbMemoryProfile();
         if (args is ["--test-motion-timeline"]) return MotionTimelineTests.RunCli();
         if (args is ["--test-cas-sr2"]) return CasSyncSr2Tests.RunCli();
