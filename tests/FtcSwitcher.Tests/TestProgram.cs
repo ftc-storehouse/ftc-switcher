@@ -68,6 +68,7 @@ internal static class TestProgram
         if (args is ["--test-motion-timeline"]) return MotionTimelineTests.RunCli();
         if (args is ["--test-cas-sr2"]) return CasSyncSr2Tests.RunCli();
         if (args is ["--test-forge-core"]) return ForgeCoreTests.RunCli();
+        if (args is ["--test-forge-ui"]) return ForgeWorkshopUiTests.RunCli();
         if (args is ["--test-spatial-2d"]) return SpatialAnd2DTests.RunCli();
         if (args is ["--test-retarget-audit"]) return CharacterRetargetTests.RunCli();
         if (args is ["--test-agent-acp"]) return AgentAcpAdapterTests.RunCli();
