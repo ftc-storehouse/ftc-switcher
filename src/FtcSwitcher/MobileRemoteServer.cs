@@ -463,6 +463,18 @@ internal sealed class MobileRemoteServer : IDisposable
         return item;
     }
 
+    /// <summary>
+    /// Returns unresolved external approval requests (strictly excluding <c>source == "companion"</c>
+    /// so companion alert broadcasts can never self-trigger an <c>AwaitingApproval</c> feedback loop).
+    /// </summary>
+    public IReadOnlyList<PendingMobileApproval> GetPendingExternalApprovals()
+    {
+        return _approvals.Values
+            .Where(a => !a.Resolved && !string.Equals(a.Source, "companion", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(a => a.CreatedUtc)
+            .ToList();
+    }
+
     public void PublishCompanionAlert(CompanionLiveState state, string text)
     {
         if (!IsRunning) return;

@@ -36,6 +36,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private MobileRemoteServer? _mobileRemoteServer;
     private ScreenshotPinManager? _screenshotPinManager;
     private readonly CompanionStateEngine _companionEngine = new();
+    private readonly CompanionEventAggregator _companionEvents = new();
+    private readonly Dictionary<string, string> _lastExternalApprovalTools = new(StringComparer.OrdinalIgnoreCase);
+    private long _companionPollSeq;
     private CompanionBubbleForm? _companionBubble;
     private OrbRadialWheelForm? _activeRadialWheel;
     private True3D.AudioSpectrumPulseService? _audioPulseService;
@@ -725,23 +728,97 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
         var mobileRunning = _mobileAgents?.HasAnyRunningSession() == true;
+        var externalApprovals = _mobileRemoteServer?.GetPendingExternalApprovals() ?? [];
         _ = Task.Run(() =>
         {
             try
             {
                 var cxAct = CodexDesktopController.CheckRecentSessionActivity(codexHome, TimeSpan.FromSeconds(8));
                 var agBusy = CompanionStateEngine.ProbeAntigravityRecentActivity(TimeSpan.FromSeconds(8));
-                var isBusy = cxAct.IsLikelyBusy || agBusy || mobileRunning;
                 _uiContext.Post(_ =>
                 {
                     if (Volatile.Read(ref _disposed) != 0) return;
+                    var nowUtc = DateTime.UtcNow;
+                    long seq = Interlocked.Increment(ref _companionPollSeq);
+
+                    // 1. Ingest trusted external approvals (strictly excluding companion self-broadcasts)
+                    var currentApprovals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var apr in externalApprovals)
+                    {
+                        var tool = string.IsNullOrWhiteSpace(apr.Source) ? "mobile" : apr.Source;
+                        currentApprovals[apr.ApprovalId] = tool;
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: tool,
+                            WorkspaceAlias: apr.PtyId ?? apr.SessionId ?? "remote",
+                            SessionId: apr.ApprovalId,
+                            TurnId: apr.ApprovalId,
+                            Seq: seq,
+                            Status: CompanionTaskStatus.AwaitingApproval,
+                            Confidence: CompanionEventConfidence.Explicit,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(15),
+                            Summary: apr.Summary,
+                            SourceProtocol: "mobile-approval"));
+                    }
+                    foreach (var prev in _lastExternalApprovalTools)
+                    {
+                        if (!currentApprovals.ContainsKey(prev.Key))
+                            _companionEvents.ExpireSession(prev.Value, prev.Key);
+                    }
+                    _lastExternalApprovalTools.Clear();
+                    foreach (var cur in currentApprovals)
+                        _lastExternalApprovalTools[cur.Key] = cur.Value;
+
+                    // 2. Ingest heuristic live activity signals (never emit synthetic completion on expiry)
+                    if (cxAct.IsLikelyBusy)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "codex",
+                            WorkspaceAlias: "codex-local",
+                            SessionId: "codex-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "heuristic-rollout"));
+                    }
+                    if (agBusy)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "antigravity",
+                            WorkspaceAlias: "antigravity-local",
+                            SessionId: "ag-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "heuristic-brain"));
+                    }
+                    if (mobileRunning)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "mobile-agent",
+                            WorkspaceAlias: "mobile-session",
+                            SessionId: "mobile-agent-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "mobile-agent"));
+                    }
+
                     var activeQuota = _attachedBadgeApp == SwitcherAppTarget.Antigravity
                         ? (_agStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent ?? _agStatus?.ActiveQuota?.EffectivePrimaryRemainingPercent)
                         : _codexStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent;
-                    var note = _companionEngine.EvaluateTick(
-                        isCodexBusy: cxAct.IsLikelyBusy || mobileRunning,
-                        isAntigravityBusy: agBusy,
-                        isAwaitingApproval: false,
+                    var snapshot = _companionEvents.Snapshot(nowUtc);
+                    var note = _companionEngine.EvaluateSnapshot(
+                        in snapshot,
                         activeQuotaPct: activeQuota,
                         statusBubblesEnabled: _settings.CompanionStatusBubblesEnabled,
                         careLinesEnabled: _settings.CompanionCareLinesEnabled,

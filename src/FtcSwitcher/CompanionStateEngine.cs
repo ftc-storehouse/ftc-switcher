@@ -29,16 +29,109 @@ internal readonly record struct CompanionNotification(
 /// </summary>
 internal sealed class CompanionStateEngine
 {
-    private DateTime _activeRunStartedUtc = DateTime.MinValue;
     private DateTime _lastActivitySeenUtc = DateTime.MinValue;
     private bool _wasActiveRun;
-    private bool _completionFiredForCurrentRun;
+    private string? _lastFailedSessionKey;
+    private int _lastPendingApprovalCount;
     private DateTime _sessionStartLocal = DateTime.Now;
     private DateTime _lastCareLineLocal = DateTime.MinValue;
     private DateTime _lastLowQuotaAlertUtc = DateTime.MinValue;
     private CompanionLiveState _currentState = CompanionLiveState.Idle;
 
     public CompanionLiveState CurrentState => _currentState;
+
+    /// <summary>
+    /// Evaluates a trusted multi-session <see cref="CompanionAggregatedSnapshot"/> produced by
+    /// <see cref="CompanionEventAggregator"/>. Never infers task completion from silence or disconnects.
+    /// </summary>
+    public CompanionNotification? EvaluateSnapshot(
+        in CompanionAggregatedSnapshot snapshot,
+        double? activeQuotaPct,
+        bool statusBubblesEnabled,
+        bool careLinesEnabled,
+        string? portraitId,
+        string? characterName,
+        Color accent,
+        DateTime? nowUtcOverride = null,
+        DateTime? nowLocalOverride = null)
+    {
+        var nowUtc = nowUtcOverride ?? DateTime.UtcNow;
+        var nowLocal = nowLocalOverride ?? DateTime.Now;
+
+        if (snapshot.EffectiveStatus == CompanionTaskStatus.AwaitingApproval)
+        {
+            var prev = _currentState;
+            var prevCount = _lastPendingApprovalCount;
+            _currentState = CompanionLiveState.AwaitingApproval;
+            _lastPendingApprovalCount = snapshot.PendingApprovalCount;
+            _lastFailedSessionKey = null;
+
+            if (statusBubblesEnabled && (prev != CompanionLiveState.AwaitingApproval || snapshot.PendingApprovalCount > prevCount))
+            {
+                var text = snapshot.PendingApprovalCount > 1
+                    ? $"⚡ {snapshot.PendingApprovalCount} 项操作等你确认"
+                    : "⚡ 等你确认操作";
+                return new CompanionNotification(
+                    CompanionLiveState.AwaitingApproval,
+                    text,
+                    Color.FromArgb(245, 158, 11),
+                    DurationMs: 5200,
+                    BounceOrb: true,
+                    FlashHalo: true);
+            }
+            return null;
+        }
+
+        _lastPendingApprovalCount = 0;
+
+        if (snapshot.EffectiveStatus == CompanionTaskStatus.Failed)
+        {
+            _currentState = CompanionLiveState.Idle;
+            var failKey = $"{snapshot.PrimaryTool}:{snapshot.PrimarySessionId}";
+            if (statusBubblesEnabled && !string.Equals(_lastFailedSessionKey, failKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastFailedSessionKey = failKey;
+                var summary = string.IsNullOrWhiteSpace(snapshot.PrimarySummary)
+                    ? "⚠ AI 任务执行失败"
+                    : $"⚠ 失败：{Truncate(snapshot.PrimarySummary!, 20)}";
+                return new CompanionNotification(
+                    CompanionLiveState.Idle,
+                    summary,
+                    Color.FromArgb(239, 68, 68),
+                    DurationMs: 4800,
+                    BounceOrb: true,
+                    FlashHalo: true);
+            }
+            return null;
+        }
+
+        _lastFailedSessionKey = null;
+
+        if (snapshot.EffectiveStatus == CompanionTaskStatus.Running)
+        {
+            _currentState = CompanionLiveState.AiThinking;
+            return null;
+        }
+
+        if (snapshot.HasExplicitNewCompletion)
+        {
+            _currentState = CompanionLiveState.Idle;
+            if (statusBubblesEnabled)
+            {
+                return new CompanionNotification(
+                    CompanionLiveState.TaskCompleted,
+                    "✓ AI 任务已完成",
+                    Color.FromArgb(16, 185, 129),
+                    DurationMs: 4600,
+                    BounceOrb: true,
+                    FlashHalo: true);
+            }
+            return null;
+        }
+
+        _currentState = CompanionLiveState.Idle;
+        return EvaluateIdleReminders(activeQuotaPct, statusBubblesEnabled, careLinesEnabled, portraitId, characterName, accent, nowUtc, nowLocal);
+    }
 
     /// <summary>
     /// Evaluates real Codex/Antigravity session activity without heavy file reads.
@@ -80,41 +173,36 @@ internal sealed class CompanionStateEngine
 
         if (anyBusy)
         {
-            if (!_wasActiveRun)
-            {
-                _wasActiveRun = true;
-                _activeRunStartedUtc = nowUtc;
-                _completionFiredForCurrentRun = false;
-            }
+            _wasActiveRun = true;
             _lastActivitySeenUtc = nowUtc;
             _currentState = CompanionLiveState.AiThinking;
             return null;
         }
 
-        // Transition from a real multi-second AI task -> idle for >= 3.5s: celebrate task completion!
-        if (_wasActiveRun && !_completionFiredForCurrentRun && (nowUtc - _lastActivitySeenUtc).TotalSeconds >= 3.5)
+        // Silence after heuristic activity returns cleanly to Idle without fabricating TaskCompleted.
+        if (_wasActiveRun && (nowUtc - _lastActivitySeenUtc).TotalSeconds >= 3.5)
         {
-            var runSeconds = (_lastActivitySeenUtc - _activeRunStartedUtc).TotalSeconds;
             _wasActiveRun = false;
-            _completionFiredForCurrentRun = true;
             _currentState = CompanionLiveState.Idle;
-
-            if (statusBubblesEnabled && runSeconds >= 5.0)
-            {
-                return new CompanionNotification(
-                    CompanionLiveState.TaskCompleted,
-                    "✓ AI 任务已完成",
-                    Color.FromArgb(16, 185, 129),
-                    DurationMs: 4600,
-                    BounceOrb: true,
-                    FlashHalo: true);
-            }
             return null;
         }
 
         if (!_wasActiveRun)
             _currentState = CompanionLiveState.Idle;
 
+        return EvaluateIdleReminders(activeQuotaPct, statusBubblesEnabled, careLinesEnabled, portraitId, characterName, accent, nowUtc, nowLocal);
+    }
+
+    private CompanionNotification? EvaluateIdleReminders(
+        double? activeQuotaPct,
+        bool statusBubblesEnabled,
+        bool careLinesEnabled,
+        string? portraitId,
+        string? characterName,
+        Color accent,
+        DateTime nowUtc,
+        DateTime nowLocal)
+    {
         // Low quota gentle halo alert (at most once per 20 minutes)
         if (statusBubblesEnabled && activeQuotaPct.HasValue && activeQuotaPct.Value > 0 && activeQuotaPct.Value <= 10.0
             && (nowUtc - _lastLowQuotaAlertUtc).TotalMinutes >= 20)

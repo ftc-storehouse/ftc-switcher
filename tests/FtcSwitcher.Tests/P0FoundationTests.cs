@@ -26,6 +26,9 @@ internal static class P0FoundationTests
         TestNoCrossProcessMemoryInjectionInSource();
         TestStartupDefaultsToNonElevatedAndSafeDisable();
         TestDxgiAdapterSelectionRules();
+        TestCompanionEventAggregatorAndNoSilenceCompletion();
+        TestExternalApprovalsFilterCompanionSelfTrigger();
+        PhaseUpgradeTests.RunPhase2CompanionStateMachineAndRadialWheelTest();
     }
 
     internal static void TestNoCrossProcessMemoryInjectionInSource()
@@ -95,6 +98,68 @@ internal static class P0FoundationTests
         var remoteOnly = new[] { adapters[0], adapters[3] };
         var remoteRender = DxgiAdapterSelector.SelectRenderAdapter(remoteOnly);
         Assert(remoteRender.AdapterIndex == 0 && remoteRender.IsVirtualOnly, $"远程唯一虚拟屏应选中并标 IsVirtualOnly，实际 {remoteRender}");
+    }
+
+    internal static void TestCompanionEventAggregatorAndNoSilenceCompletion()
+    {
+        var agg = new CompanionEventAggregator();
+        var t0 = new DateTime(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+
+        // Session A awaiting approval; Session B running -> succeeded must NOT overwrite A
+        Assert(agg.Ingest(new("codex", "ws-a", "A", "t1", 1, CompanionTaskStatus.AwaitingApproval, CompanionEventConfidence.Explicit, t0, t0.AddMinutes(5), "确认命令")), "应接收 A");
+        Assert(!agg.Ingest(new("codex", "ws-a", "A", "t1", 1, CompanionTaskStatus.AwaitingApproval, CompanionEventConfidence.Explicit, t0)), "重复 seq 应去重");
+        Assert(agg.Ingest(new("codex", "ws-b", "B", "t1", 1, CompanionTaskStatus.Running, CompanionEventConfidence.Heuristic, t0)), "应接收 B running");
+        Assert(agg.Ingest(new("codex", "ws-b", "B", "t1", 2, CompanionTaskStatus.Succeeded, CompanionEventConfidence.Explicit, t0.AddSeconds(2))), "应接收 B succeeded");
+
+        var s1 = agg.Snapshot(t0.AddSeconds(3));
+        Assert(s1.EffectiveStatus == CompanionTaskStatus.AwaitingApproval && s1.PrimarySessionId == "A" && s1.PendingApprovalCount == 1,
+            $"B 完成不得覆盖 A 待审批，实际 {s1}");
+
+        // Silence / expiry must NOT fire completion
+        var agg2 = new CompanionEventAggregator();
+        agg2.Ingest(new("codex", "ws-c", "C", "t1", 1, CompanionTaskStatus.Running, CompanionEventConfidence.Heuristic, t0, t0.AddSeconds(5)));
+        var s2 = agg2.Snapshot(t0.AddSeconds(20));
+        Assert(!s2.HasExplicitNewCompletion && s2.EffectiveStatus is CompanionTaskStatus.Idle or CompanionTaskStatus.Unknown,
+            $"静默/过期不得误报完成，实际 {s2}");
+
+        // Explicit failure emits Failed, not Succeeded
+        agg2.Ingest(new("codex", "ws-c", "C", "t1", 2, CompanionTaskStatus.Failed, CompanionEventConfidence.Explicit, t0.AddSeconds(21)));
+        Assert(agg2.Snapshot(t0.AddSeconds(22)).EffectiveStatus == CompanionTaskStatus.Failed, "明确失败应保持 Failed");
+
+        // Explicit Succeeded fires HasExplicitNewCompletion exactly once per (SessionId, TurnId)
+        var agg3 = new CompanionEventAggregator();
+        agg3.Ingest(new("codex", "ws-d", "D", "turn-9", 1, CompanionTaskStatus.Succeeded, CompanionEventConfidence.Explicit, t0));
+        var once = agg3.Snapshot(t0.AddSeconds(1));
+        var twice = agg3.Snapshot(t0.AddSeconds(2));
+        Assert(once.HasExplicitNewCompletion && once.CompletedSessionId == "D", $"显式完成应触发一次完成信号，实际 {once}");
+        Assert(!twice.HasExplicitNewCompletion, "同一 (SessionId, TurnId) 显式完成不得重复触发");
+
+        // Static check: no hardcoded isAwaitingApproval: false in tray polling
+        var traySrc = File.ReadAllText(LocateRepoFile("src", "FtcSwitcher", "SwitcherTrayContext.cs"));
+        Assert(!traySrc.Contains("isAwaitingApproval: false", StringComparison.Ordinal), "SwitcherTrayContext.cs 不得硬编码 isAwaitingApproval: false");
+    }
+
+    internal static void TestExternalApprovalsFilterCompanionSelfTrigger()
+    {
+        var tmpRoot = Path.Combine(Path.GetTempPath(), "ftc-p0-apr-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpRoot);
+        try
+        {
+            var settings = new SwitcherSettings { MobileRemotePort = 0, MobileRemoteAllowLan = false };
+            using var agents = new MobileAgentSessionManager(tmpRoot);
+            using var srv = new MobileRemoteServer(settings, agents, tmpRoot, tmpRoot, tmpRoot);
+
+            srv.PublishApprovalRequest("伴侣回推", "self-loop", source: "companion");
+            var ext = srv.PublishApprovalRequest("终端确认", "allow rm?", source: "pty", sessionId: "s-pty", ptyId: "pty-1");
+
+            var pending = srv.GetPendingExternalApprovals();
+            Assert(pending.Count == 1 && pending[0].ApprovalId == ext.ApprovalId && pending[0].Source == "pty",
+                $"GetPendingExternalApprovals 必须过滤 companion 自激审批并保留 pty，实际数量 {pending.Count}");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpRoot, true); } catch { }
+        }
     }
 
     internal static string LocateRepoFile(params string[] relativeParts)
