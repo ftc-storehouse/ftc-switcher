@@ -26,6 +26,16 @@ internal static class Program
         if (args.Length > 0 && string.Equals(args[0], "--gpu-3d-host", StringComparison.OrdinalIgnoreCase))
             return True3D.Gpu3DHostProcess.Run(args);
 
+        // Standalone rehearsal. No tray mutex, saved settings, hotkeys, or account services.
+        if (args is ["--dawn-preview"])
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            var recipe=True3DCatalog.BuildPresets()[0];
+            StyleStudioForm.ShowPerformancePlayer(null,recipe,True3D.AnimeSkillCatalog.ResolveForRecipe(recipe),new SwitcherSettings());
+            return 0;
+        }
+
         var parsed = CliOptions.Parse(args);
         if (parsed.IsCliCommand)
         {

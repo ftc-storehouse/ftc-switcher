@@ -87,6 +87,8 @@ internal sealed class LoadedExternalModel
     // Full VRM / glTF 2.0 real-time skeleton & SpringBone physics topology (immutable & shared across viewports!)
     public VrmSkeletonData? Skeleton { get; init; }
 
+    private bool _hadExpression;
+
     public LoadedExternalModel CreateLightweightInstance()
     {
         var inst = new LoadedExternalModel
@@ -145,17 +147,18 @@ internal sealed class LoadedExternalModel
     /// directly onto the real VRM / glTF morph targets!
     /// Returns true if any submesh vertex positions were modified.
     /// </summary>
-    public bool ApplyExpressions(True3DAvatarConfig cfg, float blinkT = 0f, float smileDelta = 0f)
+    public bool ApplyExpressions(True3DAvatarConfig cfg, float blinkT = 0f, float smileDelta = 0f,
+        float browDelta = 0f, float mouthOpen01 = 0f)
     {
         if (TotalMorphTargets == 0) return false;
 
         float effSmile = Math.Clamp(cfg.SmileArc + smileDelta, -100f, 100f) / 100f; // -1..+1
         float asym = Math.Clamp(cfg.SmileAsymmetry, -100, 100) / 100f;             // -1..+1
         float cornerUp = Math.Clamp(cfg.MouthCornerLift, -50, 50) / 50f;           // -1..+1
-        float openNorm = Math.Clamp(cfg.MouthOpenness, 0, 100) / 100f;             // 0..1
+        float openNorm = Math.Clamp(cfg.MouthOpenness / 100f + mouthOpen01, 0f, 1f);             // 0..1
         float blinkL = Math.Clamp(MathF.Max(cfg.LeftEyeClose / 100f, blinkT), 0f, 1f);
         float blinkR = Math.Clamp(MathF.Max(cfg.RightEyeClose / 100f, blinkT), 0f, 1f);
-        float browTilt = Math.Clamp(cfg.BrowTilt, -45, 45) / 45f;                  // -1 sorrow .. +1 angry
+        float browTilt = Math.Clamp(cfg.BrowTilt + browDelta, -45f, 45f) / 45f;                  // -1 sorrow .. +1 angry
         bool wantFang = cfg.MouthOverlay is True3DMouthOverlay.SingleFang or True3DMouthOverlay.TwinFangs;
 
         // Build per-(mesh, target) weights with optional horizontal X asymmetry mask (-1 left only, +1 right only, 0 symmetric)
@@ -299,7 +302,10 @@ internal sealed class LoadedExternalModel
                 anyChanged = true;
             }
         }
-        return anyChanged;
+        // A return to a neutral face must also upload the restored vertex buffer.
+        bool dirty = anyChanged || _hadExpression;
+        _hadExpression = anyChanged;
+        return dirty;
     }
 }
 
@@ -307,7 +313,7 @@ internal sealed class LoadedExternalModel
 /// Industrial-grade Zero-NuGet glTF 2.0 (.glb) &amp; VRM (.vrm 0.x / 1.0) loader:
 /// - Full multi-mesh / multi-primitive / multi-material extraction with per-material RGBA textures
 /// - VRM MToon metadata (_MainTex, _ShadeColor, renderQueue, AlphaMode OPAQUE/MASK/BLEND, doubleSided)
-/// - Full scene graph hierarchy + Humanoid bone detection + Skeletal T-pose -> Natural A-Pose arm relaxation
+/// - Full scene graph hierarchy + Humanoid detection + unbaked skeletal bind pose
 /// - Complete sparse BlendShape / Morph Target parsing (VRoid Fcl_*, VRM 0.x/1.0 presets, ARKit 52)
 /// - Auto bust/full-body framing &amp; upper-back 3D Quota Artifact anchor calculation!
 /// </summary>
@@ -502,7 +508,7 @@ internal static class GlbVrmModelLoader
                 }
             }
 
-            // 2. Parse Scene Graph Nodes & Compute Bind + Relaxed A-Pose World Matrices!
+            // 2. Parse Scene Graph Nodes & compute the original, unposed bind matrices.
             int nodeCount = root.TryGetProperty("nodes", out var nodesEl) ? nodesEl.GetArrayLength() : 0;
             var nodeNames = new string[nodeCount];
             var nodeChildren = new List<int>[nodeCount];
@@ -528,7 +534,9 @@ internal static class GlbVrmModelLoader
                 if (n.TryGetProperty("skin", out var sEl)) nodeSkin[i] = sEl.GetInt32();
                 if (n.TryGetProperty("matrix", out var matEl) && matEl.GetArrayLength() == 16)
                 {
-                    localMatOverride[i] = ReadMat4Json(matEl);
+                    var matrix = ReadMat4Json(matEl);
+                    if (!Matrix4x4.Decompose(matrix, out localS[i], out localR[i], out localT[i]))
+                        localMatOverride[i] = matrix;
                 }
                 else
                 {
@@ -570,43 +578,8 @@ internal static class GlbVrmModelLoader
             }
 
             var bindWorld = ComputeAllWorld(localR);
-            var poseR = (Quaternion[])localR.Clone();
-
-            // Natural Anime Figure A-Pose Arm Relaxation (so T-pose VRoid models stand gracefully instead of T-posing!)
-            void RelaxArm(string upperName, string lowerName, float dropDeg, float elbowBendDeg)
-            {
-                if (!humanBones.TryGetValue(upperName, out int uNode) || !humanBones.TryGetValue(lowerName, out int lNode)) return;
-                if (uNode < 0 || uNode >= nodeCount || lNode < 0 || lNode >= nodeCount) return;
-                Vector3 uPos = bindWorld[uNode].Translation;
-                Vector3 lPos = bindWorld[lNode].Translation;
-                Vector3 armDirW = lPos - uPos;
-                if (armDirW.LengthSquared() < 1e-5f) return;
-                armDirW = Vector3.Normalize(armDirW);
-                // Only relax if currently raised near horizontal T-pose!
-                if (MathF.Abs(armDirW.Y) > 0.55f) return;
-
-                Vector3 axisW = Vector3.Cross(armDirW, -Vector3.UnitY);
-                if (axisW.LengthSquared() < 1e-5f) return;
-                axisW = Vector3.Normalize(axisW);
-
-                // Convert world rotation axis into parent bone's local space
-                Matrix4x4 pWorld = parentIdx[uNode] >= 0 ? bindWorld[parentIdx[uNode]] : Matrix4x4.Identity;
-                if (Matrix4x4.Invert(pWorld, out var pInv))
-                {
-                    Vector3 axisL = Vector3.Normalize(Vector3.TransformNormal(axisW, pInv));
-                    var qDrop = Quaternion.CreateFromAxisAngle(axisL, dropDeg * (MathF.PI / 180f));
-                    poseR[uNode] = Quaternion.Normalize(poseR[uNode] * qDrop);
-                }
-
-                // Gentle forward elbow bend
-                var lAxis = isVrm0 ? Vector3.UnitY : -Vector3.UnitY;
-                float sign = upperName.StartsWith("left", StringComparison.OrdinalIgnoreCase) ? -1f : 1f;
-                poseR[lNode] = Quaternion.Normalize(poseR[lNode] * Quaternion.CreateFromAxisAngle(lAxis, sign * elbowBendDeg * (MathF.PI / 180f)));
-            }
-
-            RelaxArm("leftUpperArm", "leftLowerArm", 70f, 12f);
-            RelaxArm("rightUpperArm", "rightLowerArm", 70f, 12f);
-            var poseWorld = ComputeAllWorld(poseR);
+            // Do not bake a relaxed pose into the vertices. Applying weighted skinning twice
+            // permanently pinches the shoulders and twists cuffs on raised-arm performances.
 
             // 3. Parse Skins, SpringBone Chains & Build 128-Bone GPU Skinning Palette!
             var skinMatrices = new List<Matrix4x4[]>();
@@ -624,7 +597,7 @@ internal static class GlbVrmModelLoader
                     for (int j = 0; j < joints.Length; j++)
                     {
                         var ibm = ibms is not null && j < ibms.Length ? ibms[j] : Matrix4x4.Identity;
-                        var pw = joints[j] >= 0 && joints[j] < nodeCount ? poseWorld[joints[j]] : Matrix4x4.Identity;
+                        var pw = joints[j] >= 0 && joints[j] < nodeCount ? bindWorld[joints[j]] : Matrix4x4.Identity;
                         mats[j] = ibm * pw;
                     }
                     skinMatrices.Add(mats);
@@ -639,7 +612,7 @@ internal static class GlbVrmModelLoader
             Array.Fill(humanoidNodes, -1);
             foreach (var kv in humanBones)
             {
-                if (VrmSkeletonData.TryMapVrmBoneName(kv.Key, out var hId) && kv.Value >= 0 && kv.Value < nodeCount)
+                if (VrmSkeletonData.TryMapVrmBoneName(kv.Key, out var hId, isVrm1) && kv.Value >= 0 && kv.Value < nodeCount)
                     humanoidNodes[(int)hId] = kv.Value;
             }
 
@@ -655,7 +628,7 @@ internal static class GlbVrmModelLoader
                 paletteList.Add(nIdx);
             }
 
-            // Priority 1: All mapped Humanoid bones + their ancestors so core pose is 100% lossless
+            // Priority 1: All mapped Humanoid bones so core pose is 100% lossless
             for (int h = 0; h < humanoidNodes.Length; h++)
             {
                 int hn = humanoidNodes[h];
@@ -664,8 +637,8 @@ internal static class GlbVrmModelLoader
             // Priority 2: VRM SpringBone hair/skirt/ribbon chains (for silky dynamic secondary motion!)
             foreach (var ch in springChains)
             {
-                foreach (int sn in ch.NodeIndices)
-                    TryAllocatePalette(sn);
+                // Tip-only nodes do not rotate; spending slots on them starves other chains.
+                for (int k = 0; k + 1 < ch.NodeIndices.Length; k++) TryAllocatePalette(ch.NodeIndices[k]);
             }
             // Priority 3: All skin joint nodes (up to 128 total; overflow gracefully folds to nearest allocated ancestor!)
             foreach (var jArr in skinJointNodes)
@@ -772,7 +745,7 @@ internal static class GlbVrmModelLoader
             for (int n = 0; n < nodeCount; n++)
             {
                 if (nodeMesh[n] >= 0)
-                    meshInstances.Add((n, nodeMesh[n], nodeSkin[n], poseWorld[n]));
+                    meshInstances.Add((n, nodeMesh[n], nodeSkin[n], bindWorld[n]));
             }
             if (meshInstances.Count == 0)
             {
@@ -819,7 +792,7 @@ internal static class GlbVrmModelLoader
                         ? ReadVec2Accessor(binSpan, accessors[uvAccEl.GetInt32()], bufferViews)
                         : null;
 
-                    // Skinning attributes for A-pose arm relaxation!
+                    // Skinning attributes in the source bind pose.
                     (ushort J0, ushort J1, ushort J2, ushort J3)[]? joints0 = null;
                     Vector4[]? weights0 = null;
                     if (jointsMat is not null && attrs.TryGetProperty("JOINTS_0", out var jEl) && attrs.TryGetProperty("WEIGHTS_0", out var wEl))
@@ -1044,7 +1017,7 @@ internal static class GlbVrmModelLoader
             Vector3 GetBonePos(string boneName, Vector3 fallback)
             {
                 if (humanBones.TryGetValue(boneName, out int bi) && bi >= 0 && bi < nodeCount)
-                    return Vector3.Transform(poseWorld[bi].Translation, facingFix);
+                    return Vector3.Transform(bindWorld[bi].Translation, facingFix);
                 return fallback;
             }
 
@@ -1117,7 +1090,7 @@ internal static class GlbVrmModelLoader
                 }
             }
 
-            // Build immutable VrmSkeletonData for zero-overhead GPU 128-bone Delta-from-Rest-A-Pose skinning!
+            // Build immutable VrmSkeletonData for zero-overhead GPU 128-bone delta-from-bind skinning!
             VrmSkeletonData? skeletonData = null;
             if (nodeCount > 0 && paletteList.Count > 0)
             {
@@ -1125,7 +1098,7 @@ internal static class GlbVrmModelLoader
                 var topo = BuildTopologicalOrder(nodeCount, parentIdx);
                 var restWorldStage = new Matrix4x4[nodeCount];
                 for (int i = 0; i < nodeCount; i++)
-                    restWorldStage[i] = poseWorld[i] * stageXform;
+                    restWorldStage[i] = bindWorld[i] * stageXform;
 
                 var palArr = paletteList.ToArray();
                 var invRestStage = new Matrix4x4[palArr.Length];
@@ -1142,11 +1115,12 @@ internal static class GlbVrmModelLoader
                     ParentIndices = parentIdx,
                     TopologicalOrder = topo,
                     BindLocalT = localT,
-                    RestLocalR = poseR,
+                    RestLocalR = localR,
                     BindLocalS = localS,
                     LocalMatOverride = localMatOverride,
                     StageTransform = stageXform,
                     NormScale = normScale,
+                    SoleY = normMinP.Y,
                     IsVrm0 = isVrm0,
                     PaletteCount = palArr.Length,
                     PaletteToNode = palArr,
@@ -1155,6 +1129,25 @@ internal static class GlbVrmModelLoader
                     HumanoidNodes = humanoidNodes,
                     SpringChains = springChains
                 };
+                if (hasHumanoid && skeletonData.GetBoneNode(HumanoidBoneId.RightUpperArm) >= 0)
+                {
+                    // Static framing needs the relaxed subject, not the width of the source T pose.
+                    var idle = new True3DSkeletonAnimator();
+                    idle.BindSkeleton(skeletonData);
+                    var palette = idle.GpuBoneMatricesTransposed.Select(Matrix4x4.Transpose).ToArray();
+                    normMinP = new Vector3(float.MaxValue);
+                    normMaxP = new Vector3(float.MinValue);
+                    foreach (var sm in subMeshes)
+                    foreach (ref readonly var v in sm.BaseVertices.AsSpan())
+                    {
+                        Vector4 w = v.BoneWeights;
+                        var p = w == Vector4.Zero ? v.Pos :
+                            Vector3.Transform(v.Pos, palette[v.BoneIdx0]) * w.X + Vector3.Transform(v.Pos, palette[v.BoneIdx1]) * w.Y +
+                            Vector3.Transform(v.Pos, palette[v.BoneIdx2]) * w.Z + Vector3.Transform(v.Pos, palette[v.BoneIdx3]) * w.W;
+                        normMinP = Vector3.Min(normMinP, p);
+                        normMaxP = Vector3.Max(normMaxP, p);
+                    }
+                }
             }
 
             // Sort submeshes: Opaque -> Mask -> Blend (ordered by RenderQueue then MaterialIndex!)

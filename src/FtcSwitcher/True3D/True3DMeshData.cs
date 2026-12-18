@@ -47,7 +47,19 @@ internal enum HumanoidBoneId
     RightLowerLeg = 19,
     RightFoot = 20,
     RightToes = 21,
-    Count = 22
+    // Preserve the V4 joint numbers. Each hand is five contiguous, three-joint digits.
+    LeftEye = 22, RightEye = 23,
+    LeftThumbProximal = 24, LeftThumbIntermediate, LeftThumbDistal,
+    LeftIndexProximal, LeftIndexIntermediate, LeftIndexDistal,
+    LeftMiddleProximal, LeftMiddleIntermediate, LeftMiddleDistal,
+    LeftRingProximal, LeftRingIntermediate, LeftRingDistal,
+    LeftLittleProximal, LeftLittleIntermediate, LeftLittleDistal,
+    RightThumbProximal = 39, RightThumbIntermediate, RightThumbDistal,
+    RightIndexProximal, RightIndexIntermediate, RightIndexDistal,
+    RightMiddleProximal, RightMiddleIntermediate, RightMiddleDistal,
+    RightRingProximal, RightRingIntermediate, RightRingDistal,
+    RightLittleProximal, RightLittleIntermediate, RightLittleDistal,
+    Count = 54
 }
 
 internal sealed class VrmSpringBoneChain
@@ -64,7 +76,7 @@ internal sealed class VrmSpringBoneChain
 /// <summary>
 /// Full immutable skeleton topology extracted from a VRM / glTF 2.0 model.
 /// Shared across viewport instances (zero duplicate allocation); each viewport maintains
-/// its own lightweight True3DSkeletonAnimator driving Delta-from-Rest-A-Pose matrices into BoneCB[128].
+/// its own lightweight True3DSkeletonAnimator driving Delta-from-bind matrices into BoneCB[128].
 /// </summary>
 internal sealed class VrmSkeletonData
 {
@@ -75,7 +87,7 @@ internal sealed class VrmSkeletonData
     public int[] ParentIndices { get; init; } = Array.Empty<int>();
     public int[] TopologicalOrder { get; init; } = Array.Empty<int>();
     public Vector3[] BindLocalT { get; init; } = Array.Empty<Vector3>();
-    public Quaternion[] RestLocalR { get; init; } = Array.Empty<Quaternion>(); // Relaxed A-Pose local rotation
+    public Quaternion[] RestLocalR { get; init; } = Array.Empty<Quaternion>(); // Original bind rotation; skin only once, on the GPU.
     public Vector3[] BindLocalS { get; init; } = Array.Empty<Vector3>();
     public Matrix4x4?[] LocalMatOverride { get; init; } = Array.Empty<Matrix4x4?>();
 
@@ -83,6 +95,7 @@ internal sealed class VrmSkeletonData
     public Matrix4x4 StageTransform { get; init; } = Matrix4x4.Identity;
     public float NormScale { get; init; } = 1f;
     public bool IsVrm0 { get; init; }
+    public float? SoleY { get; init; }
 
     // Palette of up to 128 GPU bone slots: PaletteToNode[slot] = glTF node index
     public int PaletteCount { get; init; }
@@ -102,36 +115,21 @@ internal sealed class VrmSkeletonData
         return i >= 0 && i < HumanoidNodes.Length ? HumanoidNodes[i] : -1;
     }
 
-    public static bool TryMapVrmBoneName(string? name, out HumanoidBoneId id)
+    private static readonly Dictionary<string, HumanoidBoneId> BoneNames = Enum.GetValues<HumanoidBoneId>()
+        .Where(id => id != HumanoidBoneId.Count).ToDictionary(id => id.ToString(), StringComparer.OrdinalIgnoreCase);
+
+    // Keep VRM0's names internally. VRM1 / VRMA rename the first two thumb joints.
+    public static bool TryMapVrmBoneName(string? name, out HumanoidBoneId id, bool vrm1 = false)
     {
-        id = default;
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        switch (name.Trim().ToLowerInvariant())
+        string key = name?.Trim() ?? string.Empty;
+        if (vrm1)
         {
-            case "hips": id = HumanoidBoneId.Hips; return true;
-            case "spine": id = HumanoidBoneId.Spine; return true;
-            case "chest": id = HumanoidBoneId.Chest; return true;
-            case "upperchest": id = HumanoidBoneId.UpperChest; return true;
-            case "neck": id = HumanoidBoneId.Neck; return true;
-            case "head": id = HumanoidBoneId.Head; return true;
-            case "leftshoulder": id = HumanoidBoneId.LeftShoulder; return true;
-            case "leftupperarm": id = HumanoidBoneId.LeftUpperArm; return true;
-            case "leftlowerarm": id = HumanoidBoneId.LeftLowerArm; return true;
-            case "lefthand": id = HumanoidBoneId.LeftHand; return true;
-            case "rightshoulder": id = HumanoidBoneId.RightShoulder; return true;
-            case "rightupperarm": id = HumanoidBoneId.RightUpperArm; return true;
-            case "rightlowerarm": id = HumanoidBoneId.RightLowerArm; return true;
-            case "righthand": id = HumanoidBoneId.RightHand; return true;
-            case "leftupperleg": id = HumanoidBoneId.LeftUpperLeg; return true;
-            case "leftlowerleg": id = HumanoidBoneId.LeftLowerLeg; return true;
-            case "leftfoot": id = HumanoidBoneId.LeftFoot; return true;
-            case "lefttoes": id = HumanoidBoneId.LeftToes; return true;
-            case "rightupperleg": id = HumanoidBoneId.RightUpperLeg; return true;
-            case "rightlowerleg": id = HumanoidBoneId.RightLowerLeg; return true;
-            case "rightfoot": id = HumanoidBoneId.RightFoot; return true;
-            case "righttoes": id = HumanoidBoneId.RightToes; return true;
-            default: return false;
+            if (key.Equals("leftThumbProximal", StringComparison.OrdinalIgnoreCase)) key = "LeftThumbIntermediate";
+            if (key.Equals("rightThumbProximal", StringComparison.OrdinalIgnoreCase)) key = "RightThumbIntermediate";
         }
+        if (key.Equals("leftThumbMetacarpal", StringComparison.OrdinalIgnoreCase)) key = "LeftThumbProximal";
+        if (key.Equals("rightThumbMetacarpal", StringComparison.OrdinalIgnoreCase)) key = "RightThumbProximal";
+        return BoneNames.TryGetValue(key, out id);
     }
 }
 

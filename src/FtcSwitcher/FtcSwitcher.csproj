@@ -39,6 +39,7 @@
     <EmbeddedResource Include="Assets\AnimePortraits\*.jpg" LogicalName="FtcSwitcher.Assets.AnimePortraits.%(Filename)%(Extension)" />
     <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
     <EmbeddedResource Include="EmbeddedOAuthClients.json" LogicalName="FtcSwitcher.EmbeddedOAuthClients.json" Condition="Exists('EmbeddedOAuthClients.json')" />
+    <EmbeddedResource Include="Assets\DawnArt\*.png" LogicalName="FtcSwitcher.DawnArt.%(Filename)%(Extension)" />
     <Content Include="..\..\assets\models\*.vrm" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <InternalsVisibleTo Include="FtcSwitcher.Tests" />
   </ItemGroup>

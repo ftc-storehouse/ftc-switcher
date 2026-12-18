@@ -828,7 +828,7 @@ internal sealed partial class StyleStudioForm
     {
         var activePack = AnimeSkillCatalog.ResolveForRecipe(_recipe);
 
-        y = AddTrue3DSectionHeader("① 实时 GPU 骨骼动作演武（内置 20 套 + 全球 .vrma / .vmd / .bvh 动捕通吃）", w, y);
+        y = AddTrue3DSectionHeader("① 动作 · 日常与战斗", w, y);
         (string Label, string ClipId, bool LoopBase)[] quickActions =
         [
             ("呼吸待机", "idle_breath", true),
@@ -856,12 +856,12 @@ internal sealed partial class StyleStudioForm
             {
                 if (act.ClipId == "_combo")
                 {
-                    var pCol = True3DMeshAccumulator.HexToLinear(activePack.BasicSkill.PrimaryHex, new System.Numerics.Vector3(0.22f, 0.78f, 1f));
-                    _studioLiveViewport?.TriggerComboHit(activePack.BasicSkill.Weapon == SummonWeaponKind.None ? SummonWeaponKind.Katana : activePack.BasicSkill.Weapon, pCol);
-                    SetCodeStatus($"⚔ 演武台连招触发 · 连续点击可打出三段连击！", isError: false);
+                    _studioLiveViewport?.PlayPerformance(activePack.BasicSkill,true,_settings.SkillSfxEnabled,
+                        _settings.PerformanceReduceFlash,_settings.PerformanceQuality);
                 }
                 else if (act.LoopBase)
                 {
+                    cfg.CustomMotionPath=null;
                     cfg.DefaultActionId = act.ClipId;
                     _studioLiveViewport?.SetBaseActionById(act.ClipId);
                     NotifyTrue3DRecipeEdited(commitImmediately: true);
@@ -869,6 +869,7 @@ internal sealed partial class StyleStudioForm
                 }
                 else
                 {
+                    _studioLiveViewport?.StopPerformance();
                     _studioLiveViewport?.PlayOneShotActionById(act.ClipId);
                 }
             };
@@ -895,6 +896,7 @@ internal sealed partial class StyleStudioForm
             cfg.DefaultActionId = "idle_breath";
             _studioLiveViewport?.CancelActionsAndSkill();
             _studioLiveViewport?.SetBaseActionById("idle_breath");
+            PerformanceStage.Stop();
             DesktopVfxStage.AbortActiveStage();
             NotifyTrue3DRecipeEdited(commitImmediately: true);
         };
@@ -902,8 +904,8 @@ internal sealed partial class StyleStudioForm
         _true3DThemedControls.Add(stopMotBtn);
         y += S(36);
 
-        // ② 56 Famous Anime Characters Authentic Original Skill Selector + Live Fullscreen Cast!
-        y = AddTrue3DSectionHeader($"② 56 位知名动漫原著技能装备（当前：{activePack.CharacterName} · {activePack.UltimateSkill.SkillTitle}）", w, y);
+        // Skill selector and playback controls
+        y = AddTrue3DSectionHeader($"② 技能演出 · {activePack.CharacterName}  /  {activePack.UltimateSkill.SkillTitle}", w, y);
 
         var skillCombo = new ComboBox
         {
@@ -929,22 +931,22 @@ internal sealed partial class StyleStudioForm
             PushUndoSnapshot();
             cfg.EquippedSkillPackId = picked.CharacterId;
             NotifyTrue3DRecipeEdited(commitImmediately: true);
-            PreviewSkillOnStudioStage(picked.BasicSkill);
-            SetCodeStatus($"⚡ 已装备「{picked.CharacterName}」原著技能：{picked.BasicSkill.SkillTitle} / {picked.UltimateSkill.SkillTitle}", isError: false);
+            _studioLiveViewport?.StopPerformance();
+            SetCodeStatus($"⚡ 已装备「{picked.CharacterName}」技能 · {picked.BasicSkill.SkillTitle} / {picked.UltimateSkill.SkillTitle}", isError: false);
             RebuildTrue3DSubTab();
         };
         _rightTrue3DScroll.Controls.Add(skillCombo);
         _true3DThemedControls.Add(skillCombo);
         y += S(34);
 
-        // 4 Theatrical Live Action Buttons (Cast Q / Cast Ultimate R / Gravity Collapse Sandbox / Record 3s GIF!)
+        // Local Q, cinematic R, sandbox, playback and full-duration GIF.
         int qGap = S(6), qbw = (w - qGap) / 2, qbh = S(32);
-        var btnCastQ = MakeFlatButton($"⚡ 试放小技：{activePack.BasicSkill.SkillTitle}", primary: false);
+        var btnCastQ = MakeFlatButton($"Q   {activePack.BasicSkill.SkillTitle}", primary: false);
         btnCastQ.Bounds = new Rectangle(0, y, qbw, qbh);
         btnCastQ.Font = UiPaintCache.PixelFont(11.0, true, DeviceDpi);
         btnCastQ.Click += (_, _) => TriggerStudioSkillCast(activePack.BasicSkill);
 
-        var btnCastR = MakeFlatButton($"🔥 实机全屏大招：{activePack.UltimateSkill.SkillTitle}", primary: true);
+        var btnCastR = MakeFlatButton($"R   全屏 · {activePack.UltimateSkill.SkillTitle}", primary: true);
         btnCastR.Bounds = new Rectangle(qbw + qGap, y, w - qbw - qGap, qbh);
         btnCastR.Font = UiPaintCache.PixelFont(11.0, true, DeviceDpi);
         btnCastR.Click += (_, _) => TriggerStudioSkillCast(activePack.UltimateSkill);
@@ -952,12 +954,26 @@ internal sealed partial class StyleStudioForm
         _true3DThemedControls.Add(btnCastQ); _true3DThemedControls.Add(btnCastR);
         y += qbh + S(6);
 
-        var btnSandbox = MakeFlatButton("🌌 桌面重力坍缩游乐场（鼠标抓扔图标 · Esc复原）", primary: false);
+        var watch=MakeFlatButton("宽屏预览  /  三连击与奥义",primary:false);
+        watch.Bounds=new(0,y,qbw,S(28));
+        watch.Click+=(_,_)=>OpenPerformancePlayer(activePack);
+        var quality=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList,Bounds=new(qbw+qGap,y,w-qbw-qGap,S(28)),
+            BackColor=Palette.CardBackground,ForeColor=Palette.TextPrimary,Font=UiPaintCache.PixelFont(11,false,DeviceDpi) };
+        quality.Items.AddRange(["自动画质 · 720p","高画质 · 1080p","流畅 · 540p"]);
+        quality.SelectedIndex=Math.Clamp(_settings.PerformanceQuality,0,2);
+        quality.SelectedIndexChanged+=(_,_)=>{_settings.PerformanceQuality=quality.SelectedIndex;CommitStyleChange();};
+        _rightTrue3DScroll.Controls.AddRange([watch,quality]);
+        _true3DThemedControls.Add(watch);
+        y+=S(35);
+        y=AddTrue3DCheckboxRow(w,y,
+            ("智能取景",()=>cfg.SmartFraming,v=>{cfg.SmartFraming=v;NotifyTrue3DRecipeEdited(commitImmediately:true);}),
+            ("减弱闪光",()=>_settings.PerformanceReduceFlash,v=>{_settings.PerformanceReduceFlash=v;CommitStyleChange();}));
+        var btnSandbox = MakeFlatButton("桌面重力沙盒  /  Esc 退出", primary: false);
         btnSandbox.Bounds = new Rectangle(0, y, qbw, S(28));
         btnSandbox.Font = UiPaintCache.PixelFont(10.6, false, DeviceDpi);
         btnSandbox.Click += (_, _) => TriggerStudioSkillCast(AnimeSkillCatalog.GravityCollapseSandboxSkill);
 
-        var btnExportGif = MakeFlatButton("● 录 3 秒大招高燃动图 (.gif 直出)", primary: false);
+        var btnExportGif = MakeFlatButton("导出完整奥义 GIF", primary: false);
         btnExportGif.Bounds = new Rectangle(qbw + qGap, y, w - qbw - qGap, S(28));
         btnExportGif.Font = UiPaintCache.PixelFont(10.6, true, DeviceDpi);
         btnExportGif.Click += (_, _) => ExportHighEnergySkillGif(activePack.UltimateSkill);
@@ -985,8 +1001,8 @@ internal sealed partial class StyleStudioForm
             try { clipText = Clipboard.GetText(); } catch { }
             if (AnimeSkillCatalog.TryDecodeSkillCode(clipText, out var decodedSk, out var skErr) && decodedSk is not null)
             {
-                TriggerStudioSkillCast(decodedSk);
-                SetCodeStatus($"🔥 正在实机试放分享技能「{decodedSk.SkillTitle}」！", isError: false);
+                PreviewSkillOnStudioStage(decodedSk);
+                SetCodeStatus($"🔥 正在窗口预览分享技能「{decodedSk.SkillTitle}」！", isError: false);
             }
             else
             {
@@ -1026,13 +1042,13 @@ internal sealed partial class StyleStudioForm
         y += S(34);
 
         // ④ Full Theatrical VFX, Audio Pulse & AI Companion Switches
-        y = AddTrue3DSectionHeader("④ 全屏特效、WASAPI 音乐律动、打字充能与 AI 联动开关", w, y);
+        y = AddTrue3DSectionHeader("④ 声音、热键与桌面交互", w, y);
         y = AddTrue3DCheckboxRow(w, y,
-            ("0.45s 动漫 Cut-In 书法特写条", () => _settings.SkillCutInBannerEnabled, v => { _settings.SkillCutInBannerEnabled = v; CommitStyleChange(); }),
-            ("零依赖合成震撼技能音效", () => _settings.SkillSfxEnabled, v => { _settings.SkillSfxEnabled = v; CommitStyleChange(); }));
+            ("旧版桌面特效标题", () => _settings.SkillCutInBannerEnabled, v => { _settings.SkillCutInBannerEnabled = v; CommitStyleChange(); }),
+            ("技能音效", () => _settings.SkillSfxEnabled, v => { _settings.SkillSfxEnabled = v; CommitStyleChange(); }));
         y = AddTrue3DCheckboxRow(w, y,
-            ("启用真实屏幕 3D 物理碎裂", () => _settings.SkillScreenShatterEnabled, v => { _settings.SkillScreenShatterEnabled = v; CommitStyleChange(); }),
-            ("启用桌面文件只读安全摧毁幻术", () => _settings.SkillFileIllusionEnabled, v => { _settings.SkillFileIllusionEnabled = v; CommitStyleChange(); }));
+            ("旧版屏幕碎裂", () => _settings.SkillScreenShatterEnabled, v => { _settings.SkillScreenShatterEnabled = v; CommitStyleChange(); }),
+            ("旧版文件幻术", () => _settings.SkillFileIllusionEnabled, v => { _settings.SkillFileIllusionEnabled = v; CommitStyleChange(); }));
         y = AddTrue3DCheckboxRow(w, y,
             ("全局热键 Ctrl+Shift+Q(连招) / R(奥义)", () => _settings.SkillGlobalHotkeysEnabled, v => { _settings.SkillGlobalHotkeysEnabled = v; CommitStyleChange(); }),
             ("AI 截图排错联动「一刀斩 BUG」", () => _settings.AiBugSlashEnabled, v => { _settings.AiBugSlashEnabled = v; CommitStyleChange(); }));
@@ -1043,25 +1059,25 @@ internal sealed partial class StyleStudioForm
         return y + S(10);
     }
 
-    private void PreviewSkillOnStudioStage(SkillVfxDescriptor skill)
-    {
-        var clip = VrmaVmdMotionLoader.GetBuiltinOrDefault(skill.MotionClipId);
-        var pCol = True3DMeshAccumulator.HexToLinear(skill.PrimaryHex, new System.Numerics.Vector3(0.22f, 0.78f, 1f));
-        var sCol = True3DMeshAccumulator.HexToLinear(skill.SecondaryHex, new System.Numerics.Vector3(0.68f, 0.35f, 1f));
-        _studioLiveViewport?.TriggerSkillPerformance(clip, skill.Weapon, pCol, sCol, skill.ImpactNormTime, skill.EnableBulletTime, skill.GhostMode);
-    }
+    private void PreviewSkillOnStudioStage(SkillVfxDescriptor skill) =>
+        _studioLiveViewport?.PlayPerformance(skill,false,_settings.SkillSfxEnabled,
+            _settings.PerformanceReduceFlash,_settings.PerformanceQuality);
 
     private void TriggerStudioSkillCast(SkillVfxDescriptor skill)
     {
-        PreviewSkillOnStudioStage(skill);
-        var opts = new SkillPlaybackOptions(
-            _settings.SkillCutInBannerEnabled,
-            _settings.SkillSfxEnabled,
-            _settings.SkillScreenShatterEnabled,
-            _settings.SkillFileIllusionEnabled);
-        var origin = new Point(Left + _liveStage.Left + _liveStage.Width / 2, Top + _liveStage.Top + _liveStage.Height / 2);
-        DesktopVfxStage.LaunchFullscreenSkill(skill, origin, opts, _studioLiveViewport);
-        SetCodeStatus($"🔥 正在实机释放「{skill.SkillTitle}」— 随时按 Esc 可 0ms 秒停复原！", isError: false);
+        var origin=PointToScreen(new Point(Width/2,Height/2));
+        if(skill.Archetype==VfxMacroArchetype.GravityCollapseSandbox)
+        {
+            PerformanceStage.Stop();
+            _studioLiveViewport?.StopPerformance();
+            var opts=new SkillPlaybackOptions(_settings.SkillCutInBannerEnabled,_settings.SkillSfxEnabled,
+                _settings.SkillScreenShatterEnabled,_settings.SkillFileIllusionEnabled);
+            DesktopVfxStage.LaunchFullscreenSkill(skill,origin,opts,_studioLiveViewport);
+        }
+        else if(skill.IsUltimate)
+            PerformanceStage.Play(_recipe,skill,_studioLiveViewport,origin,_settings.SkillSfxEnabled,
+                _settings.PerformanceReduceFlash,_settings.PerformanceQuality);
+        else PreviewSkillOnStudioStage(skill);
     }
 
     private void ImportExternalMotionDialog()
@@ -1092,52 +1108,29 @@ internal sealed partial class StyleStudioForm
         SetCodeStatus($"★ 已导入 {clip.SourceFormat.ToUpperInvariant()} 动捕「{clip.DisplayName}」({clip.DurationSec:F1}s) 并实时循环播放！", isError: false);
     }
 
-    private void ExportHighEnergySkillGif(SkillVfxDescriptor skill)
+    private async void ExportHighEnergySkillGif(SkillVfxDescriptor skill)
     {
         using var sfd = new SaveFileDialog
         {
-            Title = "导出 3 秒高燃大招动图 (GIF)",
+            Title = "导出完整演出 (GIF)",
             Filter = "动态 GIF (*.gif)|*.gif",
             FileName = $"FTC_{skill.CharacterName}_{skill.SkillTitle}.gif".Replace(" ", "")
         };
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
         string targetPath = sfd.FileName;
-        SetCodeStatus("● 正在 GPU 极速渲染 24 帧高燃大招动图，请稍候…", isError: false);
-        _ = Task.Run(() =>
+        var recipe=_recipe.Clone();
+        bool reduce=_settings.PerformanceReduceFlash;
+        SetCodeStatus("正在离线渲染完整演出…",isError:false);
+        try
         {
-            var frames = new List<Bitmap>(24);
-            try
-            {
-                var scr = Screen.FromControl(this).Bounds;
-                int gw = 640, gh = Math.Max(360, (int)Math.Round(640.0 * scr.Height / Math.Max(1, scr.Width)));
-                using var bgFull = new Bitmap(scr.Width, scr.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using (var g = Graphics.FromImage(bgFull))
-                    g.CopyFromScreen(scr.Left, scr.Top, 0, 0, new Size(scr.Width, scr.Height), CopyPixelOperation.SourceCopy);
-                using var bgSmall = new Bitmap(gw, gh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using (var g2 = Graphics.FromImage(bgSmall))
-                {
-                    g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g2.DrawImage(bgFull, 0, 0, gw, gh);
-                }
-
-                for (int i = 0; i < 24; i++)
-                {
-                    float nt = 0.14f + (i / 23f) * 0.72f;
-                    frames.Add(DesktopVfxStage.RenderOfflineVfxProof(skill, bgSmall, nt));
-                }
-                AnimatedGifExporter.SaveAnimatedGif(frames, targetPath, frameDelayCs: 8);
-                BeginInvoke(() => SetCodeStatus($"✓ 高燃大招动图已导出：{Path.GetFileName(targetPath)}", isError: false));
-            }
-            catch (Exception ex)
-            {
-                BeginInvoke(() => SetCodeStatus($"导出动图失败：{ex.Message}", isError: true));
-            }
-            finally
-            {
-                foreach (var f in frames) f.Dispose();
-            }
-        });
+            await Task.Run(()=>PerformanceGif.Export(recipe,skill,targetPath,reduce));
+            if(!IsDisposed)SetCodeStatus($"已导出 {Path.GetFileName(targetPath)}",isError:false);
+        }
+        catch(Exception ex)
+        {
+            if(!IsDisposed)SetCodeStatus($"导出失败 · {ex.Message}",isError:true);
+        }
     }
 
     private int AddTrue3DSectionHeader(string title, int w, int y)

@@ -24,11 +24,31 @@ internal static class AnimeSkillCatalog
     public const string GravitySandboxId = "_gravity_sandbox";
     public const string BugSlashId = "_bug_slash";
 
-    private static readonly Lazy<IReadOnlyList<AnimeCharacterSkillPack>> PacksLazy = new(BuildAll56Packs);
+    private static readonly Lazy<IReadOnlyList<AnimeCharacterSkillPack>> PacksLazy = new(BuildPacks);
     private static readonly Lazy<Dictionary<string, AnimeCharacterSkillPack>> ByIdLazy =
         new(() => PacksLazy.Value.ToDictionary(p => p.CharacterId, StringComparer.OrdinalIgnoreCase));
 
     public static IReadOnlyList<AnimeCharacterSkillPack> AllPacks => PacksLazy.Value;
+
+    public static bool IsDawnLook(AvatarRecipe? recipe) =>
+        recipe?.True3D is { Enabled: true, ArtifactKind: True3DArtifactKind.SeraphSixWings } cfg &&
+        string.Equals(cfg.ExternalModelPath, "builtin:Sendagaya_Shino.vrm", StringComparison.OrdinalIgnoreCase);
+
+    private static List<AnimeCharacterSkillPack> BuildPacks()
+    {
+        var packs = BuildAll56Packs().ToList();
+        var basic = new SkillVfxDescriptor("dawn_q", "黎明守望者", "掠羽", "", "dawn_1",
+            VfxMacroArchetype.DimensionScreenSplit, FileDestructionMode.None, VfxSfxPreset.KatanaSlash,
+            VfxAtlasSprite.InkSlash, VfxAtlasSprite.StarSpark, SummonWeaponKind.Katana, 0,
+            "#63D9E7", "#E9C782", 0.65f, 0.30f / 0.65f, false, false, ParticleCount: 200, IsUltimate: false);
+        packs.Insert(0, new("dawn", "黎明守望者", "天穹回响", "一羽破晓", basic, basic with
+        {
+            SkillId = "dawn_r", SkillTitle = "一羽破晓", MotionClipId = "dawn_ultimate",
+            DurationSec = 5.2f, ImpactNormTime = 2.92f / 5.2f, IsUltimate = true,
+            SecondaryHex = "#FFD9B0", EnableImpactFrame = true, EnableBulletTime = true
+        }));
+        return packs;
+    }
 
     public static SkillVfxDescriptor GravityCollapseSandboxSkill { get; } = new(
         SkillId: GravitySandboxId,
@@ -97,6 +117,8 @@ internal static class AnimeSkillCatalog
                 && ByIdLazy.Value.TryGetValue(recipe.True3D.EquippedSkillPackId.Trim(), out var eq))
                 return eq;
 
+            if (IsDawnLook(recipe)) return ByIdLazy.Value["dawn"];
+
             // 2. 2.5D Anime Portrait exact character ID match (all 56 characters!)
             if (!string.IsNullOrWhiteSpace(recipe.PortraitId))
             {
@@ -113,6 +135,7 @@ internal static class AnimeSkillCatalog
             {
                 foreach (var pack in AllPacks)
                 {
+                    if (pack.CharacterId == "dawn") continue;
                     if (probe.Contains(pack.CharacterId, StringComparison.OrdinalIgnoreCase)
                         || probe.Contains(pack.CharacterName, StringComparison.OrdinalIgnoreCase))
                         return pack;
@@ -163,7 +186,7 @@ internal static class AnimeSkillCatalog
             }
             skill = parsed with
             {
-                DurationSec = Math.Clamp(parsed.DurationSec, 1.0f, 15.0f),
+                DurationSec = Math.Clamp(parsed.DurationSec, parsed.SkillId == "dawn_q" ? 0.65f : 1f, 15f),
                 ImpactNormTime = Math.Clamp(parsed.ImpactNormTime, 0.05f, 0.65f),
                 ParticleCount = Math.Clamp(parsed.ParticleCount, 200, 3000)
             };

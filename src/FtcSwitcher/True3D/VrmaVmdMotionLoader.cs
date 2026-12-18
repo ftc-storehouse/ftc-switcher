@@ -57,6 +57,7 @@ internal sealed class MotionBoneTrack
 
     private static float EvaluateCubicBezier(float x, float x1, float y1, float x2, float y2)
     {
+        if (x1 == 1f / 3f && x2 == 2f / 3f && y1 == 0f && y2 == 1f) return x * x * (3f - 2f * x);
         if (MathF.Abs(x1 - y1) < 0.01f && MathF.Abs(x2 - y2) < 0.01f) return x;
         float t = x;
         for (int i = 0; i < 4; i++)
@@ -84,6 +85,10 @@ internal sealed class HumanoidMotionClip
     public bool UpperBodyMaskAllowed { get; init; }
     public bool IsAbsoluteFromTPose { get; init; }
     public float SuggestedSmileDelta { get; init; }
+    public float ContactSec { get; init; }
+    public float FullBodyFraming { get; init; }
+    public MotionFace[] Face { get; init; } = [];
+    public MotionPlant[] Plants { get; init; } = [];
     public MotionBoneTrack?[] Tracks { get; } = new MotionBoneTrack?[(int)HumanoidBoneId.Count];
 
     public void SetTrack(HumanoidBoneId bone, MotionKeyframe[] frames, bool hasPos = false)
@@ -100,7 +105,7 @@ internal sealed class HumanoidMotionClip
 /// 1) .vrma (VRM 1.0 VRMC_vrm_animation glTF 2.0 binary)
 /// 2) .vmd  (MMD Vocaloid Motion Data with exact cubic Bezier curves &amp; Shift-JIS bone mapping)
 /// 3) .bvh  (Biovision Hierarchy / Mixamo / CMU / AI Video-to-Mocap standard)
-/// Plus 20 curated built-in living &amp; combat anime action clips!
+/// The built-in action library shares this track format with imported animation.
 /// </summary>
 internal static class VrmaVmdMotionLoader
 {
@@ -108,7 +113,7 @@ internal static class VrmaVmdMotionLoader
     private const uint ChunkJson = 0x4E4F534A;
     private const uint ChunkBin = 0x004E4942;
 
-    private static readonly Lazy<IReadOnlyDictionary<string, HumanoidMotionClip>> BuiltinMapLazy = new(BuildBuiltinClips);
+    private static readonly Lazy<IReadOnlyDictionary<string, HumanoidMotionClip>> BuiltinMapLazy = new(PerformanceMotions.Build);
 
     public static IReadOnlyDictionary<string, HumanoidMotionClip> BuiltinClips => BuiltinMapLazy.Value;
 
@@ -200,7 +205,7 @@ internal static class VrmaVmdMotionLoader
         {
             foreach (var prop in hBones.EnumerateObject())
             {
-                if (VrmSkeletonData.TryMapVrmBoneName(prop.Name, out var hId)
+                if (VrmSkeletonData.TryMapVrmBoneName(prop.Name, out var hId, vrm1: true)
                     && prop.Value.TryGetProperty("node", out var nd))
                     nodeToBone[nd.GetInt32()] = hId;
             }
@@ -410,6 +415,26 @@ internal static class VrmaVmdMotionLoader
         {
             if (rawName.SequenceEqual(sjis)) { bone = id; return true; }
         }
+        // Shift-JIS left/right + eye or digit + full-width joint number (thumb starts at zero).
+        if (rawName.Length >= 4 && rawName[..2] is [0x8D, 0xB6] or [0x89, 0x45])
+        {
+            bool left = rawName[0] == 0x8D;
+            if (rawName[2..] is [0x96, 0xDA]) { bone = left ? HumanoidBoneId.LeftEye : HumanoidBoneId.RightEye; return true; }
+            if (rawName[2..] is [_, _, 0x8E, 0x77, 0x82, _])
+            {
+                int digit = rawName[2..4] switch
+                {
+                    [0x90, 0x65] => 0, [0x90, 0x6C] => 1, [0x92, 0x86] => 2,
+                    [0x96, 0xF2] => 3, [0x8F, 0xAC] => 4, _ => -1
+                };
+                int joint = rawName[7] - (digit == 0 ? 0x4F : 0x50);
+                if (digit >= 0 && joint is >= 0 and <= 2)
+                {
+                    bone = (left ? HumanoidBoneId.LeftThumbProximal : HumanoidBoneId.RightThumbProximal) + (3 * digit + joint);
+                    return true;
+                }
+            }
+        }
         // Fallback: ASCII / UTF-8 bone names
         string utf = Encoding.UTF8.GetString(rawName);
         return TryMapGenericBoneName(utf, out bone);
@@ -582,6 +607,8 @@ internal static class VrmaVmdMotionLoader
 
         string s = rawName.Trim().ToLowerInvariant()
             .Replace("mixamorig:", "", StringComparison.Ordinal)
+            .Replace("j_adj_l_", "left", StringComparison.Ordinal)
+            .Replace("j_adj_r_", "right", StringComparison.Ordinal)
             .Replace("j_bip_c_", "", StringComparison.Ordinal)
             .Replace("j_bip_l_", "left", StringComparison.Ordinal)
             .Replace("j_bip_r_", "right", StringComparison.Ordinal)
@@ -589,6 +616,9 @@ internal static class VrmaVmdMotionLoader
             .Replace("-", "", StringComparison.Ordinal)
             .Replace(" ", "", StringComparison.Ordinal);
 
+        if (VrmSkeletonData.TryMapVrmBoneName(s, out bone)) return true;
+        if (s is "leftfaceeye" or "leye") { bone = HumanoidBoneId.LeftEye; return true; }
+        if (s is "rightfaceeye" or "reye") { bone = HumanoidBoneId.RightEye; return true; }
         if (s is "hips" or "pelvis" or "root" or "center" or "bip01pelvis") { bone = HumanoidBoneId.Hips; return true; }
         if (s is "spine" or "spine0" or "spine1" or "lowerback") { bone = HumanoidBoneId.Spine; return true; }
         if (s is "chest" or "spine2" or "upperback") { bone = HumanoidBoneId.Chest; return true; }
@@ -604,6 +634,17 @@ internal static class VrmaVmdMotionLoader
             isR = s.EndsWith("r") || s.Contains(".r");
         }
 
+        if ((isL || isR) && s[^1] is >= '1' and <= '3')
+        {
+            int digit = s.Contains("thumb") ? 0 : s.Contains("index") ? 1 : s.Contains("middle") ? 2 :
+                s.Contains("ring") ? 3 : s.Contains("little") || s.Contains("pinky") ? 4 : -1;
+            if (digit >= 0)
+            {
+                bone = (isR ? HumanoidBoneId.RightThumbProximal : HumanoidBoneId.LeftThumbProximal) + (3 * digit + s[^1] - '1');
+                return true;
+            }
+        }
+        if (s.Contains("hand") && s[^1] is >= '0' and <= '9') return false; // skip finger tips, not wrist keys
         if (s.Contains("shoulder") || s.Contains("clavicle")) { bone = isR ? HumanoidBoneId.RightShoulder : HumanoidBoneId.LeftShoulder; return isL || isR; }
         if (s.Contains("forearm") || s.Contains("lowerarm") || s.Contains("elbow")) { bone = isR ? HumanoidBoneId.RightLowerArm : HumanoidBoneId.LeftLowerArm; return isL || isR; }
         if (s.Contains("upperarm") || s.Contains("arm")) { bone = isR ? HumanoidBoneId.RightUpperArm : HumanoidBoneId.LeftUpperArm; return isL || isR; }
@@ -613,276 +654,6 @@ internal static class VrmaVmdMotionLoader
         if (s.Contains("toe")) { bone = isR ? HumanoidBoneId.RightToes : HumanoidBoneId.LeftToes; return isL || isR; }
         if (s.Contains("foot") || s.Contains("ankle")) { bone = isR ? HumanoidBoneId.RightFoot : HumanoidBoneId.LeftFoot; return isL || isR; }
         return false;
-    }
-
-    // ==================== 4. Built-in Curated 20 Living & Combat Anime Actions ====================
-
-    private static Quaternion EulerDeg(float pitchX, float yawY, float rollZ)
-    {
-        const float d2r = MathF.PI / 180f;
-        return Quaternion.Normalize(Quaternion.CreateFromYawPitchRoll(yawY * d2r, pitchX * d2r, rollZ * d2r));
-    }
-
-    private static MotionKeyframe Kf(float t, float rx, float ry, float rz, Vector3 pos = default, float bx1 = 0.35f, float by1 = 0.0f, float bx2 = 0.25f, float by2 = 1.0f) =>
-        new(t, EulerDeg(rx, ry, rz), pos, bx1, by1, bx2, by2);
-
-    private static IReadOnlyDictionary<string, HumanoidMotionClip> BuildBuiltinClips()
-    {
-        var dict = new Dictionary<string, HumanoidMotionClip>(StringComparer.OrdinalIgnoreCase);
-        void Reg(HumanoidMotionClip c) => dict[c.Id] = c;
-
-        // 1. Natural Living Breathing Idle
-        {
-            var c = new HumanoidMotionClip { Id = "idle_breath", DisplayName = "自然呼吸待机", DurationSec = 3.6f, Loop = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0f, 0f, 0f), Kf(1.8f, -2.5f, 1.5f, 0.8f), Kf(3.6f, 0f, 0f, 0f)]);
-            c.SetTrack(HumanoidBoneId.Chest, [Kf(0f, 0f, 0f, 0f), Kf(1.8f, -3.5f, -1.2f, -0.8f), Kf(3.6f, 0f, 0f, 0f)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 1f, 0f, 1.2f), Kf(1.8f, -1.5f, 2.5f, -1.5f), Kf(3.6f, 1f, 0f, 1.2f)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 2f, 0f, 3f), Kf(1.8f, -2f, 0f, -2f), Kf(3.6f, 2f, 0f, 3f)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 2f, 0f, -3f), Kf(1.8f, -2f, 0f, 2f), Kf(3.6f, 2f, 0f, -3f)]);
-            Reg(c);
-        }
-
-        // 2. Cheerful Wave Hello (also upper-body maskable while sitting!)
-        {
-            var c = new HumanoidMotionClip { Id = "wave_hello", DisplayName = "元气挥手打招呼", DurationSec = 2.0f, Loop = false, UpperBodyMaskAllowed = true, SuggestedSmileDelta = 42f };
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 0, 0, 0), Kf(0.35f, -4, 6, 10), Kf(1.5f, -4, -4, 8), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.Chest, [Kf(0f, 0, 0, 0), Kf(0.4f, -3, -6, 4), Kf(1.6f, -3, -6, 4), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.32f, -25, 18, 128), Kf(1.55f, -25, 18, 128), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.35f, -18, 0, 26), Kf(0.65f, -18, 0, -24), Kf(0.95f, -18, 0, 28), Kf(1.25f, -18, 0, -22), Kf(1.55f, -18, 0, 20), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.4f, 6, 0, -10), Kf(1.6f, 6, 0, -10), Kf(2.0f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 3. Happy Celebration Jump (AI Task Completed!)
-        {
-            var c = new HumanoidMotionClip { Id = "happy_jump", DisplayName = "欢呼雀跃起跳", DurationSec = 1.45f, Loop = false, SuggestedSmileDelta = 68f };
-            c.SetTrack(HumanoidBoneId.Hips, [
-                Kf(0f, 0, 0, 0, Vector3.Zero),
-                Kf(0.24f, 10, 0, 0, new Vector3(0, -0.10f, 0)),
-                Kf(0.62f, -6, 0, 0, new Vector3(0, 0.24f, 0)),
-                Kf(0.98f, 12, 0, 0, new Vector3(0, -0.08f, 0)),
-                Kf(1.45f, 0, 0, 0, Vector3.Zero)
-            ], hasPos: true);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.24f, 18, 0, -10), Kf(0.60f, -28, -14, -135), Kf(1.05f, -15, 0, -110), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.24f, 18, 0, 10), Kf(0.60f, -28, 14, 135), Kf(1.05f, -15, 0, 110), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperLeg, [Kf(0f, 0, 0, 0), Kf(0.24f, -32, 0, 0), Kf(0.62f, -24, 0, -8), Kf(0.98f, -28, 0, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerLeg, [Kf(0f, 0, 0, 0), Kf(0.24f, 56, 0, 0), Kf(0.62f, 62, 0, 0), Kf(0.98f, 48, 0, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperLeg, [Kf(0f, 0, 0, 0), Kf(0.24f, -32, 0, 0), Kf(0.62f, -20, 0, 8), Kf(0.98f, -28, 0, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerLeg, [Kf(0f, 0, 0, 0), Kf(0.24f, 56, 0, 0), Kf(0.62f, 58, 0, 0), Kf(0.98f, 48, 0, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 0, 0, 0), Kf(0.62f, -12, 0, 6), Kf(1.45f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 4. Thinking Chin Pose (AI Reasoning!)
-        {
-            var c = new HumanoidMotionClip { Id = "thinking_chin", DisplayName = "托腮沉思", DurationSec = 3.2f, Loop = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 4, -8, -11), Kf(1.6f, 8, -4, -14), Kf(3.2f, 4, -8, -11)]);
-            c.SetTrack(HumanoidBoneId.Chest, [Kf(0f, 4, 6, -3), Kf(1.6f, 6, 8, -4), Kf(3.2f, 4, 6, -3)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, -52, 26, 48), Kf(1.6f, -56, 28, 52), Kf(3.2f, -52, 26, 48)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, -78, 35, 22), Kf(1.6f, -82, 35, 24), Kf(3.2f, -78, 35, 22)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, -22, -25, -24), Kf(1.6f, -20, -25, -22), Kf(3.2f, -22, -25, -24)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerArm, [Kf(0f, -45, -40, 0), Kf(1.6f, -45, -40, 0), Kf(3.2f, -45, -40, 0)]);
-            Reg(c);
-        }
-
-        // 5. Stretch & Yawn (Sedentary Reminder!)
-        {
-            var c = new HumanoidMotionClip { Id = "stretch_yawn", DisplayName = "慵懒伸懒腰", DurationSec = 2.6f, Loop = false, UpperBodyMaskAllowed = true, SuggestedSmileDelta = 18f };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.8f, -14, 0, 0), Kf(1.8f, -16, 0, 0), Kf(2.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 0, 0, 0), Kf(0.9f, -18, 0, 6), Kf(1.8f, -15, 0, -6), Kf(2.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.8f, -22, -10, -148), Kf(1.8f, -18, -10, -152), Kf(2.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.8f, -22, 10, 148), Kf(1.8f, -18, 10, 152), Kf(2.6f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 6. Sleepy Head Nod
-        {
-            var c = new HumanoidMotionClip { Id = "sleepy_nod", DisplayName = "深夜打瞌睡", DurationSec = 3.2f, Loop = true, UpperBodyMaskAllowed = true, SuggestedSmileDelta = -22f };
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 6, 0, 4), Kf(1.5f, 26, 4, 8), Kf(2.15f, 34, 6, 10), Kf(2.38f, -8, -2, -3), Kf(3.2f, 6, 0, 4)]);
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 4, 0, 0), Kf(2.1f, 12, 0, 0), Kf(2.4f, -2, 0, 0), Kf(3.2f, 4, 0, 0)]);
-            Reg(c);
-        }
-
-        // 7. Sit On Window Edge (dangling legs swinging happily!)
-        {
-            var c = new HumanoidMotionClip { Id = "sit_edge", DisplayName = "坐窗口顶边晃腿", DurationSec = 2.4f, Loop = true, SuggestedSmileDelta = 26f };
-            c.SetTrack(HumanoidBoneId.Hips, [Kf(0f, -6, 0, 0, new Vector3(0, -0.20f, 0)), Kf(1.2f, -4, 0, 0, new Vector3(0, -0.19f, 0)), Kf(2.4f, -6, 0, 0, new Vector3(0, -0.20f, 0))], hasPos: true);
-            c.SetTrack(HumanoidBoneId.LeftUpperLeg, [Kf(0f, -86, 0, -5), Kf(1.2f, -84, 0, -5), Kf(2.4f, -86, 0, -5)]);
-            c.SetTrack(HumanoidBoneId.RightUpperLeg, [Kf(0f, -86, 0, 5), Kf(1.2f, -84, 0, 5), Kf(2.4f, -86, 0, 5)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerLeg, [Kf(0f, 92, 0, 0), Kf(0.6f, 62, 0, 0), Kf(1.2f, 92, 0, 0), Kf(1.8f, 108, 0, 0), Kf(2.4f, 92, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerLeg, [Kf(0f, 92, 0, 0), Kf(0.6f, 108, 0, 0), Kf(1.2f, 92, 0, 0), Kf(1.8f, 62, 0, 0), Kf(2.4f, 92, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 10, 0, -14), Kf(1.2f, 14, 0, -16), Kf(2.4f, 10, 0, -14)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 10, 0, 14), Kf(1.2f, 14, 0, 16), Kf(2.4f, 10, 0, 14)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 2, -4, 5), Kf(1.2f, -2, 4, -5), Kf(2.4f, 2, -4, 5)]);
-            Reg(c);
-        }
-
-        // 8. Peek From Window Side Edge
-        {
-            var c = new HumanoidMotionClip { Id = "peek_side", DisplayName = "扒窗口侧边偷看", DurationSec = 2.8f, Loop = true, SuggestedSmileDelta = 30f };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 4, -12, 18), Kf(1.4f, 2, -16, 22), Kf(2.8f, 4, -12, 18)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, -4, 18, -14), Kf(1.4f, -6, 24, -18), Kf(2.8f, -4, 18, -14)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, -62, 15, -45), Kf(1.4f, -64, 15, -48), Kf(2.8f, -62, 15, -45)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerArm, [Kf(0f, -35, 0, 0), Kf(2.8f, -35, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, -50, -10, 35), Kf(1.4f, -54, -10, 38), Kf(2.8f, -50, -10, 35)]);
-            Reg(c);
-        }
-
-        // 9. Rhythm Groove Dance (also syncs to WASAPI music tempo!)
-        {
-            var c = new HumanoidMotionClip { Id = "dance_groove", DisplayName = "音乐节拍轻舞", DurationSec = 2.0f, Loop = true, SuggestedSmileDelta = 46f };
-            c.SetTrack(HumanoidBoneId.Hips, [
-                Kf(0f, 0, -8, -5, new Vector3(-0.04f, -0.02f, 0)),
-                Kf(0.5f, 0, 0, 0, new Vector3(0f, 0.03f, 0)),
-                Kf(1.0f, 0, 8, 5, new Vector3(0.04f, -0.02f, 0)),
-                Kf(1.5f, 0, 0, 0, new Vector3(0f, 0.03f, 0)),
-                Kf(2.0f, 0, -8, -5, new Vector3(-0.04f, -0.02f, 0))
-            ], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Chest, [Kf(0f, -4, 10, 8), Kf(1.0f, -4, -10, -8), Kf(2.0f, -4, 10, 8)]);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 4, -8, -10), Kf(0.5f, -4, 0, 0), Kf(1.0f, 4, 8, 10), Kf(1.5f, -4, 0, 0), Kf(2.0f, 4, -8, -10)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, -45, -10, -78), Kf(1.0f, -20, 10, -28), Kf(2.0f, -45, -10, -78)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerArm, [Kf(0f, -55, 0, -20), Kf(1.0f, -25, 0, 15), Kf(2.0f, -55, 0, -20)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, -20, -10, 28), Kf(1.0f, -45, 10, 78), Kf(2.0f, -20, -10, 28)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, -25, 0, -15), Kf(1.0f, -55, 0, 20), Kf(2.0f, -25, 0, -15)]);
-            Reg(c);
-        }
-
-        // 10. Heroic 360° Spin Pose
-        {
-            var c = new HumanoidMotionClip { Id = "spin_hero", DisplayName = "凌空回旋亮相", DurationSec = 1.5f, Loop = false, SuggestedSmileDelta = 38f };
-            c.SetTrack(HumanoidBoneId.Hips, [
-                Kf(0f, 0, 0, 0, Vector3.Zero),
-                Kf(0.4f, -6, 120, 0, new Vector3(0, 0.14f, 0)),
-                Kf(0.85f, -4, 240, 0, new Vector3(0, 0.16f, 0)),
-                Kf(1.22f, 4, 355, 0, new Vector3(0, -0.03f, 0)),
-                Kf(1.5f, 0, 360, 0, Vector3.Zero)
-            ], hasPos: true);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.55f, -35, 15, 95), Kf(1.15f, -22, 18, 125), Kf(1.5f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.55f, -25, -15, -80), Kf(1.15f, 10, -20, -35), Kf(1.5f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 11. Combo Hit 1: Crisp Horizontal Katana Slash
-        {
-            var c = new HumanoidMotionClip { Id = "combo_slash_1", DisplayName = "连招① · 疾风横斩", DurationSec = 0.72f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.16f, 8, -36, -6), Kf(0.32f, 12, 46, 8), Kf(0.55f, 6, 32, 4), Kf(0.72f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.16f, -35, -45, 78), Kf(0.30f, -65, 62, 62), Kf(0.54f, -42, 48, 42), Kf(0.72f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.16f, -42, 0, 0), Kf(0.30f, -12, 0, 0), Kf(0.72f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.16f, -15, 25, -24), Kf(0.32f, 22, -30, -45), Kf(0.72f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 12. Combo Hit 2: Rising Uppercut Slash
-        {
-            var c = new HumanoidMotionClip { Id = "combo_slash_2", DisplayName = "连招② · 逆刃上挑", DurationSec = 0.78f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 10, 32, 0), Kf(0.18f, 18, 22, 8), Kf(0.38f, -14, -34, -8), Kf(0.78f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, -20, 40, 20), Kf(0.18f, 28, 35, 18), Kf(0.38f, -72, -22, 138), Kf(0.60f, -55, -18, 122), Kf(0.78f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, -20, 0, 0), Kf(0.38f, -14, 0, 0), Kf(0.78f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 13. Combo Hit 3: Airborne Heavy Cleave
-        {
-            var c = new HumanoidMotionClip { Id = "combo_slash_3", DisplayName = "连招③ · 腾空重劈", DurationSec = 1.05f, Loop = false, IsCombatAction = true };
-            c.SetTrack(HumanoidBoneId.Hips, [
-                Kf(0f, 0, 0, 0, Vector3.Zero),
-                Kf(0.30f, -12, -16, 0, new Vector3(0, 0.24f, 0.05f)),
-                Kf(0.52f, 18, 24, 0, new Vector3(0, -0.10f, 0.12f)),
-                Kf(0.80f, 12, 16, 0, new Vector3(0, -0.05f, 0.06f)),
-                Kf(1.05f, 0, 0, 0, Vector3.Zero)
-            ], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.28f, -22, -24, 0), Kf(0.52f, 28, 26, 6), Kf(1.05f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.28f, -58, -10, 152), Kf(0.50f, 18, 42, 22), Kf(0.82f, 12, 32, 18), Kf(1.05f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.28f, -45, 20, -128), Kf(0.50f, 14, -20, -32), Kf(1.05f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 14. Iaijutsu Flash Draw (Zenitsu / Zoro / Ichigo)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_iaijutsu", DisplayName = "居合拔刀瞬斩", DurationSec = 1.65f, Loop = false, IsCombatAction = true };
-            c.SetTrack(HumanoidBoneId.Hips, [
-                Kf(0f, 0, 0, 0, Vector3.Zero),
-                Kf(0.45f, 22, -28, 0, new Vector3(0, -0.18f, -0.06f)),
-                Kf(0.62f, 18, 52, 0, new Vector3(0.08f, -0.08f, 0.16f)),
-                Kf(1.25f, 14, 44, 0, new Vector3(0.06f, -0.06f, 0.12f)),
-                Kf(1.65f, 0, 0, 0, Vector3.Zero)
-            ], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.45f, 24, -22, 0), Kf(0.62f, 12, 48, 10), Kf(1.25f, 10, 40, 8), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.45f, -25, 45, 16), Kf(0.60f, -68, -58, 118), Kf(1.25f, -56, -48, 106), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.45f, -85, 25, 0), Kf(0.60f, -8, 0, 0), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.45f, -30, 32, -22), Kf(0.62f, 24, -36, -54), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperLeg, [Kf(0f, 0, 0, 0), Kf(0.45f, -48, 0, 0), Kf(0.62f, -34, 0, -10), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerLeg, [Kf(0f, 0, 0, 0), Kf(0.45f, 76, 0, 0), Kf(0.62f, 45, 0, 0), Kf(1.65f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperLeg, [Kf(0f, 0, 0, 0), Kf(0.45f, 26, 0, 0), Kf(0.62f, 22, 0, 10), Kf(1.65f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 15. Domain Expansion Hand-Sign (Gojo / Sukuna / Wang Ye)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_domain", DisplayName = "领域展开 · 结印", DurationSec = 2.0f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Hips, [Kf(0f, 0, 0, 0, Vector3.Zero), Kf(0.5f, -4, 0, 0, new Vector3(0, 0.08f, 0)), Kf(1.5f, -4, 0, 0, new Vector3(0, 0.10f, 0)), Kf(2.0f, 0, 0, 0, Vector3.Zero)], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 0, 0, 0), Kf(0.45f, -10, -8, 6), Kf(1.45f, -12, 4, -4), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.40f, -68, 32, 56), Kf(1.45f, -72, 36, 60), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.40f, -82, 38, 12), Kf(1.45f, -86, 40, 12), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.40f, -55, -28, -42), Kf(1.45f, -58, -30, -44), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerArm, [Kf(0f, 0, 0, 0), Kf(0.40f, -74, -36, -12), Kf(1.45f, -78, -38, -12), Kf(2.0f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 16. Hollow Purple Snap / Finger Gun (Gojo / Makima)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_hollow_purple", DisplayName = "虚式茈 · 弹指抹杀", DurationSec = 1.85f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.42f, -6, -18, 0), Kf(0.75f, 4, 20, 0), Kf(1.45f, 2, 16, 0), Kf(1.85f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.38f, -64, 18, 72), Kf(0.72f, -82, 8, 86), Kf(1.45f, -82, 8, 86), Kf(1.85f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.38f, -45, 0, 0), Kf(0.72f, -4, 0, 0), Kf(1.45f, -4, 0, 0), Kf(1.85f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.40f, -45, -22, -48), Kf(0.75f, 14, -18, -28), Kf(1.85f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 17. Kamehameha / Twin-Palm Beam Blast (Goku / Naruto)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_beam_charge", DisplayName = "双掌聚气 · 贯穿光束", DurationSec = 2.15f, Loop = false, IsCombatAction = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.65f, 16, -42, 0), Kf(0.92f, 18, 22, 0), Kf(1.70f, 16, 20, 0), Kf(2.15f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.65f, -24, -46, 26), Kf(0.90f, -84, 18, 76), Kf(1.70f, -84, 18, 76), Kf(2.15f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.65f, -76, 35, 0), Kf(0.90f, -6, 0, 0), Kf(1.70f, -6, 0, 0), Kf(2.15f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.65f, -34, 48, -24), Kf(0.90f, -84, -18, -76), Kf(1.70f, -84, -18, -76), Kf(2.15f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftLowerArm, [Kf(0f, 0, 0, 0), Kf(0.65f, -72, -35, 0), Kf(0.90f, -6, 0, 0), Kf(1.70f, -6, 0, 0), Kf(2.15f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 18. Black Flash / Gear 5 Heavy Punch Shatter (Yuji / Luffy)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_heavy_punch", DisplayName = "黑闪重拳碎镜", DurationSec = 1.45f, Loop = false, IsCombatAction = true };
-            c.SetTrack(HumanoidBoneId.Hips, [Kf(0f, 0, 0, 0, Vector3.Zero), Kf(0.42f, 14, -32, 0, new Vector3(0, -0.10f, -0.08f)), Kf(0.58f, 10, 38, 0, new Vector3(0, 0.04f, 0.22f)), Kf(1.10f, 8, 30, 0, new Vector3(0, 0.02f, 0.14f)), Kf(1.45f, 0, 0, 0, Vector3.Zero)], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.42f, 16, -34, 0), Kf(0.58f, 14, 46, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.42f, 36, -38, 28), Kf(0.58f, -86, 16, 84), Kf(1.10f, -82, 16, 82), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.42f, -92, 0, 0), Kf(0.58f, -4, 0, 0), Kf(1.45f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.42f, -68, -12, -62), Kf(0.58f, 26, -28, -42), Kf(1.45f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 19. Arcane Staff High-Cast (Frieren / Fern / Emilia)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_staff_cast", DisplayName = "高举法杖 · 星辰咏唱", DurationSec = 2.0f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Hips, [Kf(0f, 0, 0, 0, Vector3.Zero), Kf(0.55f, -4, 0, 0, new Vector3(0, 0.12f, 0)), Kf(1.50f, -4, 0, 0, new Vector3(0, 0.12f, 0)), Kf(2.0f, 0, 0, 0, Vector3.Zero)], hasPos: true);
-            c.SetTrack(HumanoidBoneId.Head, [Kf(0f, 0, 0, 0), Kf(0.5f, -14, 0, 4), Kf(1.5f, -10, 0, -4), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.48f, -48, 12, 146), Kf(1.48f, -52, 16, 152), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.48f, -14, 0, 0), Kf(2.0f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.50f, -38, -22, -64), Kf(1.50f, -42, -26, -72), Kf(2.0f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        // 20. Coin Flick Railgun (Misaka Mikoto / Kaito Kid)
-        {
-            var c = new HumanoidMotionClip { Id = "skill_coin_flick", DisplayName = "硬币弹射 · 超电磁炮", DurationSec = 1.6f, Loop = false, IsCombatAction = true, UpperBodyMaskAllowed = true };
-            c.SetTrack(HumanoidBoneId.Spine, [Kf(0f, 0, 0, 0), Kf(0.35f, -4, -18, 0), Kf(0.68f, 6, 16, 0), Kf(1.30f, 4, 14, 0), Kf(1.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightUpperArm, [Kf(0f, 0, 0, 0), Kf(0.32f, -60, 12, 68), Kf(0.65f, -86, 6, 88), Kf(1.30f, -84, 6, 86), Kf(1.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.RightLowerArm, [Kf(0f, 0, 0, 0), Kf(0.32f, -55, 0, 0), Kf(0.65f, -6, 0, 0), Kf(1.6f, 0, 0, 0)]);
-            c.SetTrack(HumanoidBoneId.LeftUpperArm, [Kf(0f, 0, 0, 0), Kf(0.65f, 18, -14, -22), Kf(1.6f, 0, 0, 0)]);
-            Reg(c);
-        }
-
-        return dict;
     }
 
     // ==================== Binary glTF Accessor Helpers ====================

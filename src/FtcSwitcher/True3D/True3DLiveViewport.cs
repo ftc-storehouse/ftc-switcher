@@ -16,7 +16,7 @@ namespace FtcSwitcher.True3D;
 /// - 64x64 GPU Alpha Silhouette Hit-Test mask (&lt;0.001ms pixel-exact click-through!)
 /// - Thread-safe shared D3D11 device hook so fullscreen DesktopVfxStage launches in &lt;8ms with zero stalls!
 /// </summary>
-internal sealed class True3DLiveViewport : IDisposable
+internal sealed partial class True3DLiveViewport : IDisposable
 {
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_VISIBLE = 0x10000000;
@@ -404,7 +404,7 @@ internal sealed class True3DLiveViewport : IDisposable
         QueueAnimationCommand(a => a.TriggerSkillPerformance(clip, weapon, auraColorLinear, weaponColorLinear, impactNormTime, bulletTime, ghostMode));
 
     public void CancelActionsAndSkill() =>
-        QueueAnimationCommand(a => a.CancelSkillAndActions());
+        QueueAnimationCommand(a => {EndTake();a.CancelSkillAndActions();});
 
     public void SetCursorLookAt(float normX, float normY)
     {
@@ -501,6 +501,7 @@ internal sealed class True3DLiveViewport : IDisposable
             var firstRec = Interlocked.Exchange(ref _pendingRecipe, null);
             if (firstRec is not null)
                 renderer.UpdateScene(firstRec, _isOrbMode ? 512 : 1024);
+            SelectBase(renderer);
 
             lock (_stateGate)
             {
@@ -517,7 +518,7 @@ internal sealed class True3DLiveViewport : IDisposable
             double nextFullscreenCheckSec = 1.0;
             bool fullscreenYieldActive = false;
             float blinkPhase = -1f;
-            float lastAppliedSmile = 0f;
+            float lastAppliedSmile = 0f, lastBrow = 0f, lastMouth = 0f;
             float lastAppliedBlink = 0f;
             bool firstDone = false;
             int maskCounter = 0;
@@ -550,7 +551,9 @@ internal sealed class True3DLiveViewport : IDisposable
                 var nextRec = Interlocked.Exchange(ref _pendingRecipe, null);
                 if (nextRec is not null)
                 {
-                    renderer.UpdateScene(nextRec, _isOrbMode ? 512 : 1024, lastAppliedBlink, 0f, 0f, lastAppliedSmile);
+                    EndTake();
+                    renderer.UpdateScene(nextRec, _isOrbMode ? 512 : 1024, lastAppliedBlink, 0f, 0f, lastAppliedSmile < -100 ? 0 : lastAppliedSmile);
+                    SelectBase(renderer);
                     _totalTriangles = renderer.TotalTriangles;
                     lock (_stateGate)
                     {
@@ -586,15 +589,16 @@ internal sealed class True3DLiveViewport : IDisposable
                         float sy, sp, sz, sty, sq, ssm;
                         lock (_stateGate) { sy = _curYaw; sp = _curPitch; sz = _curZoom; sty = _targetY; sq = _quotaRatio; ssm = _smileBounce + _externalSmileDelta; }
                         var scam = new True3DCameraState(sy, sp, sz, sty, (float)clock.Elapsed.TotalSeconds, 0f, 0f, 0f, 0f, sq, false, 0f, 0f, 0f, 0f, ssm);
-                        var bmp = renderer.RenderToBitmap(scam, snapSpec.Bg);
+                        var bmp = renderer.RenderToBitmap(SmartCamera(renderer,scam,0), snapSpec.Bg);
                         if (snapSpec.W != origW || snapSpec.H != origH) renderer.Resize(origW, origH);
                         snapTcs.TrySetResult(bmp);
                     }
                     catch { snapTcs.TrySetResult(null); }
                 }
 
-                if (!vis)
+                if (!vis || PerformanceStage.Covers(this))
                 {
+                    EndTake();
                     _wakeEvent.WaitOne(120);
                     lastTickSec = clock.Elapsed.TotalSeconds;
                     continue;
@@ -611,6 +615,7 @@ internal sealed class True3DLiveViewport : IDisposable
                 }
                 if (fullscreenYieldActive && vfxTick is null)
                 {
+                    EndTake();
                     _wakeEvent.WaitOne(120);
                     lastTickSec = clock.Elapsed.TotalSeconds;
                     continue;
@@ -621,6 +626,12 @@ internal sealed class True3DLiveViewport : IDisposable
                 double nowSec = clock.Elapsed.TotalSeconds;
                 float dt = Math.Clamp((float)(nowSec - lastTickSec), 0.001f, 0.05f);
                 lastTickSec = nowSec;
+                if (RenderPerformance())
+                {
+                    lastAppliedSmile=-999;
+                    if(!firstDone) {firstDone=true;_firstFrameReady.Set();}
+                    continue;
+                }
 
                 // Natural blink scheduler
                 float blinkT = 0f;
@@ -734,12 +745,15 @@ internal sealed class True3DLiveViewport : IDisposable
                 if (renderer.Animator.HasActiveMotion || skillMod.AuraIntensity > 0.02f)
                     activeHighRefresh = true;
 
+                var expression=renderer.Animator.Expression;
+                blinkT=Math.Max(blinkT,expression.Blink);
                 float totalSmile = smileTotal + renderer.Animator.ActiveSmileDelta;
-                if (MathF.Abs(totalSmile - lastAppliedSmile) > 0.8f || MathF.Abs(blinkT - lastAppliedBlink) > 0.06f)
+                if (MathF.Abs(expression.Brow-lastBrow)>.75f || MathF.Abs(expression.Mouth-lastMouth)>.015f || MathF.Abs(totalSmile - lastAppliedSmile) > 0.8f || MathF.Abs(blinkT - lastAppliedBlink) > 0.06f)
                 {
+                    lastBrow=expression.Brow; lastMouth=expression.Mouth;
                     lastAppliedSmile = totalSmile;
                     lastAppliedBlink = blinkT;
-                    renderer.UpdateExternalExpressionsOnly(blinkT, totalSmile);
+                    renderer.UpdateExternalExpressionsOnly(blinkT,totalSmile,expression.Brow,expression.Mouth);
                 }
 
                 // Update 64x64 Alpha Silhouette Hit-Test mask periodically on Desktop Orb (only 4 KB!)
@@ -780,6 +794,7 @@ internal sealed class True3DLiveViewport : IDisposable
                     UpdateAlphaHitMask: needAlphaMask);
 
                 long f0 = Stopwatch.GetTimestamp();
+                cam=SmartCamera(renderer,cam,dt);
                 renderer.RenderFrame(cam, bg, presentToSwapChain: true, presentSyncInterval: 1);
 
                 // Tick shared-device Fullscreen DesktopVfxStage right on the SAME D3D11 immediate context (zero lock contention!)
@@ -802,10 +817,11 @@ internal sealed class True3DLiveViewport : IDisposable
                     _wakeEvent.WaitOne(28);
             }
         }
-        catch { }
+        catch (Exception ex) { Trace.WriteLine(ex.Message); }
         finally
         {
             _ready = false;
+            EndTake();
             _liveRendererRef = null;
             _firstFrameReady.Set();
             try { renderer?.Dispose(); } catch { }

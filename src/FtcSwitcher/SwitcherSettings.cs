@@ -103,6 +103,8 @@ internal sealed class SwitcherSettings
 
     // V4 True 3D Action, Theatrical Skill VFX, Window Dock, Desktop GI & Audio/Typing Pulse Preferences
     public bool SkillCutInBannerEnabled { get; set; } = true;
+    public int PerformanceQuality { get; set; }
+    public bool PerformanceReduceFlash { get; set; }
     public bool SkillSfxEnabled { get; set; } = true;
     public bool SkillScreenShatterEnabled { get; set; } = true;
     public bool SkillFileIllusionEnabled { get; set; } = true;

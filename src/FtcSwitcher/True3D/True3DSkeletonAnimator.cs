@@ -45,7 +45,7 @@ internal sealed class GhostPoseSnapshot
 /// - Multi-segment drag dangle pendulum inertia &amp; landing cushion
 /// - 3-Hit Melee Combo state machine + Skill Dynamic Camera + 0.12s Bullet-Time + Zero-VRAM Ghost/Clone snapshots!
 /// </summary>
-internal sealed class True3DSkeletonAnimator
+internal sealed partial class True3DSkeletonAnimator
 {
     private VrmSkeletonData? _skel;
     private Matrix4x4[] _worldMats = Array.Empty<Matrix4x4>();
@@ -162,6 +162,12 @@ internal sealed class True3DSkeletonAnimator
             _springPrevTip[c] = new Vector3[n];
             _springSegLen[c] = new float[n];
             _springRestDirLocal[c] = new Vector3[n];
+        }
+        for (int b=0; b<_bindAxes.Length; ++b)
+        {
+            var n = skeleton.GetBoneNode((HumanoidBoneId)b);
+            _bindAxes[b] = n >= 0 && Matrix4x4.Decompose(skeleton.RestWorldStage[n],out _,out var r,out _)
+                ? Quaternion.Normalize(r) : Quaternion.Identity;
         }
         EvaluateFrame(0.016f, 0f, 0f, false);
     }
@@ -370,6 +376,7 @@ internal sealed class True3DSkeletonAnimator
             _overlayBlend = 0f;
         }
 
+        UpdateDirection();
         // 3. Smooth LookAt IK & Drag Pendulum spring
         float lk = 1f - MathF.Exp(-10f * dt);
         _lookX += (_targetLookX - _lookX) * lk;
@@ -491,6 +498,9 @@ internal sealed class True3DSkeletonAnimator
             int p = sk.ParentIndices[idx];
             _worldMats[idx] = p >= 0 ? loc * _worldMats[p] : loc;
         }
+
+        PlantLeg(sk,HumanoidBoneId.LeftUpperLeg,_plant.L);
+        PlantLeg(sk,HumanoidBoneId.RightUpperLeg,_plant.R);
 
         // Step real VRM SpringBone Verlet physics chains (hair locks, twin-tails, skirts, ribbons!)
         if (springPhysicsEnabled && sk.SpringChains.Length > 0)
@@ -687,24 +697,23 @@ internal sealed class True3DSkeletonAnimator
         for (int i = 0; i < _ghostRing.Length; i++) _ghostRing[i].Alpha = 0f;
     }
 
-    private static (Quaternion Rot, Vector3 Pos) SampleClipBone(HumanoidMotionClip clip, HumanoidBoneId bone, float timeSec, VrmSkeletonData sk)
+    private (Quaternion Rot, Vector3 Pos) SampleClipBone(HumanoidMotionClip clip, HumanoidBoneId bone, float timeSec, VrmSkeletonData sk)
     {
         var track = clip.Tracks[(int)bone];
         if (track is null) return (Quaternion.Identity, Vector3.Zero);
         var (rot, pos) = track.Sample(timeSec, clip.Loop, clip.DurationSec);
 
-        // If external mocap (.vrma/.vmd/.bvh) defines rotation from T-pose, undo our 70° A-Pose arm relaxation so arms align accurately!
-        if (clip.IsAbsoluteFromTPose && (bone == HumanoidBoneId.LeftUpperArm || bone == HumanoidBoneId.RightUpperArm))
+        // Authored rotations use stage axes. Rebase them into the actual local bind axes once.
+        if (clip.Face.Length != 0 && sk.GetBoneNode(bone) is int node && node >= 0)
         {
-            float sign = bone == HumanoidBoneId.LeftUpperArm ? -1f : 1f;
-            var undoAPose = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, sign * 70f * (MathF.PI / 180f));
-            rot = Quaternion.Normalize(undoAPose * rot);
+            var q = _bindAxes[(int)bone];
+            rot = Quaternion.Normalize(Quaternion.Conjugate(q) * rot * q);
         }
         return (rot, pos);
     }
 
     private static bool IsUpperBodyBone(HumanoidBoneId id) => id is
-        HumanoidBoneId.Spine or HumanoidBoneId.Chest or HumanoidBoneId.UpperChest or
+        >= HumanoidBoneId.LeftEye or HumanoidBoneId.Spine or HumanoidBoneId.Chest or HumanoidBoneId.UpperChest or
         HumanoidBoneId.Neck or HumanoidBoneId.Head or
         HumanoidBoneId.LeftShoulder or HumanoidBoneId.LeftUpperArm or HumanoidBoneId.LeftLowerArm or HumanoidBoneId.LeftHand or
         HumanoidBoneId.RightShoulder or HumanoidBoneId.RightUpperArm or HumanoidBoneId.RightLowerArm or HumanoidBoneId.RightHand;

@@ -4,7 +4,7 @@ namespace FtcSwitcher.True3D;
 
 /// <summary>
 /// Pure zero-NuGet Animated GIF89a Encoder (6-6-6 Web-Safe+Grayscale 256-color palette + fast LZW + Netscape 2.0 Loop).
-/// Powers 1-click "Record 3-Second High-Energy Ultimate GIF" directly from Style Studio without OBS or FFmpeg!
+/// The caller can stream frames directly from the GPU readback without keeping the entire film in memory.
 /// </summary>
 internal static class AnimatedGifExporter
 {
@@ -13,6 +13,11 @@ internal static class AnimatedGifExporter
         if (frames.Count == 0) throw new ArgumentException("至少需要 1 帧图像。", nameof(frames));
         int w = frames[0].Width;
         int h = frames[0].Height;
+        WriteFrames(frames,w,h,outputPath,frameDelayCs);
+    }
+
+    internal static void WriteFrames(IEnumerable<Bitmap> frames,int w,int h,string outputPath,int frameDelayCs)
+    {
         var palette = Build256Palette();
 
         Directory.CreateDirectory(Path.GetDirectoryName(outputPath) ?? ".");
@@ -133,9 +138,11 @@ internal static class AnimatedGifExporter
                         }
                         else
                         {
-                            int ri = (r * 5 + 127) / 255;
-                            int gi = (g * 5 + 127) / 255;
-                            int bi = (b * 5 + 127) / 255;
+                            // Screen-space ordered dither preserves the fine dawn gradient without temporal noise.
+                            int bias=(int)(246*((x*.754877666+y*.569840296)%1))+4;
+                            int ri = (r * 5 + bias) / 255;
+                            int gi = (g * 5 + bias) / 255;
+                            int bi = (b * 5 + bias) / 255;
                             dstIndices[dstRow + x] = (byte)(ri * 36 + gi * 6 + bi);
                         }
                     }

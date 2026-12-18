@@ -48,6 +48,7 @@ internal static class Anime3DShaders
             float4 gSuperAuraColor; // rgb = skill super-mode aura linear color, a = aura intensity (0..1.5)
             float4 gGhostParams;    // rgb = afterimage/clone tint linear color, a = ghost alpha (0 = normal entity)
             float4 gFlags;          // x = bottomFadeSpan (0=full-body crisp shoes, 0.08=bust soft), y = contactShadowAlpha, z = musicBeatPulse, w = skinningEnabled
+            float4 gDawn; // wing spread, battle dress, contact, pixel height
         };
 
         Texture2D    gFaceTex   : register(t0);
@@ -75,6 +76,7 @@ internal static class Anime3DShaders
             float4 Color    : COLOR0;
             float4 Meta     : TEXCOORD3;
             float4 ShadowH  : TEXCOORD4;
+            float3 BindPos  : TEXCOORD5;
         };
 
         void ApplySkinning(VSIn v, out float3 outPos, out float3 outNrm)
@@ -110,12 +112,24 @@ internal static class Anime3DShaders
             }
         }
 
-        float3 ApplyDynamicPose(float3 p, float4 meta)
+        float3 ApplyDynamicPose(float3 p, float4 meta, float4 alternate, float2 uv)
         {
             int grp = (int)(meta.y + 0.5);
             float w = meta.z;
             float t = gCameraPos.w;
 
+            if (meta.x == 9.0)
+            {
+                float tier = meta.z;
+                float u = saturate((gDawn.x-.055*tier)/(1.0-.055*tier));
+                float spread = smoothstep(0.,1.,u) + .04*sin(u*3.14159)*uv.y;
+                p = lerp(p,alternate.xyz,saturate(spread));
+                float radius = max(0.0,abs(p.x)-.14);
+                float pulse = sin(t*2.4-tier*.59 - radius*1.8 + grp*.17);
+                p.y += radius*(pulse*.027 + gPhysicsParams.z*.056);
+                p.z -= radius*radius*.07*(pulse+gPhysicsParams.z);
+                return p + float3(0,gPhysicsParams.w,0);
+            }
             if (grp == 1) // Procedural flowing hair spring lag
             {
                 float bend = w * w;
@@ -158,7 +172,7 @@ internal static class Anime3DShaders
         {
             float3 sp, sn;
             ApplySkinning(v, sp, sn);
-            float3 posL = ApplyDynamicPose(sp, v.Meta);
+            float3 posL = ApplyDynamicPose(sp, v.Meta, v.Color, v.UV);
             float4 wp = mul(float4(posL, 1.0), gWorld);
             return mul(wp, gLightViewProj);
         }
@@ -169,9 +183,10 @@ internal static class Anime3DShaders
             PSIn o;
             float3 sp, sn;
             ApplySkinning(v, sp, sn);
-            float3 posL = ApplyDynamicPose(sp, v.Meta);
+            float3 posL = ApplyDynamicPose(sp, v.Meta, v.Color, v.UV);
             float4 wp = mul(float4(posL, 1.0), gWorld);
             o.WorldPos = wp.xyz;
+            o.BindPos = v.Pos;
             o.PosH = mul(wp, gViewProj);
             o.NormalW = normalize(mul(sn, (float3x3)gWorld));
             o.UV = v.UV;
@@ -213,6 +228,23 @@ internal static class Anime3DShaders
             float3 H = normalize(L + V);
             float ao = saturate(i.Color.a);
             float shadow = SamplePcfShadow(i.ShadowH);
+
+            if (matType == 9)
+            {
+                float x=i.UV.x, u=i.UV.y;
+                float barbs = .5+.5*sin(105*u - 7*abs(x));
+                float lum = saturate(.43 + .35*u + .13*x + .055*i.Meta.w + .022*barbs);
+                float3 col = lerp(float3(.08,.18,.38),float3(1.06,1.01,.88),lum*lum);
+                float border = smoothstep(.91,.997,abs(x));
+                col *= 1 - border*.52;
+                float spine = (1.-smoothstep(.009,.06,abs(x))) * (1.-smoothstep(.45,.94,u));
+                float energy = smoothstep(i.Color.a-.025,i.Color.a+.025,gRimColor.w);
+                float3 vein = lerp(float3(.74,.43,.135),float3(1.30,.93,.38),energy);
+                col = lerp(col,vein,spine*.72);
+                col += float3(.06,.63,.8)*energy*(.46*spine+.29*smoothstep(.65,1.,u)+.044);
+                col += float3(.23,.14,.04)*gDawn.y*(.21+.79*border);
+                return float4(col,1);
+            }
 
             // -------- Material 8: Soft Window-Edge / Ground Contact Shadow Disc --------
             if (matType == 8)
@@ -286,7 +318,7 @@ internal static class Anime3DShaders
                 {
                     float3 tangentX = normalize(cross(float3(0.0, 1.0, 0.0), N) + float3(1e-4, 0.0, 0.0));
                     float3 tangentY = cross(N, tangentX);
-                    float2 parallax = float2(dot(V, tangentX), dot(V, tangentY)) * 0.012;
+                    float2 parallax = float2(dot(V, tangentX), dot(V, tangentY)) * 0.002;
                     sampleUv = saturate(i.UV - parallax);
                 }
 
@@ -301,6 +333,13 @@ internal static class Anime3DShaders
                     float luma = max(0.05, dot(texLin, float3(0.299, 0.587, 0.114)));
                     float3 tinted = gMatTint.rgb * (luma * 1.45);
                     texLin = lerp(texLin, tinted, saturate(gMatParams.z));
+                }
+                if(reg==4 && gDawn.y>0) {
+                    float navy = 1.-smoothstep(.045,.28,texLin.r);
+                    float3 steel = texLin*float3(.29,.71,1.24)+float3(.003,.013,.026);
+                    float3 satin = texLin*float3(1.0,.88,.68);
+                    float stripe = 1-smoothstep(.003,.014,abs(i.BindPos.y+1.044+.23*abs(i.BindPos.x)));
+                    texLin=lerp(texLin,lerp(lerp(satin,steel,navy),float3(.88,.51,.17),stripe*navy),gDawn.y);
                 }
                 albedo = texLin;
 
@@ -322,12 +361,12 @@ internal static class Anime3DShaders
                     float3 eyeCol = albedo * eyeLit + albedo * (reg == 2 ? 0.10 : 0.04);
                     if (reg == 2)
                     {
-                        float gemSpark = pow(saturate(dot(N, H)), 36.0) * 0.34;
+                        float gemSpark = pow(saturate(dot(N, H)), 70.0) * 0.066;
                         eyeCol += float3(1.0, 0.99, 1.0) * gemSpark;
                         if (gSuperAuraColor.a > 0.25)
                         {
                             // Awakening Six-Eyes / Sharingan luminous iris flare during Ultimate Skill!
-                            eyeCol += gSuperAuraColor.rgb * (gSuperAuraColor.a * 0.78);
+                            eyeCol += gSuperAuraColor.rgb * (gSuperAuraColor.a * 0.20);
                         }
                     }
                     float outA = (gMatParams.x < -1.5) ? alpha : 1.0;
@@ -339,18 +378,18 @@ internal static class Anime3DShaders
                 if (reg == 0) // Skin / Face: ultra-clean Genshin SDF wrapped shading + warm peach SSS rim!
                 {
                     float wr = saturate(NdotL2 * 0.55 + 0.58) * lerp(0.90, 1.0, shadow);
-                    lf2 = smoothstep(0.32, 0.58, wr);
+                    lf2 = .22+.78*smoothstep(.43,.49,wr);
                     sss2 = exp(-pow((wr - 0.44) * 8.5, 2.0)) * 0.26 + fres2 * 0.16;
                 }
                 else if (reg == 1) // Hair: crisp cel ramp + Serrated Kajiya-Kay Angel Ring!
                 {
                     float wr = saturate(NdotL2 * 0.58 + 0.50) * lerp(0.82, 1.0, shadow);
-                    lf2 = smoothstep(0.32, 0.54, wr);
+                    lf2=.72*smoothstep(.38,.43,wr)+.28*smoothstep(.65,.69,wr);
                 }
                 else // Outfit / Accessories
                 {
                     float wr = saturate(NdotL2 * 0.60 + 0.48) * lerp(0.76, 1.0, shadow);
-                    lf2 = smoothstep(0.30, 0.56, wr);
+                    lf2=.69*smoothstep(.33,.39,wr)+.31*smoothstep(.67,.72,wr);
                 }
 
                 if (style == 1) lf2 = lerp(halfL2 * lerp(0.82, 1.0, shadow), lf2, 0.42);
@@ -360,6 +399,10 @@ internal static class Anime3DShaders
                 float3 mtoonShade = lerp(gShadeTint.rgb, gSkinShadowTint.rgb, reg == 0 ? 0.55 : 0.15);
                 float3 shCol = albedo * clamp(mtoonShade, float3(0.42, 0.42, 0.48), float3(0.95, 0.92, 0.95));
                 float3 litCol = albedo * float3(1.03, 1.01, 0.99);
+                if (style == 0) {
+                    shCol = albedo*(reg == 0 ? float3(.86,.52,.50) : float3(.40,.46,.65));
+                    if (reg == 0) litCol *= float3(.97,.93,.94);
+                }
                 float3 outRgb = lerp(shCol, litCol, lf2);
 
                 if (reg == 0)
@@ -367,21 +410,18 @@ internal static class Anime3DShaders
 
                 if (reg == 1)
                 {
-                    // Serrated Mihoyo/Anime Angel-Ring Hair Specular (subtle strand modulation via WorldPos & UV!)
-                    float strandWave = sin(i.UV.x * 72.0 + i.WorldPos.x * 18.0) * 0.075;
-                    float3 T = normalize(cross(N, float3(1.0, 0.0, 0.0)) + N * strandWave);
-                    float TdotH = dot(T, H);
-                    float sinTH = sqrt(max(0.0, 1.0 - TdotH * TdotH));
-                    float angel = pow(sinTH, 28.0) * 0.36 + pow(sinTH, 9.0) * 0.14;
-                    outRgb += lerp(albedo, float3(1.0, 1.0, 1.0), 0.70) * angel * gSkinShadowTint.w * shadow;
+                    float h = dot(N,H) + .042*sin(56*i.UV.x + 5*i.WorldPos.y);
+                    float ring = smoothstep(.76,.78,h)*(1-smoothstep(.835,.85,h));
+                    float broken = smoothstep(.05,.48,sin(i.UV.x*45 + i.WorldPos.x*8));
+                    outRgb += float3(.042,.058,.082) * ring * (.33+.67*broken)*gSkinShadowTint.w;
                 }
 
                 float NdotH2 = saturate(dot(N, H));
-                float spAmp2 = (style == 2) ? 0.30 : ((reg == 4 || reg == 5) ? (0.04 + gParams.w * 0.25) : 0.04);
+                float spAmp2 = (style == 2) ? 0.24 : (reg == 4 || reg == 5 ? .004 + gParams.w*.032 : .005);
                 outRgb += float3(1.0, 0.99, 0.98) * pow(NdotH2, style == 2 ? 32.0 : 22.0) * spAmp2 * shadow;
 
                 // Subtle Quota Artifact Rim Backlight wrapping the 3D character!
-                float rimStr2 = (style == 3) ? 1.05 : (reg == 0 ? 0.22 : 0.38);
+                float rimStr2 = (style == 3) ? 1.05 : (reg == 0 ? 0.027 : 0.065);
                 outRgb += gRimColor.rgb * fres2 * rimStr2 * saturate(N.y * 0.45 + 0.65) * (0.55 + 0.45 * gRimColor.w);
 
                 // Live Desktop Ambient GI Color Synchronization (real screen bounce & rim so she lives in your desktop!)
@@ -398,12 +438,12 @@ internal static class Anime3DShaders
                     float kiWave = 0.65 + 0.35 * sin(i.WorldPos.y * 22.0 - gCameraPos.w * 18.0 + i.WorldPos.x * 11.0);
                     float kiRim = pow(1.0 - saturate(abs(dot(N, V))), 2.0) * kiWave * gSuperAuraColor.a;
                     float hairBoost = (reg == 1) ? 1.45 : 0.85;
-                    outRgb += gSuperAuraColor.rgb * kiRim * hairBoost * 1.65;
+                    outRgb += gSuperAuraColor.rgb * kiRim * hairBoost * .39;
                 }
 
                 // Warm subtle hemisphere + gentle camera-facing fill so 180° back view stays rich, clean & luminous
                 float3 hemi2 = lerp(float3(0.08, 0.09, 0.12), float3(0.12, 0.13, 0.16), N.y * 0.5 + 0.5);
-                float camFill = saturate(dot(N, V)) * 0.14;
+                float camFill = saturate(dot(N, V)) * 0.05;
                 outRgb += albedo * (hemi2 * 0.40 + camFill);
 
                 if (style == 4)
@@ -519,16 +559,19 @@ internal static class Anime3DShaders
             OutPSIn o;
             float3 sp, sn;
             ApplySkinning(v, sp, sn);
-            float3 posL = ApplyDynamicPose(sp, v.Meta);
+            float3 posL = ApplyDynamicPose(sp, v.Meta, v.Color, v.UV);
             int matType = (int)(v.Meta.x + 0.5);
-            float width = (matType == 4 || matType == 6 || matType == 8) ? 0.0
+            float width = (matType == 4 || matType == 6 || matType == 8 || matType == 9) ? 0.0
                         : (matType == 7 ? (gParams.y * gShadeTint.a)
                         : gParams.y * (matType == 0 ? 0.68 : (matType == 1 ? 0.52 : 0.88)));
             float4 wp = mul(float4(posL, 1.0), gWorld);
             float3 nw = normalize(mul(sn, (float3x3)gWorld));
+            float z = abs(mul(wp,gViewProj).w);
+            width *= clamp(z*245.0/max(gDawn.w,1),.62,3.0);
             wp.xyz += nw * width;
             o.PosH = mul(wp, gViewProj);
-            o.Color = v.Color.rgb * float3(0.28, 0.24, 0.30);
+            o.Color = matType == 7 ? (gMatParams.y == 0 ? float3(.13,.045,.055) : float3(.015,.012,.036))
+                    : (matType==9 ? float3(.16,.22,.34) : v.Color.rgb * float3(0.21, 0.18, 0.26));
             return o;
         }
 
@@ -637,6 +680,8 @@ internal static class Anime3DShaders
 
             float3 bloomHue = (bloomPeak > 1e-4) ? (bloom.rgb / bloomPeak) : float3(1.0, 1.0, 1.0);
             float3 luminousGlow = lerp(pow(max(bloomHue, 0.0), 1.0 / 2.2), float3(1.0, 1.0, 1.0), 0.55);
+            // A cool reflected rim keeps fine dark hair & the uniform legible on light desktops.
+            charLdr = max(charLdr,float3(.07,.135,.255)*(1-smoothstep(.28,.56,charAlpha)));
             float3 premulRgb = charLdr * charAlpha + luminousGlow * bloomAlpha;
             return float4(min(premulRgb, outAlpha.xxx), outAlpha);
         }

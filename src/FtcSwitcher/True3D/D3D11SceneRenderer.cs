@@ -31,7 +31,15 @@ internal readonly record struct True3DCameraState(
     Vector3 WeaponColorLinear = default,
     float BladeTrailActive = 0f,
     bool EnableSkinning = true,
-    bool UpdateAlphaHitMask = false);
+    bool UpdateAlphaHitMask = false,
+    float WingSpread = 0f,
+    float BattleDress = 0f,
+    float Impact = 0f,
+    bool AbsoluteCamera = false,
+    float OffsetX = 0f,
+    float Roll = 0f,
+    bool NoFade = false,
+    bool FeatherBlade = false);
 
 /// <summary>
 /// Hardware Direct3D 11 + DirectComposition + HLSL 5.0 3D Anime Renderer.
@@ -39,7 +47,7 @@ internal readonly record struct True3DCameraState(
 /// Inverted-Hull Tinted Anime Outlines, Genshin-style Cel/SDF Shading, Kajiya-Kay Hair Angel Ring,
 /// Live Quota Artifact Emissive Energy, and Premultiplied-Alpha DirectComposition + Offscreen Readback.
 /// </summary>
-internal sealed unsafe class D3D11SceneRenderer : IDisposable
+internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct FrameCB
@@ -78,7 +86,8 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         public Vector4 DesktopGiColor; // rgb=linear desktop ambient, a=strength
         public Vector4 SuperAuraColor; // rgb=super-mode aura, a=intensity
         public Vector4 GhostParams;    // rgb=afterimage/clone tint, a=alpha (>0 ghost mode)
-        public Vector4 Flags;          // x=bottomFadeSpan, y=contactShadowAlpha, z=musicBeatPulse, w=skinningEnabled
+        public Vector4 Flags;
+        public Vector4 Dawn;          // x=bottomFadeSpan, y=contactShadowAlpha, z=musicBeatPulse, w=skinningEnabled
     }
 
     private sealed class GpuExternalSubMesh : IDisposable
@@ -174,6 +183,7 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
 
     private readonly True3DMeshAccumulator _accOpaque = new();
     private readonly True3DMeshAccumulator _accTrans = new();
+    internal AvatarRecipe CurrentRecipe => _currentRecipe;
     private AvatarRecipe _currentRecipe = new();
     private string? _loadedExternalPath;
     private LoadedExternalModel? _cachedExternal;
@@ -215,7 +225,7 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         return false;
     }
 
-    public D3D11SceneRenderer(int width, int height, IntPtr compositionHwnd = default)
+    public D3D11SceneRenderer(int width, int height, IntPtr compositionHwnd = default,int maxSamples=4)
     {
         _width = Math.Max(16, width);
         _height = Math.Max(16, height);
@@ -224,9 +234,9 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         IsWarpFallback = warp;
 
         // Pick crisp 4x MSAA (2x less HDR memory bandwidth than 8x on GT 730 / iGPUs, visually identical at 112-420px!)
-        if (!warp && D3D11Native.CheckMultisampleQualityLevels(_device, D3D11Native.DXGI_FORMAT_R16G16B16A16_FLOAT, 4) > 0)
+        if (maxSamples>=4 && !warp && D3D11Native.CheckMultisampleQualityLevels(_device, D3D11Native.DXGI_FORMAT_R16G16B16A16_FLOAT, 4) > 0)
             _msaaSamples = 4;
-        else if (!warp && D3D11Native.CheckMultisampleQualityLevels(_device, D3D11Native.DXGI_FORMAT_R16G16B16A16_FLOAT, 2) > 0)
+        else if (maxSamples>=2 && !warp && D3D11Native.CheckMultisampleQualityLevels(_device, D3D11Native.DXGI_FORMAT_R16G16B16A16_FLOAT, 2) > 0)
             _msaaSamples = 2;
         else
             _msaaSamples = 1;
@@ -667,11 +677,11 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
     /// <summary>
     /// Ultra-fast live BlendShape update (called during animation/blink/companion mood changes without rebuilding artifacts!).
     /// </summary>
-    public void UpdateExternalExpressionsOnly(float blinkT, float smileDelta)
+    public void UpdateExternalExpressionsOnly(float blinkT, float smileDelta, float brow = 0, float mouth = 0)
     {
         if (_cachedExternal is null || _disposed) return;
         var cfg = _currentRecipe.True3D ?? new True3DAvatarConfig();
-        if (_cachedExternal.ApplyExpressions(cfg, blinkT, smileDelta))
+        if (_cachedExternal.ApplyExpressions(cfg, blinkT, smileDelta, brow, mouth))
             SyncExternalMorphBuffers();
     }
 
@@ -851,14 +861,23 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         _zeroClipOrbZoom = Math.Clamp(3.05f / safeDist, 0.36f, 0.78f);
     }
 
-    private void EnsureSummonWeaponBuffers(SummonWeaponKind kind, Vector3 colorLinear)
+    private bool _featherBlade;
+    private void EnsureSummonWeaponBuffers(SummonWeaponKind kind, Vector3 colorLinear, bool feather)
     {
         if (kind == SummonWeaponKind.None) return;
-        if (_builtWeaponKind == kind && Vector3.DistanceSquared(_builtWeaponColor, colorLinear) < 1e-4f && (_weaponOpaqueIdxCount > 0 || _weaponTransIdxCount > 0))
+        if (feather == _featherBlade && _builtWeaponKind == kind && Vector3.DistanceSquared(_builtWeaponColor, colorLinear) < 1e-4f && (_weaponOpaqueIdxCount > 0 || _weaponTransIdxCount > 0))
             return;
         _builtWeaponKind = kind;
         _builtWeaponColor = colorLinear;
         True3DSummonWeaponBuilder.BuildWeaponMesh(_accWeaponAll, kind, colorLinear);
+        _featherBlade=feather;
+        if (feather)
+        {
+            for(int i=-1;i<=1;i+=2)
+                for(int j=0;j<3;j++)
+                    _accWeaponAll.AddSculptedRibbon([new(0,.09f,0),new(i*.081f,.125f+j*.024f,0),new(i*(.18f-.035f*j),.29f-.015f*j,0)],
+                       [.008f,.028f,.001f],[.01f,.018f,.003f],Vector3.UnitZ,new(1,.51f,.15f),new(1,.96f,.87f),.28f,3,0);
+        }
         _accWeaponOp.Clear();
         _accWeaponTr.Clear();
         PartitionByTransparency(_accWeaponAll, _accWeaponOp, _accWeaponTr);
@@ -866,7 +885,7 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         UploadMeshBuffers(_accWeaponTr, ref _weaponTransVb, ref _weaponTransIb, out _weaponTransIdxCount);
     }
 
-    private void UpdateBladeTrailBuffer(float trailActive, Vector3 colorCore, Vector3 colorOuter)
+    private void UpdateBladeTrailBuffer(SummonWeaponKind weapon, float trailActive, Vector3 colorCore, Vector3 colorOuter)
     {
         if (trailActive <= 0.02f)
         {
@@ -877,12 +896,26 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         int moveCount = Math.Min(_bladeTrailCount, _bladeTrailHistory.Length - 1);
         for (int i = moveCount; i > 0; i--)
             _bladeTrailHistory[i] = _bladeTrailHistory[i - 1];
-        _bladeTrailHistory[0] = (Animator.RightHandWorld.Translation, Animator.RightWeaponTipWorld);
+        var grip=Animator.GripWorld(false,weapon);
+        _bladeTrailHistory[0]=(grip.Translation,Vector3.Transform(True3DSkeletonAnimator.WeaponTip(weapon),grip));
         _bladeTrailCount = Math.Min(_bladeTrailCount + 1, _bladeTrailHistory.Length);
         if (_bladeTrailCount < 2) return;
 
         True3DSummonWeaponBuilder.BuildBladeRibbonTrail(_accTrail, _bladeTrailHistory.AsSpan(0, _bladeTrailCount), colorCore, colorOuter);
-        UploadMeshBuffers(_accTrail, ref _bladeTrailVb, ref _bladeTrailIb, out _bladeTrailIdxCount);
+        _bladeTrailIdxCount=(uint)_accTrail.Indices.Count;
+        if (_bladeTrailVb==0)
+        {
+            _bladeTrailVb=D3D11Native.CreateBuffer(_device,new D3D11Native.D3D11_BUFFER_DESC{
+                ByteWidth=(uint)(24*sizeof(True3DVertex)),BindFlags=D3D11Native.D3D11_BIND_VERTEX_BUFFER});
+            _bladeTrailIb=D3D11Native.CreateBuffer(_device,new D3D11Native.D3D11_BUFFER_DESC{
+                ByteWidth=66*sizeof(uint),BindFlags=D3D11Native.D3D11_BIND_INDEX_BUFFER});
+        }
+        Span<True3DVertex> v=stackalloc True3DVertex[24];
+        Span<uint> ix=stackalloc uint[66];
+        CollectionsMarshal.AsSpan(_accTrail.Vertices).CopyTo(v);
+        CollectionsMarshal.AsSpan(_accTrail.Indices).CopyTo(ix);
+        fixed(True3DVertex* pv=v) D3D11Native.UpdateSubresource(_ctx,_bladeTrailVb,(IntPtr)pv);
+        fixed(uint* pi=ix) D3D11Native.UpdateSubresource(_ctx,_bladeTrailIb,(IntPtr)pi);
     }
 
     public void RenderFrame(in True3DCameraState cam, Color? opaqueBackdrop = null, bool presentToSwapChain = false, uint presentSyncInterval = 0)
@@ -906,8 +939,8 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
             2 => _cachedExternal?.HeadCenter.Y ?? 0.24f,
             _ => _cachedExternal?.BustTarget.Y ?? 0.06f
         };
-        float effZoom = Math.Clamp(cam.Zoom * baseZoom, 0.24f, 2.8f);
-        float effTargetY = cam.TargetY + (baseTargetY - 0.06f);
+        float effZoom = Math.Clamp(cam.Zoom * (cam.AbsoluteCamera ? 1f : baseZoom), 0.20f, 4.2f);
+        float effTargetY = cam.AbsoluteCamera ? cam.TargetY : cam.TargetY + (baseTargetY - 0.06f);
         float dist = 3.05f / effZoom;
 
         float cosP = MathF.Cos(pitchRad);
@@ -916,6 +949,8 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         var camTarget = new Vector3(0f, effTargetY, 0f);
         var view = Matrix4x4.CreateLookAt(camPos, camTarget, Vector3.UnitY);
         var proj = Matrix4x4.CreatePerspectiveFieldOfView(36f * (MathF.PI / 180f), _width / (float)Math.Max(1, _height), 0.08f, 30f);
+        if (cam.Roll != 0) view *= Matrix4x4.CreateRotationZ(cam.Roll * (MathF.PI / 180f));
+        proj.M31 -= cam.OffsetX * 2f;
         var viewProj = view * proj;
 
         var lightDir = Vector3.Normalize(new Vector3(-0.46f, 0.62f, 0.72f));
@@ -926,7 +961,7 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
 
         var c1 = True3DMeshAccumulator.HexToLinear(cfg.ArtifactPrimaryHex, new Vector3(0.22f, 0.74f, 0.97f));
         var c2 = True3DMeshAccumulator.HexToLinear(cfg.ArtifactSecondaryHex, new Vector3(0.51f, 0.55f, 0.97f));
-        if (cam.QuotaRatio <= 0.12f)
+        if (cam.QuotaRatio <= 0.12f && cfg.ArtifactKind != True3DArtifactKind.SeraphSixWings)
         {
             c1 = new Vector3(0.96f, 0.18f, 0.20f);
             c2 = new Vector3(0.98f, 0.45f, 0.14f);
@@ -940,16 +975,17 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         {
             fixed (Matrix4x4* pBones = Animator.GpuBoneMatricesTransposed)
                 D3D11Native.UpdateSubresource(_ctx, _boneCb, (IntPtr)pBones);
-            if (Animator.HasActiveMotion) _hasAnimatedBonesThisFrame = true;
+            if (ActiveInk!=null || Animator.HasActiveMotion) _hasAnimatedBonesThisFrame = true;
         }
 
         var superCol = cam.SuperAuraColorLinear.LengthSquared() > 1e-4f ? cam.SuperAuraColorLinear : c1;
-        float bottomFadeSpan = cfg.CameraFraming == 1 ? 0f : 0.08f; // Full-body shoes stay 100% crisp!
+        float bottomFadeSpan = cfg.CameraFraming == 1 || cam.NoFade ? 0f : 0.075f; // Full-body shoes stay 100% crisp!
         var envFx = new EnvFXCB
         {
             DesktopGiColor = new Vector4(cam.DesktopGiLinear, Math.Clamp(cam.DesktopGiStrength, 0f, 1f)),
             SuperAuraColor = new Vector4(superCol, Math.Clamp(cam.SuperAuraIntensity, 0f, 1.5f)),
             GhostParams = Vector4.Zero,
+            Dawn = new Vector4(cam.WingSpread, cam.BattleDress, cam.Impact, _height),
             Flags = new Vector4(bottomFadeSpan, Math.Clamp(cam.ContactShadowAlpha, 0f, 0.48f), Math.Clamp(cam.MusicBeatPulse, 0f, 1f), useSkinning ? 1f : 0f)
         };
         D3D11Native.UpdateSubresource(_ctx, _envFxCb, (IntPtr)(&envFx));
@@ -1067,14 +1103,14 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
             }
             D3D11Native.OMSetBlendState(_ctx, _blendOpaque);
             D3D11Native.OMSetDepthStencilState(_ctx, _dsDefault);
-            D3D11Native.RSSetState(_ctx, cfg.RenderStyle == True3DRenderStyle.HoloMesh ? _rsWireframe : _rsCullBack);
+            D3D11Native.RSSetState(_ctx, cfg.RenderStyle == True3DRenderStyle.HoloMesh ? _rsWireframe : cfg.ArtifactKind == True3DArtifactKind.SeraphSixWings ? _rsCullNone : _rsCullBack);
             D3D11Native.VSSetShader(_ctx, _mainVs);
             D3D11Native.PSSetShader(_ctx, _mainPs);
             D3D11Native.IASetVertexBuffer(_ctx, _opaqueVb, (uint)sizeof(True3DVertex));
             D3D11Native.IASetIndexBuffer(_ctx, _opaqueIb);
             D3D11Native.DrawIndexed(_ctx, _opaqueIdxCount);
 
-            if (cfg.RenderStyle != True3DRenderStyle.HoloMesh)
+            if (cfg.RenderStyle != True3DRenderStyle.HoloMesh && cfg.ArtifactKind != True3DArtifactKind.SeraphSixWings)
             {
                 D3D11Native.RSSetState(_ctx, _rsCullFront);
                 D3D11Native.VSSetShader(_ctx, _outlineVs);
@@ -1088,14 +1124,16 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
             }
         }
 
+        if(cam.BattleDress>.01f && _cachedExternal?.Skeleton!=null) DrawDress(ref cb,cam.BattleDress);
+
         // 2a-weapon. Bone-Mounted 3D Summoned Weapons (Katana / GreatSword / FireSpear / ArcaneStaff / EnergyOrb!)
         if (cam.ActiveWeapon != SummonWeaponKind.None)
         {
             var wCol = cam.WeaponColorLinear.LengthSquared() > 1e-4f ? cam.WeaponColorLinear : superCol;
-            EnsureSummonWeaponBuffers(cam.ActiveWeapon, wCol);
-            DrawMountedWeaponPass(ref cb, Animator.RightHandWorld, cfg);
+            EnsureSummonWeaponBuffers(cam.ActiveWeapon, wCol,cam.FeatherBlade);
+            DrawMountedWeaponPass(ref cb, Animator.GripWorld(false,cam.ActiveWeapon), cfg);
             if (cam.ActiveWeapon == SummonWeaponKind.TwinKatanas)
-                DrawMountedWeaponPass(ref cb, Animator.LeftHandWorld, cfg);
+                DrawMountedWeaponPass(ref cb, Animator.GripWorld(true,cam.ActiveWeapon), cfg);
             cb.World = Matrix4x4.Transpose(world);
             D3D11Native.UpdateSubresource(_ctx, _frameCb, (IntPtr)(&cb));
         }
@@ -1132,7 +1170,7 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
         }
 
         // 2d. Dynamic 3D Bone-Sampled Anime Blade Slash Ribbon Trail!
-        UpdateBladeTrailBuffer(cam.BladeTrailActive, superCol, c2);
+        UpdateBladeTrailBuffer(cam.ActiveWeapon,cam.BladeTrailActive, superCol, c2);
         if (_bladeTrailIdxCount > 0)
         {
             D3D11Native.OMSetBlendState(_ctx, _blendAdditive);
@@ -1204,7 +1242,10 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
             BgTint = bgTint
         };
         D3D11Native.UpdateSubresource(_ctx, _postCb, (IntPtr)(&pCb));
+        ActiveInk?.Bind(this,viewProj);
         D3D11Native.Draw(_ctx, 3);
+        if(ActiveInk!=null)
+            for (uint i=2;i<8;i++) D3D11Native.PSSetShaderResources(_ctx,i,IntPtr.Zero);
 
         // ==================== Pass 5 (Optional): 64x64 Alpha Silhouette Hit-Test Downsample (4 KB) ====================
         if (cam.UpdateAlphaHitMask && _alphaMaskRtv != IntPtr.Zero)
@@ -1488,6 +1529,9 @@ internal sealed unsafe class D3D11SceneRenderer : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _inkCache?.Dispose();
+        D3D11Native.SafeRelease(ref _trimVb);
+        D3D11Native.SafeRelease(ref _trimIb);
         if (_ctx != IntPtr.Zero) D3D11Native.OMSetRenderTargets(_ctx, IntPtr.Zero, IntPtr.Zero);
 
         ReleaseExternalGpuResources();

@@ -42,7 +42,6 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private System.Windows.Forms.Timer? _pulseTimer;
     private SkillHotkeyWindow? _skillHotkeyWindow;
     private CompanionLiveState _lastCompanionAnimState = CompanionLiveState.Idle;
-    private long _lastQuickComboTicks;
     private bool _lastPulseNonZero;
     private int _companionPollTicks, _companionProbeInFlight;
     private bool _trimForceNext, _initialRefreshTrimmed;
@@ -880,24 +879,28 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             : Cursor.Position);
 
         var vp = _badgeForm.LiveViewport;
-        if (vp is not null && _badgeForm.Visible)
+        True3D.PerformanceStage.Stop();
+        if (skill.Archetype != True3D.VfxMacroArchetype.GravityCollapseSandbox)
         {
-            var pCol = True3D.True3DMeshAccumulator.HexToLinear(skill.PrimaryHex, new System.Numerics.Vector3(0.22f, 0.78f, 1f));
-            var sCol = True3D.True3DMeshAccumulator.HexToLinear(skill.SecondaryHex, new System.Numerics.Vector3(0.68f, 0.35f, 1f));
-            long now = Environment.TickCount64;
-            if (!isUltimate && customSkill is null && now - _lastQuickComboTicks <= 1450)
+            if (vp is not null && _badgeForm.Visible && _settings.CustomAvatar is { } recipe)
             {
-                _lastQuickComboTicks = now;
-                vp.TriggerComboHit(skill.Weapon == True3D.SummonWeaponKind.None ? True3D.SummonWeaponKind.Katana : skill.Weapon, pCol);
+                True3D.DesktopVfxStage.AbortActiveStage();
+                if (isUltimate && customSkill is null)
+                    True3D.PerformanceStage.Play(recipe,skill,vp,origin,_settings.SkillSfxEnabled,
+                        _settings.PerformanceReduceFlash,_settings.PerformanceQuality);
+                else
+                    vp.PlayPerformance(skill,false,_settings.SkillSfxEnabled,_settings.PerformanceReduceFlash,_settings.PerformanceQuality);
+                return;
             }
-            else
+            if (!isUltimate || customSkill!=null) return;
+            if (_settings.CustomAvatar is { IsTrue3D:true } fallback)
             {
-                if (!isUltimate && customSkill is null) _lastQuickComboTicks = now;
-                var clip = True3D.VrmaVmdMotionLoader.GetBuiltinOrDefault(skill.MotionClipId);
-                vp.TriggerSkillPerformance(clip, skill.Weapon, pCol, sCol, skill.ImpactNormTime, skill.EnableBulletTime, skill.GhostMode);
+                True3D.PerformanceStage.Play(fallback,skill,null,origin,_settings.SkillSfxEnabled,
+                    _settings.PerformanceReduceFlash,_settings.PerformanceQuality);
+                return;
             }
         }
-
+        vp?.StopPerformance();
         var opts = new True3D.SkillPlaybackOptions(
             _settings.SkillCutInBannerEnabled,
             _settings.SkillSfxEnabled,
@@ -940,6 +943,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         target.Add(new ToolStripSeparator());
         target.Add(MenuItem("⛔ 立即停止当前特效与动作 (Esc)", () =>
         {
+            True3D.PerformanceStage.Stop();
             True3D.DesktopVfxStage.AbortActiveStage();
             _badgeForm.LiveViewport?.CancelActionsAndSkill();
         }));
@@ -2418,6 +2422,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
         {
             ScreenshotAiDiagnoseService.ErrorDiagnosedForBugSlash -= OnErrorDiagnosedForBugSlash;
+            True3D.PerformanceStage.Stop();
             True3D.DesktopVfxStage.AbortActiveStage();
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _cts.Cancel();

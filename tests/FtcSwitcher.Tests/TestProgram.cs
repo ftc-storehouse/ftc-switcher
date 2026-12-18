@@ -53,6 +53,17 @@ internal static class TestProgram
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args is ["--render-v5-proof",_,..]) return PerformanceProofs.Run(args);
+        if (args is ["--test-performance"])
+        {
+            PerformanceTests.Run();
+            ScoreV5Tests.Run();
+            SeraphV5Tests.Run();
+            MotionV5Tests.Run();
+            MotionV5Tests.Live();
+            True3DUpgradeTests.RunV4ZeroClipZoomAndAlphaHitTest();
+            return 0;
+        }
         if (args is ["--probe-agy-dialog"])
         {
             ProbeNativeDialog();
@@ -201,6 +212,10 @@ internal static class TestProgram
         Run("阶段 3：全平台 Context Beam + 截图即诊 AI 速解 + AI 编程战报卡片 + 样式工坊社区精选广场", PhaseUpgradeTests.RunPhase3ContextBeamDiagnoseBattleCardAndCommunityTest);
         Run("真 3D 升级 1：官方 CC0 VRM 高模多材质加载 + 41项 BlendShape 笑容弧度/坏笑/Wink + 24+ 3D背饰 + 300Hz GPU 基准", True3DUpgradeTests.RunTrue3DVrmPipelineAndBlendShapesTest);
         Run("真 3D 升级 2：--gpu-3d-host 独立进程渲染闭环 + 主进程零加载 d3d11.dll + 待机内存严格 < 10 MB 红线", True3DUpgradeTests.RunTrue3DIsolatedGpuHostAndMainProcessRamRedlineTest);
+        Run("V5 配乐与技能编排", ScoreV5Tests.Run);
+        Run("V5 骨骼与剪影",MotionV5Tests.Run);
+        Run("V5 六翼", SeraphV5Tests.Run);
+        Run("V5: 演出时间轴与六翼匹配", PerformanceTests.Run);
         Run("V4 升级 1：2x 动态无边界放大零裁切翅膀 + 64x64 透明像素点击穿透 + 全身鞋底清晰", True3DUpgradeTests.RunV4ZeroClipZoomAndAlphaHitTest);
         Run("V4 升级 2：128 骨骼 GPU 蒙皮 + SpringBone 物理 + .vrma/.vmd/.bvh 动捕 + 召唤武器残影 + 300Hz 基准", True3DUpgradeTests.RunV4Skeleton128BoneMocapSpringAndWeaponTest);
         Run("V4 升级 3：56 位全动漫原著技能 + FTCS1 技能码 + 16 格贴图集 + 只读安全碎屏/文件幻术 + 3 秒 GIF 导出", True3DUpgradeTests.RunV4All56SkillsVfxAtlasSafeIllusionAndGifTest);

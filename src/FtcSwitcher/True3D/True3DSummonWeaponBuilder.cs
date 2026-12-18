@@ -150,6 +150,7 @@ internal static class True3DSummonWeaponBuilder
             float fade = (1f - t) * (1f - t);
             var b = samples[i].BasePos;
             var tip = samples[i].TipPos;
+            b = Vector3.Lerp(b,tip,.78f+.20f*t);
             var span = tip - b;
             var tangent = i == 0 ? (samples[0].TipPos - samples[1].TipPos) : (samples[i - 1].TipPos - samples[i].TipPos);
             var nrm = Vector3.Cross(span, tangent);
@@ -159,8 +160,8 @@ internal static class True3DSummonWeaponBuilder
             var colTip = Vector3.Lerp(colorCore, Vector3.One, fade * 0.65f);
 
             // Meta.x = 4 (ArtifactEnergy HDR Bloom), UV.x = blade radial (0..1), UV.y = trail age (0..1 -> dissolves toward tail!)
-            acc.AddVertex(b, nrm, new Vector2(0f, t * 0.85f), new Vector4(colBase, fade), new Vector4(True3DMatType.ArtifactEnergy, True3DBoneGroup.Rigid, t, 0f));
-            acc.AddVertex(tip, nrm, new Vector2(1f, t * 0.85f), new Vector4(colTip, fade), new Vector4(True3DMatType.ArtifactEnergy, True3DBoneGroup.Rigid, t, 1f));
+            acc.AddVertex(b, nrm, new Vector2(0f, t * 0.85f), new Vector4(colBase, .16f*fade), new Vector4(True3DMatType.ArtifactEnergy, True3DBoneGroup.Rigid, t, 0f));
+            acc.AddVertex(tip, nrm, new Vector2(1f, t * 0.85f), new Vector4(colTip, .75f*fade), new Vector4(True3DMatType.ArtifactEnergy, True3DBoneGroup.Rigid, t, 1f));
         }
 
         for (int i = 0; i < n - 1; i++)

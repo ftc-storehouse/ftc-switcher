@@ -341,10 +341,11 @@ internal sealed class True3DAvatarConfig
     [JsonPropertyName("cyw")] public float SavedYawDeg { get; set; } = 0f;   // -180..+180
     [JsonPropertyName("cpt")] public float SavedPitchDeg { get; set; } = 4f; // -55..+55
     [JsonPropertyName("ar")] public bool AutoRecenterAfterDrag { get; set; } = false; // Default keep chosen hero angle!
+    [JsonPropertyName("smart")] public bool SmartFraming { get; set; } = true;
     [JsonPropertyName("fr")] public int CameraFraming { get; set; } = 0;     // 0=精致半身像, 1=全身手办, 2=面部特写
     [JsonPropertyName("ow")] public int OutlineWeight { get; set; } = 68;    // 0..150 描边粗细
     [JsonPropertyName("ts")] public int MaterialTintStrength { get; set; } = 0; // 0=原贴图原色, 1..100=叠加自定义发色/瞳色/服饰色调
-    [JsonPropertyName("skp")] public string? EquippedSkillPackId { get; set; }  // 56位原著动漫技能包 ID (null = 自动识别)
+    [JsonPropertyName("skp")] public string? EquippedSkillPackId { get; set; }  // 技能包 ID (null = 自动识别)
     [JsonPropertyName("mot")] public string? CustomMotionPath { get; set; }     // 用户导入的 .vrma / .vmd / .bvh 动作路径
     [JsonPropertyName("act")] public string? DefaultActionId { get; set; }      // 默认待机/循环动作 ID (idle_breath/sit_edge/dance_groove...)
 

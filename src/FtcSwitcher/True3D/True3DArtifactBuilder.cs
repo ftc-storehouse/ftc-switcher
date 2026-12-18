@@ -27,7 +27,7 @@ internal static class True3DArtifactBuilder
         switch (cfg.ArtifactKind)
         {
             case True3DArtifactKind.SeraphSixWings:
-                BuildSeraphSixWings(acc, anchor, sc, c1, c2, goldFrame);
+                BuildSeraphSixWings(acc, anchor, sc, cfg.ArtifactTiltDeg);
                 break;
             case True3DArtifactKind.PhoenixBlazeWings:
                 BuildPhoenixWings(acc, anchor, sc, c1, c2);
@@ -107,55 +107,61 @@ internal static class True3DArtifactBuilder
 
     // ==================== 1. WINGS FAMILY ====================
 
-    private static void BuildSeraphSixWings(True3DMeshAccumulator acc, Vector3 a, float sc, Vector3 c1, Vector3 c2, Vector3 gold)
+    // The two authored shapes live on the same mesh: position = tucked, COLOR.xyz = open.
+    // A vertex's primary/secondary/covert layer is independent of the quota illumination.
+    private static void BuildSeraphSixWings(True3DMeshAccumulator acc, Vector3 a, float sc, float tilt)
     {
-        // 3 pairs of lush, sweeping, overlapping angelic feathered wings (bottom 0..33%, mid 33..66%, grand upper 66..100%!)
-        (float yOff, float span, float lift, float ordA, float ordB, int feathers)[] tiers =
-        [
-            (-0.20f, 0.72f, -0.14f, 0.00f, 0.34f, 7),
-            ( 0.02f, 0.96f,  0.18f, 0.33f, 0.67f, 8),
-            ( 0.22f, 1.18f,  0.50f, 0.66f, 1.00f, 9)
-        ];
-
+        var rot = Quaternion.CreateFromAxisAngle(Vector3.UnitX, (tilt-8f)*MathF.PI/180f);
         for (int side = -1; side <= 1; side += 2)
+        for (int tier = 0; tier < 3; tier++)
+        for (int layer = 0; layer < 3; layer++)
         {
-            float bone = side < 0 ? True3DBoneGroup.WingLeft : True3DBoneGroup.WingRight;
-            foreach (var (yOff, span, lift, ordA, ordB, feathers) in tiers)
+            float flank = side < 0 ? True3DBoneGroup.WingLeft : True3DBoneGroup.WingRight;
+            int count = 9-tier+layer;
+            for (int feather = 0; feather < count; feather++)
             {
-                // Sculpted golden angelic wing arch
-                Vector3 r0 = a + new Vector3(side * 0.14f * sc, yOff * sc, 0.02f * sc);
-                Vector3 r1 = a + new Vector3(side * (span * 0.52f) * sc, (yOff + lift * 0.72f) * sc, -0.10f * sc);
-                Vector3 r2 = a + new Vector3(side * span * sc, (yOff + lift) * sc, -0.22f * sc);
-                acc.AddSculptedRibbon([r0, r1, r2], [0.032f * sc, 0.024f * sc, 0.008f * sc], [0.020f * sc, 0.015f * sc, 0.006f * sc],
-                    Vector3.UnitZ, gold, gold, 0.5f, True3DMatType.ArtifactFrame, bone);
-
-                // Broad, gracefully sweeping overlapping luminous pinions fanning into a majestic unified wing!
-                for (int f = 0; f < feathers; f++)
+                float u = feather / (float)(count-1);
+                float arc = MathF.Sin(u*MathF.PI);
+                float flick = MathF.Sin(feather*4.8f + tier*3.2f + side*.27f);
+                float size = (1f-.16f*tier);
+                float l = layer switch { 0 => 1f, 1 => .70f, _ => .45f };
+                float y = .085f - .184f*tier;
+                var meta = new Vector4(9,flank,tier,layer);
+                var nrm = new Vector3(0,0,1);
+                Vector3 Point(float x, float h, float depth) => a + Vector3.Transform(new Vector3(x*side,h,depth)*sc,rot);
+                Vector3 BuildShape(bool open, float t, float w)
                 {
-                    float u = f / (float)Math.Max(1, feathers - 1);
-                    var fRoot = Vector3.Lerp(Vector3.Lerp(r0, r1, u), Vector3.Lerp(r1, r2, u), u);
-                    float fLen = (0.34f + u * 0.34f) * sc;
-                    float sweepOut = 0.52f + u * 0.38f;
-                    float droop = -0.58f + u * 0.42f;
-                    Vector3 fMid = fRoot + new Vector3(side * fLen * sweepOut * 0.55f, fLen * droop * 0.42f, -0.04f * sc);
-                    Vector3 fTip = fRoot + new Vector3(side * fLen * sweepOut, fLen * droop, -0.10f * sc);
-                    float fo0 = ordA + (ordB - ordA) * (u * 0.55f);
-                    float fo1 = ordA + (ordB - ordA) * MathF.Min(1f, u * 0.72f + 0.28f);
-                    // Smooth 6-point curved pinion feather (graceful angelic sweep, zero sharp elbows!)
-                    Vector3[] pts = new Vector3[6];
-                    float[] hws = new float[6];
-                    float[] ths = new float[6];
-                    for (int k = 0; k < 6; k++)
+                    float rootX = .112f + (.18f + (open ? .38f : .057f))*u*size;
+                    float rootY = y+(.24f-.098f*tier)*u+.042f*arc;
+                    float dx = open ? .34f+.72f*u : .175f+.223f*u;
+                    float dy = open ? -.48f+.98f*u-.36f*tier : -.31f+.53f*u-.16f*tier;
+                    float len = size*l*(1+flick*.052f);
+                    var axis = Vector2.Normalize(new Vector2(dx,dy));
+                    float bend = MathF.Sin(t*MathF.PI) * (open ? .115f : .063f)*len;
+                    float across = w*(open ? .113f : .065f)*size*(1-.12f*layer);
+                    return Point(rootX + len*t*dx - axis.Y*(across-bend),
+                        rootY + len*t*dy + axis.X*(across-bend),
+                        -.048f-.115f*u-.035f*tier-.12f*t*t + .037f*layer - .014f*Math.Abs(w));
+                }
+                int start = acc.Vertices.Count;
+                const int rows=10;
+                for(int j=0;j<=rows;j++)
+                {
+                    float t=j/(float)rows;
+                    float breadth = .012f+MathF.Pow(Math.Max(0,MathF.Sin((.13f+.87f*t)*MathF.PI)),.72f)*(1.14f-.34f*t);
+                    for (int k=-1;k<=1;k++)
                     {
-                        float tk = k / 5f;
-                        float omt = 1f - tk;
-                        pts[k] = omt * omt * fRoot + 2f * omt * tk * fMid + tk * tk * fTip;
-                        float bell = MathF.Sin(tk * MathF.PI * 0.78f + 0.35f);
-                        hws[k] = (0.078f * bell * (1f - tk * 0.45f) + 0.008f) * sc;
-                        ths[k] = (0.017f * bell * (1f - tk * 0.55f) + 0.004f) * sc;
+                        float w = k * breadth * (k<0 ? .86f : 1);
+                        var open = BuildShape(true,t,w);
+                        acc.AddVertex(BuildShape(false,t,w),nrm,new Vector2(k,t),new Vector4(open,(tier+u*.75f+t*.25f)/3f),meta);
                     }
-                    acc.AddSculptedRibbon(pts, hws, ths,
-                        Vector3.UnitZ, c1, c2, 0.30f, True3DMatType.ArtifactEnergy, bone, 1f, fo0, fo1, solidFlag: 0.35f);
+                    if(j==0) continue;
+                    int i=start+(j-1)*3;
+                    for(int k=i;k<i+2;k++)
+                    {
+                        if(side>0) acc.AddQuad(k,k+3,k+4,k+1);
+                        else acc.AddQuad(k,k+1,k+4,k+3);
+                    }
                 }
             }
         }
