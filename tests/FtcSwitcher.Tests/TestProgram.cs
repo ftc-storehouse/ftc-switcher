@@ -74,6 +74,7 @@ internal static class TestProgram
         if (args is ["--test-memory-crdt"]) return MemoryCrdtGovTests.RunCli();
         if (args is ["--test-virtual-display"]) return VirtualDisplaySr3Tests.RunCli();
         if (args is ["--test-release-gate"]) return ReleaseReadinessTests.RunCli();
+        if (args is ["--test-aether-ui"]) return AetherControlCenterTests.RunCli();
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
