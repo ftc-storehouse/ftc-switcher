@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -10,11 +11,37 @@ internal enum CloudSyncDirection
     Pull = 2
 }
 
+internal sealed record CloudSyncVaultSetupResult(
+    bool Ok,
+    string Message,
+    string? SecretKey,
+    string? KeyId,
+    int FormatVersion,
+    bool RemotePathsEncrypted);
+
+internal sealed record CloudSyncRotateKeyResult(
+    bool Ok,
+    string Message,
+    int RewrappedDekCount,
+    int ReencryptedPathCount,
+    string? SecretKey,
+    string? ConflictSnapshotPath = null);
+
+internal sealed record CloudSyncMigrationResult(
+    bool Ok,
+    string Message,
+    string? BackupDirectory,
+    int MigratedFileCount,
+    string? SecretKey,
+    string? ConflictSnapshotPath = null);
+
 /// <summary>
 /// Orchestrates 3-state incremental synchronization between local multi-agent assets,
-/// Google Drive (<see cref="ICloudStorageProvider"/>), optional Notion personal memory mirror,
-/// optional AES-256-GCM E2E encryption, entry-level memory merging, automatic local rollback snapshots,
-/// and cross-agent personal memory injection.
+/// pluggable storage backends (<see cref="ICloudStorageProvider"/>: Google Drive / WebDAV / S3-compatible R2),
+/// optional Notion personal memory mirror, mandatory SR-0 v2 E2E encryption for credentials
+/// (Argon2id 2SKD + per-object DEK envelope + encrypted remote paths + read-only legacy PBKDF2-SHA256 fallback),
+/// <c>ETag</c>/<c>If-Match</c> optimistic locking on <c>manifest.json</c> with local conflict snapshots,
+/// entry-level memory merging, automatic local rollback snapshots, and cross-agent personal memory injection.
 /// </summary>
 internal static class CloudSyncEngine
 {
@@ -28,6 +55,103 @@ internal static class CloudSyncEngine
     private static DateTime _lastSuccessUtc = DateTime.MinValue;
 
     public static bool IsSyncRunning => SyncGate.CurrentCount == 0;
+
+    internal static bool IsSensitiveCredentialAsset(string relPath, string? category, bool markedSensitive)
+    {
+        if (markedSensitive) return true;
+
+        var cat = (category ?? string.Empty).Trim();
+        if (cat.Equals("accounts", StringComparison.OrdinalIgnoreCase)
+            || cat.Equals("mcp", StringComparison.OrdinalIgnoreCase)
+            || cat.Equals("oauth", StringComparison.OrdinalIgnoreCase)
+            || cat.Equals("credentials", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var norm = (relPath ?? string.Empty).Replace('\\', '/').TrimStart('/');
+        if (norm.StartsWith("accounts/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("mcp/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("oauth/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("credentials/", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!norm.StartsWith("skills/", StringComparison.OrdinalIgnoreCase)
+            && !norm.StartsWith("memory/", StringComparison.OrdinalIgnoreCase))
+        {
+            var fileName = Path.GetFileName(norm);
+            if (fileName.Equals("auth.json", StringComparison.OrdinalIgnoreCase)
+                || fileName.Contains("oauth", StringComparison.OrdinalIgnoreCase)
+                || fileName.Contains("token", StringComparison.OrdinalIgnoreCase)
+                || fileName.Contains("secret", StringComparison.OrdinalIgnoreCase)
+                || fileName.Contains("credential", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static (ICloudStorageProvider? Provider, string? NotConfiguredReason) ResolveStorageProvider(
+        CloudSyncConfig config,
+        string? appDataOverride,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        if (storageOverride is not null)
+            return (storageOverride, null);
+
+        switch (config.StorageBackend)
+        {
+            case CloudStorageBackendKind.WebDav:
+                if (!config.WebDav.IsConfigured)
+                    return (null, "尚未配置 WebDAV 服务地址。请先填写 WebDAV 配置后再执行同步。");
+                try
+                {
+                    return (new WebDavSyncProvider(config.WebDav), null);
+                }
+                catch (Exception ex)
+                {
+                    return (null, $"WebDAV 配置无效：{ex.Message}");
+                }
+
+            case CloudStorageBackendKind.S3Compatible:
+                if (!config.S3.IsConfigured)
+                    return (null, "尚未完整配置 S3 / Cloudflare R2 参数（Endpoint、Bucket、Access Key ID、Secret Access Key）。");
+                try
+                {
+                    return (new S3CompatibleSyncProvider(config.S3), null);
+                }
+                catch (Exception ex)
+                {
+                    return (null, $"S3 / R2 配置无效：{ex.Message}");
+                }
+
+            case CloudStorageBackendKind.GoogleDrive:
+            default:
+                var account = GoogleCloudAuthService.LoadAccount(appDataOverride);
+                if (account is null)
+                    return (null, "尚未登录 Google 云同步账号。请先登录账号，或切换至 WebDAV / S3 (R2) 存储后端后再执行同步。");
+                return (new GoogleDriveSyncProvider(appDataOverride), null);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> TestStorageConnectionAsync(
+        CloudSyncConfig config,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        var (storage, err) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+        if (storage is null)
+            return (false, err ?? "尚未配置云存储后端。");
+
+        try
+        {
+            var root = await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+            return (true, $"已成功连接 {storage.ProviderName}（根目录：{root}）。");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"连接 {storage.ProviderName} 失败：{ex.Message}");
+        }
+    }
 
     public static async Task<CloudSyncRunResult> SyncAsync(
         CloudSyncDirection direction = CloudSyncDirection.Auto,
@@ -58,36 +182,41 @@ internal static class CloudSyncEngine
             return result;
         }
 
+        byte[]? encryptionKey = null;
+        byte[]? pathKey = null;
+
         try
         {
             var config = CloudSyncConfig.Load(appDataOverride);
-            ICloudStorageProvider? storage = storageOverride;
-            var account = GoogleCloudAuthService.LoadAccount(appDataOverride);
+            var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
 
-            // Allow Notion-only personal memory sync even when Google account is not signed in
-            if (storage is null && account is null)
+            // Allow Notion-only personal memory sync even when primary cloud storage is not configured
+            if (storage is null)
             {
                 if (config.Notion.Enabled && config.Notion.IsConfigured)
                 {
-                    onProgress?.Invoke("未登录 Google 云盘，仅执行 Notion 个人记忆同步…");
+                    onProgress?.Invoke("未配置主云存储后端，仅执行 Notion 个人记忆同步…");
                     var notionOnly = await RunNotionAndInjectOnlyAsync(config, result, onProgress, ct, appDataOverride, userHomeOverride, notionOverride).ConfigureAwait(false);
                     AppendHistory(notionOnly, trigger, appDataOverride);
                     return notionOnly;
                 }
 
                 result.Success = false;
-                result.Message = "尚未登录 Google 云同步账号。请先登录账号后再执行同步。";
+                result.Message = notConfiguredReason ?? "尚未配置云同步后端。";
                 result.FinishedUtc = DateTime.UtcNow;
                 return result;
             }
 
-            storage ??= new GoogleDriveSyncProvider(appDataOverride);
             onProgress?.Invoke($"正在连接 {storage.ProviderName}…");
             await storage.EnsureRootAsync(ct).ConfigureAwait(false);
 
-            // 1. Load remote manifest & local baseline
+            // 1. Load remote manifest (with ETag for S-04 If-Match optimistic locking) & local baseline
             onProgress?.Invoke("正在拉取云端同步清单 manifest.json…");
-            var remoteManifestBytes = await storage.DownloadByRelPathAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            var remoteManifestDownload = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            var remoteManifestBytes = remoteManifestDownload?.Bytes;
+            string? currentManifestETag = remoteManifestDownload?.ETag;
+            string? currentManifestFileId = remoteManifestDownload?.FileId;
+
             CloudSyncManifest remoteManifest;
             if (remoteManifestBytes is { Length: > 0 })
             {
@@ -103,14 +232,26 @@ internal static class CloudSyncEngine
             bool isFirstSyncOnDevice = baseline is null;
             baseline ??= new CloudSyncBaselineState { DeviceId = config.DeviceId };
 
-            // 2. Check optional E2E passphrase encryption readiness
-            byte[]? encryptionKey = null;
+            // 2. Check E2E encryption vault readiness (SR-0 v2 Argon2id+DEK & legacy v1 PBKDF2 read-only)
             byte[]? encryptionSalt = null;
-            bool remoteRequiresKey = remoteManifest.PassphraseEnabled || remoteManifest.Files.Any(f => f.Encrypted && !f.Deleted);
+            int localVaultFormatVersion = 0;
 
-            if (CloudSyncCrypto.TryGetCachedPassphraseKey(config, out var cachedKey))
+            bool remoteHasLegacyV1 = (remoteManifest.PassphraseEnabled && remoteManifest.EncryptionVersion <= CloudSyncCrypto.FormatVersionLegacy)
+                || remoteManifest.Files.Any(f => f.Encrypted && !f.Deleted && (f.EncryptionVersion <= CloudSyncCrypto.FormatVersionLegacy || f.WrappedDek is null));
+            if (remoteHasLegacyV1)
+                result.LegacyEncryptionDetected = true;
+
+            bool remoteRequiresKey = remoteManifest.PassphraseEnabled
+                || remoteManifest.RemotePathsEncrypted
+                || remoteManifest.Files.Any(f => (f.Encrypted || !string.IsNullOrWhiteSpace(f.EncryptedRelPath)) && !f.Deleted);
+
+            if (CloudSyncCrypto.TryGetCachedVaultKeys(config, out var cachedKek, out var cachedPathKey, out var cachedVer, out _))
             {
-                encryptionKey = cachedKey;
+                encryptionKey = cachedKek;
+                pathKey = cachedPathKey.Length == CloudSyncCrypto.KeySizeBytes ? cachedPathKey : null;
+                localVaultFormatVersion = cachedVer;
+                if (localVaultFormatVersion == CloudSyncCrypto.FormatVersionLegacy)
+                    result.LegacyEncryptionDetected = true;
                 if (!string.IsNullOrWhiteSpace(config.PassphraseSaltBase64))
                     try { encryptionSalt = Convert.FromBase64String(config.PassphraseSaltBase64); } catch { }
             }
@@ -118,25 +259,89 @@ internal static class CloudSyncEngine
             {
                 result.Success = false;
                 result.NeedsPassphraseUnlock = true;
-                result.Message = "云端 MCP 密钥已启用主密码端到端加密，请先输入同步主密码解锁。";
+                result.Message = remoteManifest.SecretKeyRequired
+                    ? "云端保险库已启用 2SKD 端到端加密，请先输入同步主密码与 128-bit Secret Key 解锁。"
+                    : "云端已启用主密码端到端加密，请先输入同步主密码解锁。";
                 result.FinishedUtc = DateTime.UtcNow;
                 return result;
             }
 
-            if (config.EncryptMcpSecrets && encryptionKey is { Length: CloudSyncCrypto.KeySizeBytes } && encryptionSalt is { Length: >= 8 })
+            // Detect master password rotation on another device via KeyId mismatch
+            if (remoteManifest.EncryptionVersion == CloudSyncCrypto.FormatVersionV2
+                && !string.IsNullOrWhiteSpace(remoteManifest.KeyId)
+                && !string.IsNullOrWhiteSpace(config.KeyId)
+                && !string.Equals(remoteManifest.KeyId, config.KeyId, StringComparison.OrdinalIgnoreCase))
             {
-                // Ensure remote verifier exists for new machines
-                if (!remoteManifest.PassphraseEnabled)
+                result.Success = false;
+                result.NeedsPassphraseUnlock = true;
+                result.Message = "云端主密码已在其他设备变更，请使用新主密码重新解锁。";
+                result.FinishedUtc = DateTime.UtcNow;
+                return result;
+            }
+
+            bool effectiveEncryptRemotePaths = (remoteManifest.RemotePathsEncrypted || config.EncryptRemotePaths)
+                && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
+                && pathKey is { Length: CloudSyncCrypto.KeySizeBytes };
+
+            if (remoteManifest.RemotePathsEncrypted && pathKey is not { Length: CloudSyncCrypto.KeySizeBytes })
+            {
+                result.Success = false;
+                result.NeedsPassphraseUnlock = true;
+                result.Message = "云端已启用文件名/目录密文封装，请重新输入主密码（及 Secret Key）解锁路径密钥。";
+                result.FinishedUtc = DateTime.UtcNow;
+                return result;
+            }
+
+            if (config.EncryptMcpSecrets
+                && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
+                && encryptionKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                && encryptionSalt is { Length: >= 8 }
+                && !remoteManifest.PassphraseEnabled)
+            {
+                var p = new Argon2Params(config.Argon2MemoryKiB, config.Argon2Iterations, config.Argon2Parallelism);
+                var keyId = string.IsNullOrWhiteSpace(config.KeyId) ? CloudSyncCrypto.ComputeKeyId(encryptionKey) : config.KeyId;
+                var verifier = CloudSyncCrypto.CreatePassphraseVerifierV2(encryptionKey, encryptionSalt, p, config.RequireSecretKey, keyId);
+                await storage.UploadByRelPathAsync(PassphraseCheckRelPath, verifier, "application/json", null, ct).ConfigureAwait(false);
+                remoteManifest.SchemaVersion = 2;
+                remoteManifest.PassphraseEnabled = true;
+                remoteManifest.PassphraseSaltBase64 = Convert.ToBase64String(encryptionSalt);
+                remoteManifest.EncryptionVersion = CloudSyncCrypto.FormatVersionV2;
+                remoteManifest.KdfAlgorithm = string.IsNullOrWhiteSpace(config.KdfAlgorithm)
+                    ? (config.RequireSecretKey ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id)
+                    : config.KdfAlgorithm;
+                remoteManifest.Argon2MemoryKiB = p.MemoryKiB;
+                remoteManifest.Argon2Iterations = p.Iterations;
+                remoteManifest.Argon2Parallelism = p.Parallelism;
+                remoteManifest.SecretKeyRequired = config.RequireSecretKey;
+                remoteManifest.RemotePathsEncrypted = effectiveEncryptRemotePaths;
+                remoteManifest.KeyId = keyId;
+            }
+
+            // Decrypt opaque remote paths in manifest into canonical logical paths in memory
+            var remoteMap = new Dictionary<string, CloudSyncFileEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rawEntry in remoteManifest.Files)
+            {
+                var entry = CloneFileEntry(rawEntry);
+                if (!string.IsNullOrWhiteSpace(entry.EncryptedRelPath))
                 {
-                    var verifier = CloudSyncCrypto.CreatePassphraseVerifier(encryptionKey, encryptionSalt);
-                    await storage.UploadByRelPathAsync(PassphraseCheckRelPath, verifier, "application/json", null, ct).ConfigureAwait(false);
-                    remoteManifest.PassphraseEnabled = true;
-                    remoteManifest.PassphraseSaltBase64 = Convert.ToBase64String(encryptionSalt);
+                    if (pathKey is not { Length: CloudSyncCrypto.KeySizeBytes }
+                        || string.IsNullOrWhiteSpace(entry.StorageRelPath)
+                        || !CloudSyncCrypto.TryDecryptRelPath(entry.EncryptedRelPath, pathKey, entry.StorageRelPath, out var decryptedRelPath))
+                    {
+                        result.Success = false;
+                        result.NeedsPassphraseUnlock = true;
+                        result.Message = "无法解密云端密文文件名，请确认主密码与 Secret Key 是否正确。";
+                        result.FinishedUtc = DateTime.UtcNow;
+                        return result;
+                    }
+                    entry.RelPath = decryptedRelPath;
                 }
+
+                if (!string.IsNullOrWhiteSpace(entry.RelPath))
+                    remoteMap[entry.RelPath] = entry;
             }
 
             var snapshotSession = new LocalSnapshotSession(appDataOverride, $"sync-{trigger}");
-            var remoteMap = remoteManifest.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
             var newManifestMap = new Dictionary<string, CloudSyncFileEntry>(remoteMap, StringComparer.OrdinalIgnoreCase);
             var newBaselineMap = new Dictionary<string, CloudSyncFileEntry>(baseline.Files, StringComparer.OrdinalIgnoreCase);
             bool manifestDirty = false;
@@ -148,6 +353,7 @@ internal static class CloudSyncEngine
                 var memDirty = await SyncPersonalMemoryAsync(
                     config, direction, storage, notionOverride,
                     remoteMap, newManifestMap, newBaselineMap,
+                    effectiveEncryptRemotePaths, pathKey,
                     snapshotSession, result, onProgress, ct, appDataOverride, userHomeOverride).ConfigureAwait(false);
                 if (memDirty) manifestDirty = true;
             }
@@ -187,22 +393,39 @@ internal static class CloudSyncEngine
                     workItems.Add((relPath, decision, local, remote, baseEntry));
             }
 
-            // Pre-index all required folders in batch (~5 HTTP calls total instead of 170+ per-file queries!)
+            bool canEncryptV2 = config.EncryptMcpSecrets
+                && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
+                && encryptionKey is { Length: CloudSyncCrypto.KeySizeBytes };
+
+            // Pre-index required folders in batch (skip blocked plaintext sensitive paths and respect opaque object dirs)
             if (workItems.Count > 0)
             {
-                var relDirs = workItems
-                    .Select(w =>
+                var relDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var w in workItems)
+                {
+                    if (w.Decision == SyncOp.Upload && w.Local is not null)
                     {
-                        var norm = w.RelPath.Replace('\\', '/').Trim('/');
-                        var slash = norm.LastIndexOf('/');
-                        return slash > 0 ? norm[..slash] : string.Empty;
-                    })
-                    .Where(d => !string.IsNullOrWhiteSpace(d))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                        bool sensitive = IsSensitiveCredentialAsset(w.RelPath, w.Local.Category, w.Local.ShouldEncryptWhenPassphraseEnabled);
+                        if (sensitive && !canEncryptV2) continue;
+                        if (effectiveEncryptRemotePaths)
+                        {
+                            if (!string.IsNullOrWhiteSpace(w.Remote?.StorageRelPath))
+                                AddParentDir(relDirs, w.Remote.StorageRelPath);
+                            else
+                                relDirs.Add("objects");
+                            continue;
+                        }
+                    }
 
-                onProgress?.Invoke($"正在批量索引云端目录与校验和（待同步 {workItems.Count} 项，6 路并发加速）…");
-                await storage.PreloadFoldersAsync(relDirs, ct).ConfigureAwait(false);
+                    var target = w.Remote?.StorageRelPath ?? w.RelPath;
+                    AddParentDir(relDirs, target);
+                }
+
+                if (relDirs.Count > 0)
+                {
+                    onProgress?.Invoke($"正在批量索引云端目录与校验和（待同步 {workItems.Count} 项，6 路并发加速）…");
+                    await storage.PreloadFoldersAsync(relDirs, ct).ConfigureAwait(false);
+                }
             }
 
             var stateLock = new object();
@@ -222,14 +445,41 @@ internal static class CloudSyncEngine
                     CloudSyncBaselineState outBase;
                     lock (stateLock)
                     {
+                        int outEncVer = remoteManifest.EncryptionVersion > 0
+                            ? remoteManifest.EncryptionVersion
+                            : (config.EncryptMcpSecrets ? localVaultFormatVersion : 0);
+                        bool outPassEnabled = remoteManifest.PassphraseEnabled || (config.EncryptMcpSecrets && encryptionKey is not null);
+                        string? outSalt = !string.IsNullOrWhiteSpace(remoteManifest.PassphraseSaltBase64)
+                            ? remoteManifest.PassphraseSaltBase64
+                            : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.PassphraseSaltBase64) ? config.PassphraseSaltBase64 : null);
+                        string? outKdf = !string.IsNullOrWhiteSpace(remoteManifest.KdfAlgorithm)
+                            ? remoteManifest.KdfAlgorithm
+                            : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.KdfAlgorithm) ? config.KdfAlgorithm : null);
+                        string? outKeyId = !string.IsNullOrWhiteSpace(remoteManifest.KeyId)
+                            ? remoteManifest.KeyId
+                            : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.KeyId) ? config.KeyId : null);
+
+                        var orderedEntries = newManifestMap.Values
+                            .OrderBy(f => effectiveEncryptRemotePaths ? (f.StorageRelPath ?? f.RelPath) : f.RelPath, StringComparer.OrdinalIgnoreCase)
+                            .Select(f => PrepareEntryForRemoteManifest(f, effectiveEncryptRemotePaths, pathKey))
+                            .ToList();
+
                         outManifest = new CloudSyncManifest
                         {
-                            SchemaVersion = 1,
+                            SchemaVersion = (effectiveEncryptRemotePaths || outEncVer == CloudSyncCrypto.FormatVersionV2) ? 2 : 1,
                             UpdatedUtc = DateTime.UtcNow,
                             LastDeviceId = config.DeviceId,
-                            PassphraseEnabled = remoteManifest.PassphraseEnabled || (config.EncryptMcpSecrets && encryptionKey is not null),
-                            PassphraseSaltBase64 = remoteManifest.PassphraseSaltBase64 ?? (config.EncryptMcpSecrets ? config.PassphraseSaltBase64 : null),
-                            Files = newManifestMap.Values.OrderBy(f => f.RelPath, StringComparer.OrdinalIgnoreCase).ToList()
+                            PassphraseEnabled = outPassEnabled,
+                            PassphraseSaltBase64 = outSalt,
+                            EncryptionVersion = outEncVer,
+                            KdfAlgorithm = outKdf,
+                            Argon2MemoryKiB = remoteManifest.Argon2MemoryKiB > 0 ? remoteManifest.Argon2MemoryKiB : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2MemoryKiB : 0),
+                            Argon2Iterations = remoteManifest.Argon2Iterations > 0 ? remoteManifest.Argon2Iterations : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2Iterations : 0),
+                            Argon2Parallelism = remoteManifest.Argon2Parallelism > 0 ? remoteManifest.Argon2Parallelism : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2Parallelism : 0),
+                            SecretKeyRequired = remoteManifest.SecretKeyRequired || (outEncVer == CloudSyncCrypto.FormatVersionV2 && config.RequireSecretKey),
+                            RemotePathsEncrypted = effectiveEncryptRemotePaths,
+                            KeyId = outKeyId,
+                            Files = orderedEntries
                         };
                         outBase = new CloudSyncBaselineState
                         {
@@ -240,12 +490,41 @@ internal static class CloudSyncEngine
                         dirtySinceCheckpoint = 0;
                     }
 
-                    outBase.Save(appDataOverride);
                     if (uploadRemoteManifest)
                     {
                         var manifestBytes = AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(outManifest, JsonRead.Indented));
-                        await storage.UploadByRelPathAsync(ManifestRelPath, manifestBytes, "application/json", null, flushCt).ConfigureAwait(false);
+                        try
+                        {
+                            var uploadedManifest = await storage.UploadWithIfMatchAsync(
+                                ManifestRelPath,
+                                manifestBytes,
+                                "application/json",
+                                currentManifestETag,
+                                currentManifestFileId,
+                                flushCt).ConfigureAwait(false);
+                            currentManifestETag = uploadedManifest.ETag ?? currentManifestETag;
+                            if (!string.IsNullOrWhiteSpace(uploadedManifest.FileId))
+                                currentManifestFileId = uploadedManifest.FileId;
+                        }
+                        catch (CloudSyncPreconditionFailedException pex)
+                        {
+                            var conflictDir = await SaveManifestConflictSnapshotAsync(
+                                storage, manifestBytes, config.DeviceId, pex, appDataOverride, flushCt).ConfigureAwait(false);
+                            lock (stateLock)
+                            {
+                                result.ManifestConflict = true;
+                                result.ConflictSnapshotPath = conflictDir;
+                                result.ConflictCount++;
+                                result.Changes.Add(new CloudSyncChangeItem(
+                                    ManifestRelPath,
+                                    "manifest_conflict",
+                                    $"HTTP 412 乐观锁冲突，已保留远端清单并保存冲突快照：{Path.GetFileName(conflictDir)}"));
+                            }
+                            throw;
+                        }
                     }
+
+                    outBase.Save(appDataOverride);
                 }
                 finally
                 {
@@ -270,12 +549,63 @@ internal static class CloudSyncEngine
 
                         if (item.Decision == SyncOp.Upload && local is not null)
                         {
-                            bool encryptNow = local.ShouldEncryptWhenPassphraseEnabled && config.EncryptMcpSecrets && encryptionKey is not null;
-                            var payloadBytes = encryptNow
-                                ? CloudSyncCrypto.EncryptEnvelope(local.Bytes, encryptionKey!, relPath, encryptionSalt)
-                                : local.Bytes;
-                            var mime = GuessMimeType(relPath, encryptNow);
-                            var uploaded = await storage.UploadByRelPathAsync(relPath, payloadBytes, mime, remote?.DriveFileId, ct).ConfigureAwait(false);
+                            bool isSensitive = IsSensitiveCredentialAsset(relPath, local.Category, local.ShouldEncryptWhenPassphraseEnabled);
+                            if (isSensitive && !canEncryptV2)
+                            {
+                                int blockedDoneNow;
+                                lock (stateLock)
+                                {
+                                    result.BlockedSensitiveCount++;
+                                    result.BlockedSensitivePaths.Add(relPath);
+                                    blockedDoneNow = ++completed;
+                                    var blockDetail = localVaultFormatVersion == CloudSyncCrypto.FormatVersionLegacy
+                                        ? "旧版 PBKDF2-SHA256 仅支持只读解密，已拒绝上传敏感凭据（请先迁移至 SR-0 v2）"
+                                        : $"安全策略已拦截：账号、OAuth 令牌与 MCP 密钥禁止明文上传，请先启用至少 {CloudSyncCrypto.MinPassphraseLength} 位主密码端到端加密";
+                                    result.Changes.Add(new CloudSyncChangeItem(relPath, "blocked_plaintext", blockDetail));
+                                }
+                                onProgress?.Invoke($"[{blockedDoneNow}/{totalWork}] 🔒 已拦截敏感凭据明文上传：{relPath}");
+                                return;
+                            }
+
+                            bool encryptNow = isSensitive && canEncryptV2;
+                            byte[] payloadBytes;
+                            WrappedDekInfo? wrappedDek = null;
+                            int entryEncVersion = 0;
+
+                            if (encryptNow)
+                            {
+                                var kdfLabel = string.IsNullOrWhiteSpace(config.KdfAlgorithm)
+                                    ? (config.RequireSecretKey ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id)
+                                    : config.KdfAlgorithm;
+                                var keyId = string.IsNullOrWhiteSpace(config.KeyId)
+                                    ? CloudSyncCrypto.ComputeKeyId(encryptionKey!)
+                                    : config.KeyId;
+                                (payloadBytes, wrappedDek) = CloudSyncCrypto.EncryptEnvelopeV2(
+                                    local.Bytes, encryptionKey!, relPath, keyId, kdfLabel);
+                                entryEncVersion = CloudSyncCrypto.FormatVersionV2;
+                            }
+                            else
+                            {
+                                payloadBytes = local.Bytes;
+                            }
+
+                            string targetStoragePath;
+                            string? encryptedRelPath = null;
+                            if (effectiveEncryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes })
+                            {
+                                targetStoragePath = ResolveOrCreateOpaqueStoragePath(remote);
+                                encryptedRelPath = CloudSyncCrypto.EncryptRelPath(relPath, pathKey, targetStoragePath);
+                            }
+                            else
+                            {
+                                targetStoragePath = relPath;
+                            }
+
+                            var mime = GuessMimeType(targetStoragePath, encryptNow);
+                            var existingRemoteId = (remote is not null && string.Equals(remote.StorageRelPath ?? remote.RelPath, targetStoragePath, StringComparison.OrdinalIgnoreCase))
+                                ? remote.DriveFileId
+                                : null;
+                            var uploaded = await storage.UploadByRelPathAsync(targetStoragePath, payloadBytes, mime, existingRemoteId, ct).ConfigureAwait(false);
 
                             var updatedEntry = new CloudSyncFileEntry
                             {
@@ -285,7 +615,11 @@ internal static class CloudSyncEngine
                                 MtimeUtc = local.MtimeUtc,
                                 Size = local.Bytes.Length,
                                 Encrypted = encryptNow,
+                                EncryptionVersion = entryEncVersion,
                                 DriveFileId = uploaded.FileId,
+                                StorageRelPath = effectiveEncryptRemotePaths ? targetStoragePath : null,
+                                EncryptedRelPath = encryptedRelPath,
+                                WrappedDek = wrappedDek,
                                 Deleted = false
                             };
                             bool shouldCheckpoint = false;
@@ -310,7 +644,9 @@ internal static class CloudSyncEngine
                                 result.Changes.Add(new CloudSyncChangeItem(
                                     relPath,
                                     uploaded.SkippedIdenticalRemote ? "reuse" : "upload",
-                                    uploaded.SkippedIdenticalRemote ? "云端已存在一致文件，已秒级复用" : (encryptNow ? "已加密上传" : "已上传至云端")));
+                                    uploaded.SkippedIdenticalRemote
+                                        ? "云端已存在一致文件，已秒级复用"
+                                        : (encryptNow ? "已 DEK 信封加密上传" : "已上传至云端")));
                                 shouldCheckpoint = dirtySinceCheckpoint >= 20;
                             }
                             if (!uploaded.SkippedIdenticalRemote || doneNow == totalWork || doneNow % 10 == 0)
@@ -320,7 +656,8 @@ internal static class CloudSyncEngine
                         }
                         else if (item.Decision == SyncOp.Download && remote is not null && !remote.Deleted)
                         {
-                            var rawRemote = await storage.DownloadByRelPathAsync(relPath, remote.DriveFileId, ct).ConfigureAwait(false);
+                            var remoteStoragePath = !string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath;
+                            var rawRemote = await storage.DownloadByRelPathAsync(remoteStoragePath, remote.DriveFileId, ct).ConfigureAwait(false);
                             if (rawRemote is null)
                             {
                                 Interlocked.Increment(ref completed);
@@ -340,7 +677,20 @@ internal static class CloudSyncEngine
                                     }
                                     return;
                                 }
-                                if (!CloudSyncCrypto.TryDecryptEnvelope(rawRemote, encryptionKey, relPath, out plainBytes, out var decErr))
+
+                                bool decOk;
+                                string decErr;
+                                if (remote.EncryptionVersion == CloudSyncCrypto.FormatVersionV2 && remote.WrappedDek is not null)
+                                {
+                                    decOk = CloudSyncCrypto.TryDecryptEnvelopeV2(rawRemote, remote.WrappedDek, encryptionKey, relPath, out plainBytes, out decErr);
+                                }
+                                else
+                                {
+                                    lock (stateLock) { result.LegacyEncryptionDetected = true; }
+                                    decOk = CloudSyncCrypto.TryDecryptEnvelope(rawRemote, encryptionKey, relPath, out plainBytes, out decErr);
+                                }
+
+                                if (!decOk)
                                 {
                                     lock (stateLock)
                                     {
@@ -382,7 +732,8 @@ internal static class CloudSyncEngine
                         }
                         else if (item.Decision == SyncOp.DeleteRemote && remote is not null && !remote.Deleted)
                         {
-                            await storage.DeleteByRelPathAsync(relPath, remote.DriveFileId, ct).ConfigureAwait(false);
+                            var remoteStoragePath = !string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath;
+                            await storage.DeleteByRelPathAsync(remoteStoragePath, remote.DriveFileId, ct).ConfigureAwait(false);
                             var tomb = CloneFileEntry(remote);
                             tomb.Deleted = true;
                             tomb.MtimeUtc = DateTime.UtcNow;
@@ -395,15 +746,16 @@ internal static class CloudSyncEngine
                                 dirtySinceCheckpoint++;
                                 doneNow = ++completed;
                                 result.DeletedCount++;
-                                result.Changes.Add(new CloudSyncChangeItem(relPath, "delete_remote", "本地已移除，云端已移至回收站"));
+                                result.Changes.Add(new CloudSyncChangeItem(relPath, "delete_remote", "本地已移除，云端已删除/移至回收站"));
                             }
                             onProgress?.Invoke($"[{doneNow}/{totalWork}] 已标记移除 {relPath}");
                         }
                     }
                     catch (OperationCanceledException) { throw; }
+                    catch (CloudSyncPreconditionFailedException) { throw; }
                     catch (Exception itemEx)
                     {
-                        // Fault isolation: never discard 100 successful uploads because 1 file failed!
+                        // Fault isolation: never discard successful uploads because 1 file failed
                         int doneNow;
                         lock (stateLock)
                         {
@@ -421,9 +773,13 @@ internal static class CloudSyncEngine
 
                 await Task.WhenAll(tasks).ConfigureAwait(false);
             }
+            catch (CloudSyncPreconditionFailedException)
+            {
+                throw;
+            }
             catch
             {
-                // Best-effort checkpoint flush on unexpected abort so completed uploads are NEVER re-uploaded next time!
+                // Best-effort checkpoint flush on unexpected abort so completed uploads are not re-uploaded next time
                 if (manifestDirty)
                 {
                     try
@@ -436,14 +792,33 @@ internal static class CloudSyncEngine
                 throw;
             }
 
-            // 6. Finalize snapshot, upload updated manifest, save baseline & history
+            // 6. Finalize snapshot, upload updated manifest (with If-Match), save baseline & history
             var finalizedSnap = snapshotSession.FinalizeAndPrune(config.MaxSnapshotsToKeep);
             if (finalizedSnap is not null)
                 result.SnapshotId = finalizedSnap.SnapshotId;
 
+            bool onlyBlockedSensitive = result.BlockedSensitiveCount > 0
+                && result.UploadedCount == 0
+                && result.DownloadedCount == 0
+                && result.MergedCount == 0
+                && result.DeletedCount == 0
+                && !manifestDirty;
+
+            if (onlyBlockedSensitive)
+            {
+                result.Success = false;
+                result.FinishedUtc = DateTime.UtcNow;
+                result.Message = localVaultFormatVersion == CloudSyncCrypto.FormatVersionLegacy
+                    ? $"旧版 PBKDF2-SHA256 仅支持只读解密，已拒绝上传 {result.BlockedSensitiveCount} 项敏感凭据，请先升级迁移至 SR-0 v2。"
+                    : $"安全策略已拒绝明文上传 {result.BlockedSensitiveCount} 项敏感凭据（账号/OAuth 令牌/MCP 密钥），请先启用至少 {CloudSyncCrypto.MinPassphraseLength} 位主密码端到端加密。";
+                AppendHistory(result, trigger, appDataOverride);
+                onProgress?.Invoke($"🔒 {result.Message}");
+                return result;
+            }
+
             if (manifestDirty || remoteManifestBytes is null)
             {
-                onProgress?.Invoke("正在更新云端清单 manifest.json…");
+                onProgress?.Invoke("正在更新云端清单 manifest.json（If-Match 乐观锁校验）…");
                 await FlushCheckpointAsync(uploadRemoteManifest: true, ct).ConfigureAwait(false);
             }
             else
@@ -471,6 +846,18 @@ internal static class CloudSyncEngine
             onProgress?.Invoke($"同步完成：{result.Message}");
             return result;
         }
+        catch (CloudSyncPreconditionFailedException pex)
+        {
+            result.Success = false;
+            result.ManifestConflict = true;
+            result.Message = string.IsNullOrWhiteSpace(result.ConflictSnapshotPath)
+                ? $"云端 manifest.json 已被其他设备并发修改（HTTP 412 乐观锁冲突）：{pex.Message}"
+                : $"云端 manifest.json 已被其他设备并发修改（HTTP 412 乐观锁冲突），已保留远端版本并在本地生成冲突快照（{Path.GetFileName(result.ConflictSnapshotPath)}），未静默覆盖。请重新同步合并。";
+            result.FinishedUtc = DateTime.UtcNow;
+            AppendHistory(result, trigger, appDataOverride);
+            onProgress?.Invoke($"⚠ {result.Message}");
+            return result;
+        }
         catch (OperationCanceledException)
         {
             result.Success = false;
@@ -488,6 +875,8 @@ internal static class CloudSyncEngine
         }
         finally
         {
+            if (encryptionKey is not null) CryptographicOperations.ZeroMemory(encryptionKey);
+            if (pathKey is not null) CryptographicOperations.ZeroMemory(pathKey);
             SyncGate.Release();
         }
     }
@@ -498,35 +887,115 @@ internal static class CloudSyncEngine
         string? appDataOverride = null,
         ICloudStorageProvider? storageOverride = null)
     {
-        if (string.IsNullOrWhiteSpace(passphrase) || passphrase.Length < 6)
-            return (false, "同步主密码长度至少为 6 位。");
+        var res = await EnablePassphraseV2Async(
+            passphrase,
+            requireSecretKey: false,
+            secretKey: null,
+            encryptRemotePaths: false,
+            argon2Params: null,
+            ct: ct,
+            appDataOverride: appDataOverride,
+            storageOverride: storageOverride).ConfigureAwait(false);
+        return (res.Ok, res.Message);
+    }
 
-        var config = CloudSyncConfig.Load(appDataOverride);
-        var salt = CloudSyncCrypto.GenerateSalt();
-        var key = CloudSyncCrypto.DeriveKey(passphrase, salt);
-        CloudSyncCrypto.CachePassphraseKey(config, key, salt);
+    public static async Task<CloudSyncVaultSetupResult> EnablePassphraseV2Async(
+        string passphrase,
+        bool requireSecretKey = true,
+        string? secretKey = null,
+        bool encryptRemotePaths = false,
+        Argon2Params? argon2Params = null,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        if (!CloudSyncCrypto.ValidateNewPassphrase(passphrase, out var pwErr))
+            return new CloudSyncVaultSetupResult(false, pwErr, null, null, 0, false);
 
-        var storage = storageOverride ?? (GoogleCloudAuthService.LoadAccount(appDataOverride) is not null ? new GoogleDriveSyncProvider(appDataOverride) : null);
-        if (storage is not null)
+        string? formattedSk = null;
+        byte[]? skBytes = null;
+        if (requireSecretKey)
         {
-            try
+            if (string.IsNullOrWhiteSpace(secretKey))
             {
-                await storage.EnsureRootAsync(ct).ConfigureAwait(false);
-                var verifier = CloudSyncCrypto.CreatePassphraseVerifier(key, salt);
-                await storage.UploadByRelPathAsync(PassphraseCheckRelPath, verifier, "application/json", null, ct).ConfigureAwait(false);
+                formattedSk = CloudSyncCrypto.GenerateSecretKey();
+                CloudSyncCrypto.TryParseSecretKey(formattedSk, out skBytes);
             }
-            catch (Exception ex)
+            else
             {
-                return (false, $"上传主密码校验块至云端失败：{ex.Message}");
+                if (!CloudSyncCrypto.TryParseSecretKey(secretKey, out skBytes))
+                    return new CloudSyncVaultSetupResult(false, "Secret Key 格式无效（应为 128-bit 十六进制，如 FTC2-XXXX-...）。", null, null, 0, false);
+                formattedSk = CloudSyncCrypto.FormatSecretKey(skBytes);
             }
         }
 
-        config.TrySave(appDataOverride);
-        return (true, "已启用 MCP 端到端加密（AES-256-GCM），本机已安全记住派生密钥，日常开机同步免输密码。");
+        var config = CloudSyncConfig.Load(appDataOverride);
+        var salt = CloudSyncCrypto.GenerateSalt();
+        var effectiveParams = argon2Params ?? Argon2Params.Default;
+
+        byte[] kek = [];
+        byte[] pathKey = [];
+        string keyId;
+        try
+        {
+            (kek, pathKey, keyId) = CloudSyncCrypto.DeriveMasterKeysV2(passphrase, salt, skBytes, effectiveParams);
+
+            var (storage, _) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+            if (storage is not null)
+            {
+                try
+                {
+                    await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+                    var existingVerifier = await storage.DownloadByRelPathAsync(PassphraseCheckRelPath, null, ct).ConfigureAwait(false);
+                    if (existingVerifier is { Length: > 0 }
+                        && CloudSyncCrypto.TryReadVerifierMetadata(existingVerifier, out var existingVer, out _, out _)
+                        && existingVer == CloudSyncCrypto.FormatVersionLegacy)
+                    {
+                        return new CloudSyncVaultSetupResult(
+                            false,
+                            "云端已存在旧版 PBKDF2-SHA256 保险库，为防止覆盖旧数据，请使用「迁移旧版 v1」流程先生成只读备份后再升级。",
+                            null,
+                            null,
+                            existingVer,
+                            false);
+                    }
+
+                    var verifier = CloudSyncCrypto.CreatePassphraseVerifierV2(kek, salt, effectiveParams, requireSecretKey, keyId);
+                    await storage.UploadByRelPathAsync(PassphraseCheckRelPath, verifier, "application/json", null, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    return new CloudSyncVaultSetupResult(false, $"上传主密码校验块至云端失败：{ex.Message}", null, null, 0, false);
+                }
+            }
+
+            CloudSyncCrypto.CachePassphraseKeysV2(config, kek, pathKey, salt, effectiveParams, keyId, formattedSk);
+            config.EncryptRemotePaths = encryptRemotePaths;
+            config.TrySave(appDataOverride);
+
+            var modeDesc = requireSecretKey ? "Argon2id-2SKD + DEK 信封" : "Argon2id + DEK 信封";
+            var pathDesc = encryptRemotePaths ? " + 文件名密文封装" : string.Empty;
+            var msg = $"已启用 SR-0 v2 端到端加密（{modeDesc}{pathDesc}），本机 DPAPI 已安全记住密钥，日常开机同步免输密码。";
+            return new CloudSyncVaultSetupResult(true, msg, formattedSk, keyId, CloudSyncCrypto.FormatVersionV2, encryptRemotePaths);
+        }
+        finally
+        {
+            if (kek.Length > 0) CryptographicOperations.ZeroMemory(kek);
+            if (pathKey.Length > 0) CryptographicOperations.ZeroMemory(pathKey);
+            if (skBytes is not null) CryptographicOperations.ZeroMemory(skBytes);
+        }
     }
+
+    public static Task<(bool Ok, string Message)> UnlockPassphraseAsync(
+        string passphrase,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null) =>
+        UnlockPassphraseAsync(passphrase, secretKey: null, ct, appDataOverride, storageOverride);
 
     public static async Task<(bool Ok, string Message)> UnlockPassphraseAsync(
         string passphrase,
+        string? secretKey,
         CancellationToken ct = default,
         string? appDataOverride = null,
         ICloudStorageProvider? storageOverride = null)
@@ -534,19 +1003,549 @@ internal static class CloudSyncEngine
         if (string.IsNullOrWhiteSpace(passphrase))
             return (false, "请输入同步主密码。");
 
-        var storage = storageOverride ?? new GoogleDriveSyncProvider(appDataOverride);
+        var config = CloudSyncConfig.Load(appDataOverride);
+        var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+        if (storage is null)
+            return (false, notConfiguredReason ?? "尚未配置云存储后端。");
+
         await storage.EnsureRootAsync(ct).ConfigureAwait(false);
         var verifier = await storage.DownloadByRelPathAsync(PassphraseCheckRelPath, null, ct).ConfigureAwait(false);
         if (verifier is null || verifier.Length == 0)
             return (false, "云端未找到主密码校验文件（passphrase-check.enc）。");
 
-        if (!CloudSyncCrypto.VerifyPassphrase(verifier, passphrase, out var key, out var salt))
-            return (false, "主密码不正确，请重试。");
+        var effectiveSecretKey = secretKey;
+        if (string.IsNullOrWhiteSpace(effectiveSecretKey) && !string.IsNullOrWhiteSpace(config.ProtectedSecretKey))
+            effectiveSecretKey = CloudSyncCrypto.UnprotectLocalString(config.ProtectedSecretKey);
+
+        if (!CloudSyncCrypto.TryVerifyPassphraseAny(
+            verifier,
+            passphrase,
+            effectiveSecretKey,
+            out var kek,
+            out var pathKey,
+            out var salt,
+            out var formatVersion,
+            out var argon2Params,
+            out var secretKeyRequired,
+            out var keyId,
+            out _,
+            out var verifyErr))
+        {
+            return (false, verifyErr);
+        }
+
+        try
+        {
+            if (formatVersion == CloudSyncCrypto.FormatVersionV2)
+            {
+                string? normalizedSk = null;
+                if (secretKeyRequired && CloudSyncCrypto.TryParseSecretKey(effectiveSecretKey, out var parsedSk))
+                {
+                    try { normalizedSk = CloudSyncCrypto.FormatSecretKey(parsedSk); }
+                    finally { CryptographicOperations.ZeroMemory(parsedSk); }
+                }
+
+                CloudSyncCrypto.CachePassphraseKeysV2(
+                    config,
+                    kek,
+                    pathKey,
+                    salt,
+                    argon2Params ?? Argon2Params.Default,
+                    keyId,
+                    normalizedSk);
+
+                // Adopt RemotePathsEncrypted flag from remote manifest when available
+                try
+                {
+                    var manifestBytes = await storage.DownloadByRelPathAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+                    if (manifestBytes is { Length: > 0 })
+                    {
+                        var mf = JsonSerializer.Deserialize<CloudSyncManifest>(manifestBytes, JsonRead.Indented);
+                        if (mf is not null)
+                            config.EncryptRemotePaths = mf.RemotePathsEncrypted;
+                    }
+                }
+                catch { }
+
+                config.TrySave(appDataOverride);
+                return (true, secretKeyRequired
+                    ? "主密码与 128-bit Secret Key (2SKD) 校验通过，已解锁端到端加密同步！"
+                    : "主密码校验通过（Argon2id + DEK），已解锁端到端加密同步！");
+            }
+
+            // Legacy v1 PBKDF2-SHA256 read-only decryption unlock
+            config.EncryptionFormatVersion = CloudSyncCrypto.FormatVersionLegacy;
+            config.KdfAlgorithm = CloudSyncCrypto.KdfPbkdf2;
+            config.RequireSecretKey = false;
+            config.EncryptRemotePaths = false;
+            config.KeyId = keyId;
+            CloudSyncCrypto.CachePassphraseKey(config, kek, salt);
+            config.TrySave(appDataOverride);
+            return (true, "已解锁旧版 PBKDF2-SHA256 云端密文（只读解密模式），建议执行「迁移旧版 v1」升级至 SR-0 v2。");
+        }
+        finally
+        {
+            if (kek.Length > 0) CryptographicOperations.ZeroMemory(kek);
+            if (pathKey.Length > 0) CryptographicOperations.ZeroMemory(pathKey);
+        }
+    }
+
+    /// <summary>
+    /// Rotates the master passphrase (and optionally Secret Key / Argon2id parameters) on a v2 vault
+    /// by re-wrapping every object's DEK (and re-encrypting path entries if enabled) inside <c>manifest.json</c>
+    /// with <c>If-Match</c> optimistic locking — re-uploading ZERO cloud data objects.
+    /// </summary>
+    public static async Task<CloudSyncRotateKeyResult> RotateMasterPassphraseAsync(
+        string currentPassphrase,
+        string newPassphrase,
+        string? currentSecretKey = null,
+        bool? requireSecretKey = null,
+        string? newSecretKey = null,
+        Argon2Params? argon2Params = null,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        if (!CloudSyncCrypto.ValidateNewPassphrase(newPassphrase, out var pwErr))
+            return new CloudSyncRotateKeyResult(false, pwErr, 0, 0, null);
 
         var config = CloudSyncConfig.Load(appDataOverride);
-        CloudSyncCrypto.CachePassphraseKey(config, key, salt);
-        config.TrySave(appDataOverride);
-        return (true, "主密码校验通过，已解锁端到端加密同步！");
+        var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+        if (storage is null)
+            return new CloudSyncRotateKeyResult(false, notConfiguredReason ?? "尚未配置云存储后端。", 0, 0, null);
+
+        await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+        var verifier = await storage.DownloadByRelPathAsync(PassphraseCheckRelPath, null, ct).ConfigureAwait(false);
+        if (verifier is null || verifier.Length == 0)
+            return new CloudSyncRotateKeyResult(false, "云端未找到主密码校验文件，无法轮换主密码。", 0, 0, null);
+
+        var effCurrentSk = currentSecretKey;
+        if (string.IsNullOrWhiteSpace(effCurrentSk) && !string.IsNullOrWhiteSpace(config.ProtectedSecretKey))
+            effCurrentSk = CloudSyncCrypto.UnprotectLocalString(config.ProtectedSecretKey);
+
+        if (!CloudSyncCrypto.TryVerifyPassphraseAny(
+            verifier,
+            currentPassphrase,
+            effCurrentSk,
+            out var oldKek,
+            out var oldPathKey,
+            out _,
+            out var formatVersion,
+            out var oldArgon2Params,
+            out var oldSkRequired,
+            out _,
+            out _,
+            out var verifyErr))
+        {
+            return new CloudSyncRotateKeyResult(false, $"当前主密码校验失败：{verifyErr}", 0, 0, null);
+        }
+
+        byte[] newKek = [];
+        byte[] newPathKey = [];
+        byte[]? newSkBytes = null;
+        try
+        {
+            if (formatVersion != CloudSyncCrypto.FormatVersionV2)
+                return new CloudSyncRotateKeyResult(false, "当前云端保险库为旧版 PBKDF2-SHA256，请先执行「迁移旧版 v1」后再轮换主密码。", 0, 0, null);
+
+            var manifestDownload = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            CloudSyncManifest manifest;
+            if (manifestDownload is { Bytes.Length: > 0 })
+            {
+                manifest = JsonSerializer.Deserialize<CloudSyncManifest>(manifestDownload.Bytes, JsonRead.Indented) ?? new CloudSyncManifest();
+                manifest.Files ??= [];
+            }
+            else
+            {
+                manifest = new CloudSyncManifest { LastDeviceId = config.DeviceId, SchemaVersion = 2 };
+            }
+
+            bool targetSkRequired = requireSecretKey ?? oldSkRequired;
+            string? formattedNewSk = null;
+            if (targetSkRequired)
+            {
+                if (!string.IsNullOrWhiteSpace(newSecretKey))
+                {
+                    if (!CloudSyncCrypto.TryParseSecretKey(newSecretKey, out newSkBytes))
+                        return new CloudSyncRotateKeyResult(false, "新的 Secret Key 格式无效。", 0, 0, null);
+                    formattedNewSk = CloudSyncCrypto.FormatSecretKey(newSkBytes);
+                }
+                else if (oldSkRequired && CloudSyncCrypto.TryParseSecretKey(effCurrentSk, out newSkBytes))
+                {
+                    formattedNewSk = CloudSyncCrypto.FormatSecretKey(newSkBytes);
+                }
+                else
+                {
+                    formattedNewSk = CloudSyncCrypto.GenerateSecretKey();
+                    CloudSyncCrypto.TryParseSecretKey(formattedNewSk, out newSkBytes);
+                }
+            }
+
+            var newSalt = CloudSyncCrypto.GenerateSalt();
+            var targetParams = argon2Params ?? oldArgon2Params ?? Argon2Params.Default;
+            (newKek, newPathKey, var newKeyId) = CloudSyncCrypto.DeriveMasterKeysV2(newPassphrase, newSalt, newSkBytes, targetParams);
+
+            int rewrappedCount = 0;
+            int reencryptedPathCount = 0;
+
+            foreach (var entry in manifest.Files)
+            {
+                var logicalPath = entry.RelPath;
+                if (!string.IsNullOrWhiteSpace(entry.EncryptedRelPath))
+                {
+                    if (string.IsNullOrWhiteSpace(entry.StorageRelPath)
+                        || !CloudSyncCrypto.TryDecryptRelPath(entry.EncryptedRelPath, oldPathKey, entry.StorageRelPath, out logicalPath))
+                    {
+                        return new CloudSyncRotateKeyResult(false, "解包云端密文路径失败，已中止主密码轮换。", 0, 0, null);
+                    }
+                }
+
+                if (!entry.Deleted && entry.Encrypted)
+                {
+                    if (entry.EncryptionVersion != CloudSyncCrypto.FormatVersionV2 || entry.WrappedDek is null)
+                        return new CloudSyncRotateKeyResult(false, $"文件 {logicalPath} 仍为旧版 v1 加密，请先执行完整迁移后再轮换主密码。", 0, 0, null);
+
+                    if (!CloudSyncCrypto.TryRewrapDek(entry.WrappedDek, oldKek, newKek, logicalPath, newKeyId, out var newWrapped, out var rwErr)
+                        || newWrapped is null)
+                    {
+                        return new CloudSyncRotateKeyResult(false, $"重包 DEK 失败（{logicalPath}）：{rwErr}", 0, 0, null);
+                    }
+
+                    entry.WrappedDek = newWrapped;
+                    rewrappedCount++;
+                }
+
+                if (manifest.RemotePathsEncrypted && !string.IsNullOrWhiteSpace(entry.StorageRelPath))
+                {
+                    entry.EncryptedRelPath = CloudSyncCrypto.EncryptRelPath(logicalPath, newPathKey, entry.StorageRelPath);
+                    entry.RelPath = string.Empty;
+                    reencryptedPathCount++;
+                }
+            }
+
+            manifest.SchemaVersion = 2;
+            manifest.UpdatedUtc = DateTime.UtcNow;
+            manifest.LastDeviceId = config.DeviceId;
+            manifest.PassphraseEnabled = true;
+            manifest.PassphraseSaltBase64 = Convert.ToBase64String(newSalt);
+            manifest.EncryptionVersion = CloudSyncCrypto.FormatVersionV2;
+            manifest.KdfAlgorithm = targetSkRequired ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id;
+            manifest.Argon2MemoryKiB = targetParams.MemoryKiB;
+            manifest.Argon2Iterations = targetParams.Iterations;
+            manifest.Argon2Parallelism = targetParams.Parallelism;
+            manifest.SecretKeyRequired = targetSkRequired;
+            manifest.KeyId = newKeyId;
+
+            var updatedManifestBytes = AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(manifest, JsonRead.Indented));
+            try
+            {
+                await storage.UploadWithIfMatchAsync(
+                    ManifestRelPath,
+                    updatedManifestBytes,
+                    "application/json",
+                    manifestDownload?.ETag,
+                    manifestDownload?.FileId,
+                    ct).ConfigureAwait(false);
+            }
+            catch (CloudSyncPreconditionFailedException pex)
+            {
+                var conflictDir = await SaveManifestConflictSnapshotAsync(
+                    storage, updatedManifestBytes, config.DeviceId, pex, appDataOverride, ct).ConfigureAwait(false);
+                return new CloudSyncRotateKeyResult(
+                    false,
+                    $"轮换主密码时检测到云端 manifest.json 并发冲突（HTTP 412），已保留远端并生成冲突快照（{Path.GetFileName(conflictDir)}），请重新同步后再试。",
+                    0,
+                    0,
+                    null,
+                    conflictDir);
+            }
+
+            var newVerifier = CloudSyncCrypto.CreatePassphraseVerifierV2(newKek, newSalt, targetParams, targetSkRequired, newKeyId);
+            await storage.UploadByRelPathAsync(PassphraseCheckRelPath, newVerifier, "application/json", null, ct).ConfigureAwait(false);
+
+            CloudSyncCrypto.CachePassphraseKeysV2(config, newKek, newPathKey, newSalt, targetParams, newKeyId, formattedNewSk);
+            config.EncryptRemotePaths = manifest.RemotePathsEncrypted;
+            config.TrySave(appDataOverride);
+
+            return new CloudSyncRotateKeyResult(
+                true,
+                $"已轮换主密码：重包 {rewrappedCount} 个对象 DEK（重加密 {reencryptedPathCount} 条密文路径），云端数据文件 0 重传。",
+                rewrappedCount,
+                reencryptedPathCount,
+                formattedNewSk);
+        }
+        finally
+        {
+            if (oldKek.Length > 0) CryptographicOperations.ZeroMemory(oldKek);
+            if (oldPathKey.Length > 0) CryptographicOperations.ZeroMemory(oldPathKey);
+            if (newKek.Length > 0) CryptographicOperations.ZeroMemory(newKek);
+            if (newPathKey.Length > 0) CryptographicOperations.ZeroMemory(newPathKey);
+            if (newSkBytes is not null) CryptographicOperations.ZeroMemory(newSkBytes);
+        }
+    }
+
+    /// <summary>
+    /// Smoothly migrates a legacy v1 (<c>PBKDF2-SHA256</c>) encrypted vault to SR-0 v2
+    /// (<c>Argon2id</c> + optional 128-bit Secret Key + per-object DEK envelope + optional encrypted paths).
+    /// Always verifies decryption of every remote v1 object and creates a local read-only backup BEFORE mutating cloud state.
+    /// </summary>
+    public static async Task<CloudSyncMigrationResult> MigrateLegacyVaultToV2Async(
+        string legacyPassphrase,
+        string newPassphrase,
+        bool requireSecretKey = true,
+        string? secretKey = null,
+        bool encryptRemotePaths = true,
+        Argon2Params? argon2Params = null,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(legacyPassphrase))
+            return new CloudSyncMigrationResult(false, "请输入旧版同步主密码。", null, 0, null);
+        if (!CloudSyncCrypto.ValidateNewPassphrase(newPassphrase, out var pwErr))
+            return new CloudSyncMigrationResult(false, pwErr, null, 0, null);
+
+        string? formattedSk = null;
+        byte[]? skBytes = null;
+        if (requireSecretKey)
+        {
+            if (string.IsNullOrWhiteSpace(secretKey))
+            {
+                formattedSk = CloudSyncCrypto.GenerateSecretKey();
+                CloudSyncCrypto.TryParseSecretKey(formattedSk, out skBytes);
+            }
+            else
+            {
+                if (!CloudSyncCrypto.TryParseSecretKey(secretKey, out skBytes))
+                    return new CloudSyncMigrationResult(false, "Secret Key 格式无效（应为 128-bit 十六进制，如 FTC2-XXXX-...）。", null, 0, null);
+                formattedSk = CloudSyncCrypto.FormatSecretKey(skBytes);
+            }
+        }
+
+        var config = CloudSyncConfig.Load(appDataOverride);
+        var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+        if (storage is null)
+            return new CloudSyncMigrationResult(false, notConfiguredReason ?? "尚未配置云存储后端。", null, 0, null);
+
+        await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+        var legacyVerifier = await storage.DownloadByRelPathAsync(PassphraseCheckRelPath, null, ct).ConfigureAwait(false);
+        if (legacyVerifier is null || legacyVerifier.Length == 0)
+            return new CloudSyncMigrationResult(false, "云端未找到旧版主密码校验文件（passphrase-check.enc）。", null, 0, null);
+
+        if (!CloudSyncCrypto.TryVerifyPassphraseAny(
+            legacyVerifier,
+            legacyPassphrase,
+            secretKey: null,
+            out var legacyKey,
+            out _,
+            out _,
+            out var formatVersion,
+            out _,
+            out _,
+            out _,
+            out _,
+            out var verifyErr))
+        {
+            return new CloudSyncMigrationResult(false, $"旧版主密码校验失败：{verifyErr}", null, 0, null);
+        }
+
+        byte[] newKek = [];
+        byte[] newPathKey = [];
+        var decryptedPayloads = new List<(CloudSyncFileEntry Entry, byte[] RawRemote, byte[] Plaintext)>();
+        try
+        {
+            if (formatVersion != CloudSyncCrypto.FormatVersionLegacy)
+                return new CloudSyncMigrationResult(false, "云端保险库已是 SR-0 v2，无需旧版迁移（如需更改主密码请使用轮换功能）。", null, 0, null);
+
+            var manifestDownload = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            var rawManifestBytes = manifestDownload?.Bytes;
+            var manifest = rawManifestBytes is { Length: > 0 }
+                ? (JsonSerializer.Deserialize<CloudSyncManifest>(rawManifestBytes, JsonRead.Indented) ?? new CloudSyncManifest())
+                : new CloudSyncManifest { LastDeviceId = config.DeviceId };
+            manifest.Files ??= [];
+
+            // 1. Download & verify decryption of EVERY active file BEFORE any mutation
+            foreach (var entry in manifest.Files)
+            {
+                if (entry.Deleted || string.IsNullOrWhiteSpace(entry.RelPath)) continue;
+                var remotePath = !string.IsNullOrWhiteSpace(entry.StorageRelPath) ? entry.StorageRelPath : entry.RelPath;
+                var raw = await storage.DownloadByRelPathAsync(remotePath, entry.DriveFileId, ct).ConfigureAwait(false);
+                if (raw is null)
+                    return new CloudSyncMigrationResult(false, $"迁移前校验失败：云端缺少文件 {entry.RelPath}，已中止迁移。", null, 0, null);
+
+                byte[] plain = raw;
+                if (entry.Encrypted)
+                {
+                    if (!CloudSyncCrypto.TryDecryptEnvelope(raw, legacyKey, entry.RelPath, out plain, out var decErr))
+                        return new CloudSyncMigrationResult(false, $"迁移前校验失败：无法解密旧版文件 {entry.RelPath}（{decErr}），已中止迁移。", null, 0, null);
+                }
+
+                decryptedPayloads.Add((CloneFileEntry(entry), raw, plain));
+            }
+
+            // 2. Create local READ-ONLY backup BEFORE touching any remote object or local config
+            var backupDir = CreateLegacyMigrationReadOnlyBackup(
+                appDataOverride,
+                legacyVerifier,
+                rawManifestBytes,
+                decryptedPayloads);
+
+            // 3. Derive v2 keys and re-encrypt objects into v2 DEK envelopes (+ opaque paths if requested)
+            var newSalt = CloudSyncCrypto.GenerateSalt();
+            var targetParams = argon2Params ?? Argon2Params.Default;
+            (newKek, newPathKey, var newKeyId) = CloudSyncCrypto.DeriveMasterKeysV2(newPassphrase, newSalt, skBytes, targetParams);
+            var kdfLabel = requireSecretKey ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id;
+
+            var migratedEntries = new List<CloudSyncFileEntry>();
+            var obsoletePlainPaths = new List<(string RelPath, string? FileId)>();
+
+            foreach (var item in decryptedPayloads)
+            {
+                var logicalPath = item.Entry.RelPath;
+                bool shouldEncryptContent = item.Entry.Encrypted || IsSensitiveCredentialAsset(logicalPath, item.Entry.Category, markedSensitive: false);
+
+                byte[] uploadBytes;
+                WrappedDekInfo? wrappedDek = null;
+                int encVer = 0;
+
+                if (shouldEncryptContent)
+                {
+                    (uploadBytes, wrappedDek) = CloudSyncCrypto.EncryptEnvelopeV2(item.Plaintext, newKek, logicalPath, newKeyId, kdfLabel);
+                    encVer = CloudSyncCrypto.FormatVersionV2;
+                }
+                else
+                {
+                    uploadBytes = item.Plaintext;
+                }
+
+                string targetStoragePath = encryptRemotePaths ? CloudSyncCrypto.GenerateOpaqueStorageRelPath() : logicalPath;
+                string? encryptedRelPath = encryptRemotePaths ? CloudSyncCrypto.EncryptRelPath(logicalPath, newPathKey, targetStoragePath) : null;
+                var mime = GuessMimeType(targetStoragePath, shouldEncryptContent);
+                var existingId = string.Equals(item.Entry.StorageRelPath ?? item.Entry.RelPath, targetStoragePath, StringComparison.OrdinalIgnoreCase)
+                    ? item.Entry.DriveFileId
+                    : null;
+
+                var uploaded = await storage.UploadByRelPathAsync(targetStoragePath, uploadBytes, mime, existingId, ct).ConfigureAwait(false);
+                if (encryptRemotePaths && !string.Equals(item.Entry.RelPath, targetStoragePath, StringComparison.OrdinalIgnoreCase))
+                    obsoletePlainPaths.Add((item.Entry.StorageRelPath ?? item.Entry.RelPath, item.Entry.DriveFileId));
+
+                migratedEntries.Add(new CloudSyncFileEntry
+                {
+                    RelPath = logicalPath,
+                    Category = item.Entry.Category,
+                    Sha256 = item.Entry.Sha256,
+                    MtimeUtc = item.Entry.MtimeUtc,
+                    Size = item.Plaintext.Length,
+                    Encrypted = shouldEncryptContent,
+                    EncryptionVersion = encVer,
+                    DriveFileId = uploaded.FileId,
+                    StorageRelPath = encryptRemotePaths ? targetStoragePath : null,
+                    EncryptedRelPath = encryptedRelPath,
+                    WrappedDek = wrappedDek,
+                    Deleted = false
+                });
+            }
+
+            // Preserve deleted tombstones (with opaque StorageRelPath when RemotePathsEncrypted is enabled)
+            foreach (var tomb in manifest.Files.Where(f => f.Deleted))
+            {
+                var clonedTomb = CloneFileEntry(tomb);
+                if (encryptRemotePaths && !string.IsNullOrWhiteSpace(clonedTomb.RelPath))
+                {
+                    var opaquePath = ResolveOrCreateOpaqueStoragePath(clonedTomb);
+                    clonedTomb.StorageRelPath = opaquePath;
+                    clonedTomb.EncryptedRelPath = CloudSyncCrypto.EncryptRelPath(clonedTomb.RelPath, newPathKey, opaquePath);
+                }
+                migratedEntries.Add(clonedTomb);
+            }
+
+            var wireFiles = migratedEntries
+                .OrderBy(f => encryptRemotePaths ? (f.StorageRelPath ?? f.RelPath) : f.RelPath, StringComparer.OrdinalIgnoreCase)
+                .Select(f => PrepareEntryForRemoteManifest(f, encryptRemotePaths, newPathKey))
+                .ToList();
+
+            var newManifest = new CloudSyncManifest
+            {
+                SchemaVersion = 2,
+                UpdatedUtc = DateTime.UtcNow,
+                LastDeviceId = config.DeviceId,
+                PassphraseEnabled = true,
+                PassphraseSaltBase64 = Convert.ToBase64String(newSalt),
+                EncryptionVersion = CloudSyncCrypto.FormatVersionV2,
+                KdfAlgorithm = kdfLabel,
+                Argon2MemoryKiB = targetParams.MemoryKiB,
+                Argon2Iterations = targetParams.Iterations,
+                Argon2Parallelism = targetParams.Parallelism,
+                SecretKeyRequired = requireSecretKey,
+                RemotePathsEncrypted = encryptRemotePaths,
+                KeyId = newKeyId,
+                Files = wireFiles
+            };
+
+            var newManifestBytes = AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(newManifest, JsonRead.Indented));
+            try
+            {
+                await storage.UploadWithIfMatchAsync(
+                    ManifestRelPath,
+                    newManifestBytes,
+                    "application/json",
+                    manifestDownload?.ETag,
+                    manifestDownload?.FileId,
+                    ct).ConfigureAwait(false);
+            }
+            catch (CloudSyncPreconditionFailedException pex)
+            {
+                var conflictDir = await SaveManifestConflictSnapshotAsync(
+                    storage, newManifestBytes, config.DeviceId, pex, appDataOverride, ct).ConfigureAwait(false);
+                return new CloudSyncMigrationResult(
+                    false,
+                    $"迁移提交 manifest.json 时检测到 HTTP 412 并发冲突，已保留本地只读备份与冲突快照（{Path.GetFileName(conflictDir)}）。",
+                    backupDir,
+                    0,
+                    null,
+                    conflictDir);
+            }
+
+            var newVerifier = CloudSyncCrypto.CreatePassphraseVerifierV2(newKek, newSalt, targetParams, requireSecretKey, newKeyId);
+            await storage.UploadByRelPathAsync(PassphraseCheckRelPath, newVerifier, "application/json", null, ct).ConfigureAwait(false);
+
+            // Best-effort cleanup of old plaintext-named remote objects after v2 manifest & verifier are safely committed
+            foreach (var oldObj in obsoletePlainPaths)
+            {
+                try { await storage.DeleteByRelPathAsync(oldObj.RelPath, oldObj.FileId, ct).ConfigureAwait(false); }
+                catch { }
+            }
+
+            CloudSyncCrypto.CachePassphraseKeysV2(config, newKek, newPathKey, newSalt, targetParams, newKeyId, formattedSk);
+            config.EncryptRemotePaths = encryptRemotePaths;
+            config.TrySave(appDataOverride);
+
+            var baseline = CloudSyncBaselineState.Load(appDataOverride) ?? new CloudSyncBaselineState { DeviceId = config.DeviceId };
+            baseline.LastSyncUtc = DateTime.UtcNow;
+            baseline.DeviceId = config.DeviceId;
+            foreach (var entry in migratedEntries.Where(e => !e.Deleted && !string.IsNullOrWhiteSpace(e.RelPath)))
+                baseline.Files[entry.RelPath] = CloneFileEntry(entry);
+            baseline.Save(appDataOverride);
+
+            return new CloudSyncMigrationResult(
+                true,
+                $"已将 {decryptedPayloads.Count} 个旧版文件无损迁移至 SR-0 v2（{kdfLabel}），迁移前本地只读备份：{backupDir}",
+                backupDir,
+                decryptedPayloads.Count,
+                formattedSk);
+        }
+        finally
+        {
+            foreach (var item in decryptedPayloads)
+            {
+                if (item.Entry.Encrypted && item.Plaintext.Length > 0)
+                    CryptographicOperations.ZeroMemory(item.Plaintext);
+            }
+            if (legacyKey.Length > 0) CryptographicOperations.ZeroMemory(legacyKey);
+            if (newKek.Length > 0) CryptographicOperations.ZeroMemory(newKek);
+            if (newPathKey.Length > 0) CryptographicOperations.ZeroMemory(newPathKey);
+            if (skBytes is not null) CryptographicOperations.ZeroMemory(skBytes);
+        }
     }
 
     public static List<CloudSyncSnapshotMeta> ListSnapshots(string? appDataOverride = null)
@@ -638,6 +1637,102 @@ internal static class CloudSyncEngine
         catch { }
     }
 
+    private static async Task<string> SaveManifestConflictSnapshotAsync(
+        ICloudStorageProvider storage,
+        byte[] pendingLocalManifestBytes,
+        string deviceId,
+        CloudSyncPreconditionFailedException pex,
+        string? appDataOverride,
+        CancellationToken ct)
+    {
+        var conflictId = $"manifest-conflict-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}";
+        var conflictDir = Path.Combine(CloudSyncPaths.GetConflictRoot(appDataOverride), conflictId);
+        Directory.CreateDirectory(conflictDir);
+
+        AtomicIo.WriteBytes(Path.Combine(conflictDir, "local-pending-manifest.json"), pendingLocalManifestBytes);
+
+        string? latestRemoteETag = pex.CurrentETag;
+        try
+        {
+            var latest = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            if (latest is { Bytes.Length: > 0 })
+            {
+                AtomicIo.WriteBytes(Path.Combine(conflictDir, "remote-latest-manifest.json"), latest.Bytes);
+                if (!string.IsNullOrWhiteSpace(latest.ETag))
+                    latestRemoteETag = latest.ETag;
+            }
+        }
+        catch { }
+
+        var meta = new
+        {
+            conflictId,
+            createdUtc = DateTime.UtcNow,
+            provider = storage.ProviderName,
+            deviceId,
+            relPath = pex.RelPath,
+            expectedETag = pex.ExpectedETag,
+            observedRemoteETag = latestRemoteETag,
+            reason = pex.Message
+        };
+        AtomicIo.WriteText(Path.Combine(conflictDir, "conflict-meta.json"), JsonSerializer.Serialize(meta, JsonRead.Indented));
+        return conflictDir;
+    }
+
+    private static string CreateLegacyMigrationReadOnlyBackup(
+        string? appDataOverride,
+        byte[] legacyVerifierBytes,
+        byte[]? rawManifestBytes,
+        List<(CloudSyncFileEntry Entry, byte[] RawRemote, byte[] Plaintext)> payloads)
+    {
+        var backupId = $"legacy-v1-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}";
+        var backupDir = Path.Combine(CloudSyncPaths.GetMigrationBackupRoot(appDataOverride), backupId);
+        Directory.CreateDirectory(backupDir);
+
+        void WriteReadOnlyBytes(string relTarget, byte[] data)
+        {
+            var full = Path.Combine(backupDir, relTarget.Replace('/', Path.DirectorySeparatorChar));
+            AtomicIo.WriteBytes(full, data);
+            File.SetAttributes(full, File.GetAttributes(full) | FileAttributes.ReadOnly);
+        }
+
+        WriteReadOnlyBytes(PassphraseCheckRelPath, legacyVerifierBytes);
+        if (rawManifestBytes is { Length: > 0 })
+            WriteReadOnlyBytes(ManifestRelPath, rawManifestBytes);
+
+        var cfgPath = CloudSyncPaths.GetConfigPath(appDataOverride);
+        if (File.Exists(cfgPath))
+            WriteReadOnlyBytes("local/config.json", AtomicIo.ReadBytesShared(cfgPath));
+
+        var basePath = CloudSyncPaths.GetBaselineStatePath(appDataOverride);
+        if (File.Exists(basePath))
+            WriteReadOnlyBytes("local/sync-state.json", AtomicIo.ReadBytesShared(basePath));
+
+        var backedFiles = new List<string>();
+        foreach (var item in payloads)
+        {
+            var norm = item.Entry.RelPath.Replace('\\', '/').TrimStart('/');
+            if (string.IsNullOrWhiteSpace(norm) || norm.Contains("..", StringComparison.Ordinal)) continue;
+            var target = $"raw-remote/{norm}";
+            WriteReadOnlyBytes(target, item.RawRemote);
+            backedFiles.Add(norm);
+        }
+
+        var metaObj = new
+        {
+            backupId,
+            createdUtc = DateTime.UtcNow,
+            sourceFormatVersion = CloudSyncCrypto.FormatVersionLegacy,
+            sourceKdf = CloudSyncCrypto.KdfPbkdf2,
+            targetFormatVersion = CloudSyncCrypto.FormatVersionV2,
+            readOnly = true,
+            fileCount = backedFiles.Count,
+            files = backedFiles
+        };
+        WriteReadOnlyBytes("backup-meta.json", AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(metaObj, JsonRead.Indented)));
+        return backupDir;
+    }
+
     private static async Task<bool> SyncPersonalMemoryAsync(
         CloudSyncConfig config,
         CloudSyncDirection direction,
@@ -646,6 +1741,8 @@ internal static class CloudSyncEngine
         Dictionary<string, CloudSyncFileEntry> remoteMap,
         Dictionary<string, CloudSyncFileEntry> newManifestMap,
         Dictionary<string, CloudSyncFileEntry> newBaselineMap,
+        bool encryptRemotePaths,
+        byte[]? pathKey,
         LocalSnapshotSession snapshotSession,
         CloudSyncRunResult result,
         Action<string>? onProgress,
@@ -661,7 +1758,10 @@ internal static class CloudSyncEngine
         PersonalMemoryDocument? remoteDoc = null;
         if (direction != CloudSyncDirection.Push)
         {
-            var remoteMemBytes = await storage.DownloadByRelPathAsync(AboutMeJsonRelPath, remoteMemEntry?.DriveFileId, ct).ConfigureAwait(false);
+            var remoteMemStoragePath = !string.IsNullOrWhiteSpace(remoteMemEntry?.StorageRelPath)
+                ? remoteMemEntry.StorageRelPath
+                : AboutMeJsonRelPath;
+            var remoteMemBytes = await storage.DownloadByRelPathAsync(remoteMemStoragePath, remoteMemEntry?.DriveFileId, ct).ConfigureAwait(false);
             if (remoteMemBytes is { Length: > 0 })
             {
                 try { remoteDoc = JsonSerializer.Deserialize<PersonalMemoryDocument>(remoteMemBytes, JsonRead.Indented); }
@@ -735,7 +1835,7 @@ internal static class CloudSyncEngine
         if (result.InjectedTargets.Count > 0)
             result.Changes.Add(new CloudSyncChangeItem(AboutMeMdRelPath, "inject", $"已无损注入：{string.Join("、", result.InjectedTargets)}"));
 
-        // Upload about-me.json & human-readable about-me.md to Google Drive if changed
+        // Upload about-me.json & human-readable about-me.md to cloud storage if changed
         if (direction == CloudSyncDirection.Pull)
             return false;
 
@@ -744,10 +1844,24 @@ internal static class CloudSyncEngine
             : AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(localDoc, JsonRead.Indented));
         var memJsonSha = CloudSyncCrypto.ComputeSha256Hex(memJsonBytes);
 
+        bool needsPathMigration = encryptRemotePaths
+            && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+            && (remoteMemEntry is null || string.IsNullOrWhiteSpace(remoteMemEntry.EncryptedRelPath));
+
         bool uploadedAny = false;
-        if (remoteMemEntry is null || !string.Equals(remoteMemEntry.Sha256, memJsonSha, StringComparison.OrdinalIgnoreCase))
+        if (remoteMemEntry is null || needsPathMigration || !string.Equals(remoteMemEntry.Sha256, memJsonSha, StringComparison.OrdinalIgnoreCase))
         {
-            var upJson = await storage.UploadByRelPathAsync(AboutMeJsonRelPath, memJsonBytes, "application/json", remoteMemEntry?.DriveFileId, ct).ConfigureAwait(false);
+            string jsonTargetPath = encryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                ? ResolveOrCreateOpaqueStoragePath(remoteMemEntry)
+                : AboutMeJsonRelPath;
+            string? jsonEncRelPath = encryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                ? CloudSyncCrypto.EncryptRelPath(AboutMeJsonRelPath, pathKey, jsonTargetPath)
+                : null;
+            var jsonExistingId = (remoteMemEntry is not null && string.Equals(remoteMemEntry.StorageRelPath ?? remoteMemEntry.RelPath, jsonTargetPath, StringComparison.OrdinalIgnoreCase))
+                ? remoteMemEntry.DriveFileId
+                : null;
+
+            var upJson = await storage.UploadByRelPathAsync(jsonTargetPath, memJsonBytes, "application/json", jsonExistingId, ct).ConfigureAwait(false);
             var entry = new CloudSyncFileEntry
             {
                 RelPath = AboutMeJsonRelPath,
@@ -756,17 +1870,28 @@ internal static class CloudSyncEngine
                 MtimeUtc = localDoc.UpdatedUtc,
                 Size = memJsonBytes.Length,
                 Encrypted = false,
-                DriveFileId = upJson.FileId
+                DriveFileId = upJson.FileId,
+                StorageRelPath = encryptRemotePaths ? jsonTargetPath : null,
+                EncryptedRelPath = jsonEncRelPath
             };
             newManifestMap[AboutMeJsonRelPath] = entry;
             newBaselineMap[AboutMeJsonRelPath] = CloneFileEntry(entry);
             result.UploadedCount++;
             uploadedAny = true;
 
-            // Also upload readable about-me.md so user can browse their memories directly in Google Drive web/mobile!
             var mdBytes = AtomicIo.Utf8NoBom.GetBytes(PersonalMemoryService.RenderStandaloneMarkdown(localDoc));
             remoteMap.TryGetValue(AboutMeMdRelPath, out var remoteMdEntry);
-            var upMd = await storage.UploadByRelPathAsync(AboutMeMdRelPath, mdBytes, "text/markdown", remoteMdEntry?.DriveFileId, ct).ConfigureAwait(false);
+            string mdTargetPath = encryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                ? ResolveOrCreateOpaqueStoragePath(remoteMdEntry)
+                : AboutMeMdRelPath;
+            string? mdEncRelPath = encryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                ? CloudSyncCrypto.EncryptRelPath(AboutMeMdRelPath, pathKey, mdTargetPath)
+                : null;
+            var mdExistingId = (remoteMdEntry is not null && string.Equals(remoteMdEntry.StorageRelPath ?? remoteMdEntry.RelPath, mdTargetPath, StringComparison.OrdinalIgnoreCase))
+                ? remoteMdEntry.DriveFileId
+                : null;
+
+            var upMd = await storage.UploadByRelPathAsync(mdTargetPath, mdBytes, "text/markdown", mdExistingId, ct).ConfigureAwait(false);
             var mdEntry = new CloudSyncFileEntry
             {
                 RelPath = AboutMeMdRelPath,
@@ -775,7 +1900,9 @@ internal static class CloudSyncEngine
                 MtimeUtc = localDoc.UpdatedUtc,
                 Size = mdBytes.Length,
                 Encrypted = false,
-                DriveFileId = upMd.FileId
+                DriveFileId = upMd.FileId,
+                StorageRelPath = encryptRemotePaths ? mdTargetPath : null,
+                EncryptedRelPath = mdEncRelPath
             };
             newManifestMap[AboutMeMdRelPath] = mdEntry;
             newBaselineMap[AboutMeMdRelPath] = CloneFileEntry(mdEntry);
@@ -852,7 +1979,6 @@ internal static class CloudSyncEngine
 
         if (local is not null && !remoteActive)
         {
-            // If remote explicitly deleted it after baseline and local didn't change -> keep local safe or re-upload only if local changed
             if (remote is { Deleted: true } && baseline is not null && !localChanged)
                 return SyncOp.None;
             return SyncOp.Upload;
@@ -860,7 +1986,6 @@ internal static class CloudSyncEngine
 
         if (local is null && remoteActive)
         {
-            // Local file was deleted since last sync while remote was unchanged -> propagate soft delete to cloud
             if (baseline is not null && !remoteChanged)
                 return SyncOp.DeleteRemote;
             return SyncOp.Download;
@@ -877,6 +2002,40 @@ internal static class CloudSyncEngine
         return SyncOp.None;
     }
 
+    private static CloudSyncFileEntry PrepareEntryForRemoteManifest(
+        CloudSyncFileEntry src,
+        bool encryptRemotePaths,
+        byte[]? pathKey)
+    {
+        var copy = CloneFileEntry(src);
+        if (encryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes })
+        {
+            if (string.IsNullOrWhiteSpace(copy.StorageRelPath))
+                copy.StorageRelPath = copy.RelPath;
+            if (string.IsNullOrWhiteSpace(copy.EncryptedRelPath) && !string.IsNullOrWhiteSpace(copy.RelPath))
+                copy.EncryptedRelPath = CloudSyncCrypto.EncryptRelPath(copy.RelPath, pathKey, copy.StorageRelPath);
+            copy.RelPath = string.Empty;
+        }
+        return copy;
+    }
+
+    private static string ResolveOrCreateOpaqueStoragePath(CloudSyncFileEntry? existing)
+    {
+        if (!string.IsNullOrWhiteSpace(existing?.StorageRelPath)
+            && existing.StorageRelPath.StartsWith("objects/", StringComparison.OrdinalIgnoreCase))
+            return existing.StorageRelPath;
+        return CloudSyncCrypto.GenerateOpaqueStorageRelPath();
+    }
+
+    private static void AddParentDir(HashSet<string> dirs, string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return;
+        var norm = relPath.Replace('\\', '/').Trim('/');
+        var slash = norm.LastIndexOf('/');
+        if (slash > 0)
+            dirs.Add(norm[..slash]);
+    }
+
     private static CloudSyncFileEntry CloneFileEntry(CloudSyncFileEntry src) => new()
     {
         RelPath = src.RelPath,
@@ -885,7 +2044,11 @@ internal static class CloudSyncEngine
         MtimeUtc = src.MtimeUtc,
         Size = src.Size,
         Encrypted = src.Encrypted,
+        EncryptionVersion = src.EncryptionVersion,
         DriveFileId = src.DriveFileId,
+        StorageRelPath = src.StorageRelPath,
+        EncryptedRelPath = src.EncryptedRelPath,
+        WrappedDek = src.WrappedDek?.Clone(),
         Deleted = src.Deleted
     };
 
