@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using FtcSwitcher.Sync;
 
 namespace FtcSwitcher;
 
@@ -49,12 +50,24 @@ internal static class CloudSyncEngine
     public const string PassphraseCheckRelPath = "passphrase-check.enc";
     public const string AboutMeJsonRelPath = "memory/about-me.json";
     public const string AboutMeMdRelPath = "memory/about-me.md";
+    public const string CasRootPrefix = "cas";
 
     private static readonly SemaphoreSlim SyncGate = new(1, 1);
+    private static readonly object WatcherLifecycleLock = new();
+    private static LocalSyncChangeWatcher? _activeChangeWatcher;
     private const int MaxParallelTransfers = 6;
     private static DateTime _lastSuccessUtc = DateTime.MinValue;
 
     public static bool IsSyncRunning => SyncGate.CurrentCount == 0;
+
+    public static bool IsChangeWatcherRunning
+    {
+        get
+        {
+            lock (WatcherLifecycleLock)
+                return _activeChangeWatcher is { IsWatching: true };
+        }
+    }
 
     internal static bool IsSensitiveCredentialAsset(string relPath, string? category, bool markedSensitive)
     {
@@ -184,6 +197,10 @@ internal static class CloudSyncEngine
 
         byte[]? encryptionKey = null;
         byte[]? pathKey = null;
+        byte[]? runCasDek = null;
+        CasChunkStore? runEncryptedCasStore = null;
+        CasChunkStore? runPlainCasStore = null;
+        using var casInitLock = new SemaphoreSlim(1, 1);
 
         try
         {
@@ -368,7 +385,8 @@ internal static class CloudSyncEngine
             foreach (var k in remoteMap.Keys)
             {
                 if (!k.Equals(AboutMeJsonRelPath, StringComparison.OrdinalIgnoreCase)
-                    && !k.Equals(AboutMeMdRelPath, StringComparison.OrdinalIgnoreCase))
+                    && !k.Equals(AboutMeMdRelPath, StringComparison.OrdinalIgnoreCase)
+                    && IsAgentManagedSyncPath(k))
                     allPaths.Add(k);
             }
 
@@ -396,6 +414,48 @@ internal static class CloudSyncEngine
             bool canEncryptV2 = config.EncryptMcpSecrets
                 && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
                 && encryptionKey is { Length: CloudSyncCrypto.KeySizeBytes };
+            long casThresholdBytes = ResolveCasThresholdBytes(config);
+
+            async Task<(CasChunkStore Store, byte[]? CasDek)> GetOrCreateRunCasStoreAsync(bool encrypted, CancellationToken token)
+            {
+                await casInitLock.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    if (encrypted)
+                    {
+                        if (runEncryptedCasStore is null)
+                        {
+                            runCasDek = ResolveOrCreateVaultCasDek(remoteMap, encryptionKey!);
+                            runEncryptedCasStore = new CasChunkStore(storage, new CasStoreOptions
+                            {
+                                RootPrefix = CasRootPrefix,
+                                EncryptionKey = runCasDek,
+                                SkipCompressionIfLarger = true,
+                                LocalIndexPath = CloudSyncPaths.GetCasIndexPath(appDataOverride)
+                            });
+                            await runEncryptedCasStore.InitializeAsync(token).ConfigureAwait(false);
+                        }
+                        return (runEncryptedCasStore, runCasDek);
+                    }
+
+                    if (runPlainCasStore is null)
+                    {
+                        runPlainCasStore = new CasChunkStore(storage, new CasStoreOptions
+                        {
+                            RootPrefix = CasRootPrefix,
+                            EncryptionKey = null,
+                            SkipCompressionIfLarger = true,
+                            LocalIndexPath = CloudSyncPaths.GetCasIndexPath(appDataOverride)
+                        });
+                        await runPlainCasStore.InitializeAsync(token).ConfigureAwait(false);
+                    }
+                    return (runPlainCasStore, null);
+                }
+                finally
+                {
+                    casInitLock.Release();
+                }
+            }
 
             // Pre-index required folders in batch (skip blocked plaintext sensitive paths and respect opaque object dirs)
             if (workItems.Count > 0)
@@ -407,6 +467,11 @@ internal static class CloudSyncEngine
                     {
                         bool sensitive = IsSensitiveCredentialAsset(w.RelPath, w.Local.Category, w.Local.ShouldEncryptWhenPassphraseEnabled);
                         if (sensitive && !canEncryptV2) continue;
+                        if (config.EnableCasChunkingForLargeAssets && w.Local.Bytes.Length >= casThresholdBytes)
+                        {
+                            relDirs.Add($"{CasRootPrefix}/recipes");
+                            continue;
+                        }
                         if (effectiveEncryptRemotePaths)
                         {
                             if (!string.IsNullOrWhiteSpace(w.Remote?.StorageRelPath))
@@ -415,6 +480,15 @@ internal static class CloudSyncEngine
                                 relDirs.Add("objects");
                             continue;
                         }
+                    }
+
+                    if (w.Decision == SyncOp.Download && w.Remote is { IsCasChunked: true })
+                    {
+                        var recipePath = !string.IsNullOrWhiteSpace(w.Remote.CasRecipeRelPath)
+                            ? w.Remote.CasRecipeRelPath
+                            : w.Remote.StorageRelPath;
+                        AddParentDir(relDirs, recipePath);
+                        continue;
                     }
 
                     var target = w.Remote?.StorageRelPath ?? w.RelPath;
@@ -567,6 +641,82 @@ internal static class CloudSyncEngine
                                 return;
                             }
 
+                            bool useCas = config.EnableCasChunkingForLargeAssets && local.Bytes.Length >= casThresholdBytes;
+                            if (useCas)
+                            {
+                                bool encryptCas = canEncryptV2;
+                                var (casStore, casDek) = await GetOrCreateRunCasStoreAsync(encryptCas, ct).ConfigureAwait(false);
+                                var recipeId = ComputeCasRecipeId(relPath);
+                                var casRecipeRelPath = casStore.GetRecipeRelPath(recipeId);
+                                var recipeLogicalPath = effectiveEncryptRemotePaths ? recipeId : relPath;
+
+                                var casUpload = await casStore.UploadBytesAsync(recipeLogicalPath, local.Bytes, ct).ConfigureAwait(false);
+                                var recipeRef = await casStore.SaveRecipeAsync(recipeId, casUpload.Recipe, ct).ConfigureAwait(false);
+
+                                WrappedDekInfo? casWrappedDek = null;
+                                int casEncVersion = 0;
+                                if (encryptCas)
+                                {
+                                    var keyId = string.IsNullOrWhiteSpace(config.KeyId)
+                                        ? CloudSyncCrypto.ComputeKeyId(encryptionKey!)
+                                        : config.KeyId;
+                                    casWrappedDek = CloudSyncCrypto.WrapDek(casDek!, encryptionKey!, relPath, keyId);
+                                    casEncVersion = CloudSyncCrypto.FormatVersionV2;
+                                }
+
+                                string? casEncryptedRelPath = effectiveEncryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                                    ? CloudSyncCrypto.EncryptRelPath(relPath, pathKey, casRecipeRelPath)
+                                    : null;
+
+                                var casEntry = new CloudSyncFileEntry
+                                {
+                                    RelPath = relPath,
+                                    Category = local.Category,
+                                    Sha256 = local.Sha256,
+                                    MtimeUtc = local.MtimeUtc,
+                                    Size = local.Bytes.Length,
+                                    Encrypted = encryptCas,
+                                    EncryptionVersion = casEncVersion,
+                                    DriveFileId = recipeRef.FileId,
+                                    StorageRelPath = effectiveEncryptRemotePaths ? casRecipeRelPath : null,
+                                    EncryptedRelPath = casEncryptedRelPath,
+                                    WrappedDek = casWrappedDek,
+                                    Deleted = false,
+                                    IsCasChunked = true,
+                                    CasRecipeRelPath = casRecipeRelPath
+                                };
+
+                                bool fullyReused = casUpload.UploadedChunks == 0 && recipeRef.SkippedIdenticalRemote;
+                                bool shouldCheckpointCas = false;
+                                int casDoneNow;
+                                lock (stateLock)
+                                {
+                                    newManifestMap[relPath] = casEntry;
+                                    newBaselineMap[relPath] = CloneFileEntry(casEntry);
+                                    manifestDirty = true;
+                                    dirtySinceCheckpoint++;
+                                    casDoneNow = ++completed;
+                                    if (fullyReused)
+                                        reusedIdentical++;
+                                    else
+                                        result.UploadedCount++;
+                                    if (remoteActive && baseEntry is not null && !string.Equals(remote!.Sha256, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase))
+                                        result.ConflictCount++;
+                                    var casDetail = casUpload.UploadedChunks == 0
+                                        ? $"CAS 块级全量复用（0/{casUpload.TotalChunks} 块重传）"
+                                        : $"CAS 增量分块上传（新传 {casUpload.UploadedChunks}/{casUpload.TotalChunks} 块，复用 {casUpload.DeduplicatedChunks} 块，增量 {casUpload.UploadedRawRatio:P1}{(encryptCas ? "，AES-256-GCM" : string.Empty)}）";
+                                    result.Changes.Add(new CloudSyncChangeItem(
+                                        relPath,
+                                        fullyReused ? "reuse" : "upload_cas",
+                                        casDetail));
+                                    shouldCheckpointCas = dirtySinceCheckpoint >= 20;
+                                }
+                                onProgress?.Invoke($"[{casDoneNow}/{totalWork}] CAS 分块同步 {relPath}（新传 {casUpload.UploadedChunks}/{casUpload.TotalChunks} 块）");
+                                if (shouldCheckpointCas)
+                                    await FlushCheckpointAsync(uploadRemoteManifest: true, ct).ConfigureAwait(false);
+                                return;
+                            }
+
                             bool encryptNow = isSensitive && canEncryptV2;
                             byte[] payloadBytes;
                             WrappedDekInfo? wrappedDek = null;
@@ -656,49 +806,77 @@ internal static class CloudSyncEngine
                         }
                         else if (item.Decision == SyncOp.Download && remote is not null && !remote.Deleted)
                         {
-                            var remoteStoragePath = !string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath;
-                            var rawRemote = await storage.DownloadByRelPathAsync(remoteStoragePath, remote.DriveFileId, ct).ConfigureAwait(false);
-                            if (rawRemote is null)
+                            byte[] plainBytes;
+                            if (remote.IsCasChunked)
                             {
-                                Interlocked.Increment(ref completed);
-                                return;
+                                var (casOk, casBytes, casNeedsUnlock, casErr) = await TryDownloadCasAssetBytesAsync(
+                                    storage, remote, relPath, encryptionKey, appDataOverride, ct).ConfigureAwait(false);
+                                if (!casOk || casBytes is null)
+                                {
+                                    lock (stateLock)
+                                    {
+                                        if (casNeedsUnlock)
+                                        {
+                                            result.NeedsPassphraseUnlock = true;
+                                            result.Changes.Add(new CloudSyncChangeItem(relPath, "skip", casErr));
+                                        }
+                                        else
+                                        {
+                                            result.Changes.Add(new CloudSyncChangeItem(relPath, "error", $"CAS 分块下载失败：{casErr}"));
+                                            failedFiles++;
+                                        }
+                                        completed++;
+                                    }
+                                    return;
+                                }
+                                plainBytes = casBytes;
                             }
-
-                            byte[] plainBytes = rawRemote;
-                            if (remote.Encrypted)
+                            else
                             {
-                                if (encryptionKey is null)
+                                var remoteStoragePath = !string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath;
+                                var rawRemote = await storage.DownloadByRelPathAsync(remoteStoragePath, remote.DriveFileId, ct).ConfigureAwait(false);
+                                if (rawRemote is null)
                                 {
-                                    lock (stateLock)
-                                    {
-                                        result.NeedsPassphraseUnlock = true;
-                                        result.Changes.Add(new CloudSyncChangeItem(relPath, "skip", "需要主密码解锁才能解密"));
-                                        completed++;
-                                    }
+                                    Interlocked.Increment(ref completed);
                                     return;
                                 }
 
-                                bool decOk;
-                                string decErr;
-                                if (remote.EncryptionVersion == CloudSyncCrypto.FormatVersionV2 && remote.WrappedDek is not null)
+                                plainBytes = rawRemote;
+                                if (remote.Encrypted)
                                 {
-                                    decOk = CloudSyncCrypto.TryDecryptEnvelopeV2(rawRemote, remote.WrappedDek, encryptionKey, relPath, out plainBytes, out decErr);
-                                }
-                                else
-                                {
-                                    lock (stateLock) { result.LegacyEncryptionDetected = true; }
-                                    decOk = CloudSyncCrypto.TryDecryptEnvelope(rawRemote, encryptionKey, relPath, out plainBytes, out decErr);
-                                }
-
-                                if (!decOk)
-                                {
-                                    lock (stateLock)
+                                    if (encryptionKey is null)
                                     {
-                                        result.Changes.Add(new CloudSyncChangeItem(relPath, "error", $"解密失败：{decErr}"));
-                                        failedFiles++;
-                                        completed++;
+                                        lock (stateLock)
+                                        {
+                                            result.NeedsPassphraseUnlock = true;
+                                            result.Changes.Add(new CloudSyncChangeItem(relPath, "skip", "需要主密码解锁才能解密"));
+                                            completed++;
+                                        }
+                                        return;
                                     }
-                                    return;
+
+                                    bool decOk;
+                                    string decErr;
+                                    if (remote.EncryptionVersion == CloudSyncCrypto.FormatVersionV2 && remote.WrappedDek is not null)
+                                    {
+                                        decOk = CloudSyncCrypto.TryDecryptEnvelopeV2(rawRemote, remote.WrappedDek, encryptionKey, relPath, out plainBytes, out decErr);
+                                    }
+                                    else
+                                    {
+                                        lock (stateLock) { result.LegacyEncryptionDetected = true; }
+                                        decOk = CloudSyncCrypto.TryDecryptEnvelope(rawRemote, encryptionKey, relPath, out plainBytes, out decErr);
+                                    }
+
+                                    if (!decOk)
+                                    {
+                                        lock (stateLock)
+                                        {
+                                            result.Changes.Add(new CloudSyncChangeItem(relPath, "error", $"解密失败：{decErr}"));
+                                            failedFiles++;
+                                            completed++;
+                                        }
+                                        return;
+                                    }
                                 }
                             }
 
@@ -732,7 +910,9 @@ internal static class CloudSyncEngine
                         }
                         else if (item.Decision == SyncOp.DeleteRemote && remote is not null && !remote.Deleted)
                         {
-                            var remoteStoragePath = !string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath;
+                            var remoteStoragePath = remote.IsCasChunked && !string.IsNullOrWhiteSpace(remote.CasRecipeRelPath)
+                                ? remote.CasRecipeRelPath
+                                : (!string.IsNullOrWhiteSpace(remote.StorageRelPath) ? remote.StorageRelPath : relPath);
                             await storage.DeleteByRelPathAsync(remoteStoragePath, remote.DriveFileId, ct).ConfigureAwait(false);
                             var tomb = CloneFileEntry(remote);
                             tomb.Deleted = true;
@@ -875,9 +1055,882 @@ internal static class CloudSyncEngine
         }
         finally
         {
+            runEncryptedCasStore?.Dispose();
+            runPlainCasStore?.Dispose();
+            if (runCasDek is not null) CryptographicOperations.ZeroMemory(runCasDek);
             if (encryptionKey is not null) CryptographicOperations.ZeroMemory(encryptionKey);
             if (pathKey is not null) CryptographicOperations.ZeroMemory(pathKey);
             SyncGate.Release();
+        }
+    }
+
+    // =========================================================================
+    // SR-2 CAS Large-Asset Sync & S-04 Debounced Local Change Watcher Wiring
+    // =========================================================================
+
+    /// <summary>
+    /// Uploads an asset (e.g. large VRM / KTX2 / SQLite file) via <see cref="CloudSyncEngine"/>.
+    /// Uses <see cref="CasChunkStore"/> (FastCDC + BLAKE3 + Brotli + optional per-chunk AES-256-GCM)
+    /// when <see cref="CloudSyncConfig.EnableCasChunkingForLargeAssets"/> is enabled and payload size
+    /// meets or exceeds <see cref="CloudSyncConfig.CasChunkThresholdBytes"/>, and commits the updated
+    /// <c>manifest.json</c> with <c>If-Match</c> optimistic locking.
+    /// Enforces <see cref="CloudSyncFilter"/> (excluding <c>stage-calibration.json</c>) and S-01
+    /// mandatory credential encryption.
+    /// </summary>
+    public static async Task<CloudSyncCasUploadResult> UploadAssetViaCasAsync(
+        string relPath,
+        byte[] payloadBytes,
+        string category = "asset",
+        bool markedSensitive = false,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(payloadBytes);
+
+        var normRel = NormalizeAssetRelPath(relPath);
+        if (string.IsNullOrWhiteSpace(normRel))
+        {
+            return new CloudSyncCasUploadResult(
+                false, "无效的云端相对路径。", false, relPath ?? string.Empty,
+                null, null, payloadBytes.Length, 0, 0, 0, 0, 0, ExcludedByFilter: true);
+        }
+
+        var config = CloudSyncConfig.Load(appDataOverride);
+        var extraExcluded = config.ExtraExcludedDirNames is { Count: > 0 }
+            ? new HashSet<string>(config.ExtraExcludedDirNames, StringComparer.OrdinalIgnoreCase)
+            : null;
+        if (IsPathExcludedForAssetSync(normRel, category, extraExcluded, out var filterReason))
+        {
+            return new CloudSyncCasUploadResult(
+                false, filterReason, false, normRel,
+                null, null, payloadBytes.Length, 0, 0, 0, 0, 0, ExcludedByFilter: true);
+        }
+
+        if (!await SyncGate.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false))
+        {
+            return new CloudSyncCasUploadResult(
+                false, "已有云同步任务正在运行中，请稍候。", false, normRel,
+                null, null, payloadBytes.Length, 0, 0, 0, 0, 0);
+        }
+
+        byte[]? encryptionKey = null;
+        byte[]? pathKey = null;
+        byte[]? casDek = null;
+
+        try
+        {
+            var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+            if (storage is null)
+            {
+                return new CloudSyncCasUploadResult(
+                    false, notConfiguredReason ?? "尚未配置云存储后端。", false, normRel,
+                    null, null, payloadBytes.Length, 0, 0, 0, 0, 0);
+            }
+
+            await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+
+            var remoteManifestDownload = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            var remoteManifestBytes = remoteManifestDownload?.Bytes;
+            string? currentManifestETag = remoteManifestDownload?.ETag;
+            string? currentManifestFileId = remoteManifestDownload?.FileId;
+
+            CloudSyncManifest remoteManifest;
+            if (remoteManifestBytes is { Length: > 0 })
+            {
+                remoteManifest = JsonSerializer.Deserialize<CloudSyncManifest>(remoteManifestBytes, JsonRead.Indented) ?? new CloudSyncManifest();
+                remoteManifest.Files ??= [];
+            }
+            else
+            {
+                remoteManifest = new CloudSyncManifest { LastDeviceId = config.DeviceId };
+            }
+
+            byte[]? encryptionSalt = null;
+            int localVaultFormatVersion = 0;
+            if (CloudSyncCrypto.TryGetCachedVaultKeys(config, out var cachedKek, out var cachedPathKey, out var cachedVer, out _))
+            {
+                encryptionKey = cachedKek;
+                pathKey = cachedPathKey.Length == CloudSyncCrypto.KeySizeBytes ? cachedPathKey : null;
+                localVaultFormatVersion = cachedVer;
+                if (!string.IsNullOrWhiteSpace(config.PassphraseSaltBase64))
+                    try { encryptionSalt = Convert.FromBase64String(config.PassphraseSaltBase64); } catch { }
+            }
+
+            bool canEncryptV2 = config.EncryptMcpSecrets
+                && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
+                && encryptionKey is { Length: CloudSyncCrypto.KeySizeBytes };
+
+            bool isSensitive = IsSensitiveCredentialAsset(normRel, category, markedSensitive);
+            if (isSensitive && !canEncryptV2)
+            {
+                var blockMsg = localVaultFormatVersion == CloudSyncCrypto.FormatVersionLegacy
+                    ? "旧版 PBKDF2-SHA256 仅支持只读解密，已拒绝上传敏感凭据（请先迁移至 SR-0 v2）。"
+                    : $"安全策略已拦截：敏感凭据禁止明文上传，请先启用至少 {CloudSyncCrypto.MinPassphraseLength} 位主密码端到端加密。";
+                return new CloudSyncCasUploadResult(
+                    false, blockMsg, false, normRel,
+                    null, null, payloadBytes.Length, 0, 0, 0, 0, 0, BlockedSensitive: true);
+            }
+
+            if (remoteManifest.EncryptionVersion == CloudSyncCrypto.FormatVersionV2
+                && !string.IsNullOrWhiteSpace(remoteManifest.KeyId)
+                && !string.IsNullOrWhiteSpace(config.KeyId)
+                && !string.Equals(remoteManifest.KeyId, config.KeyId, StringComparison.OrdinalIgnoreCase))
+            {
+                return new CloudSyncCasUploadResult(
+                    false, "云端主密码已在其他设备变更，请使用新主密码重新解锁。", false, normRel,
+                    null, null, payloadBytes.Length, 0, 0, 0, 0, 0);
+            }
+
+            bool effectiveEncryptRemotePaths = (remoteManifest.RemotePathsEncrypted || config.EncryptRemotePaths)
+                && localVaultFormatVersion == CloudSyncCrypto.FormatVersionV2
+                && pathKey is { Length: CloudSyncCrypto.KeySizeBytes };
+
+            if (remoteManifest.RemotePathsEncrypted && pathKey is not { Length: CloudSyncCrypto.KeySizeBytes })
+            {
+                return new CloudSyncCasUploadResult(
+                    false, "云端已启用文件名/目录密文封装，请先解锁路径密钥。", false, normRel,
+                    null, null, payloadBytes.Length, 0, 0, 0, 0, 0);
+            }
+
+            if (canEncryptV2 && encryptionSalt is { Length: >= 8 } && !remoteManifest.PassphraseEnabled)
+            {
+                var p = new Argon2Params(config.Argon2MemoryKiB, config.Argon2Iterations, config.Argon2Parallelism);
+                var keyId = string.IsNullOrWhiteSpace(config.KeyId) ? CloudSyncCrypto.ComputeKeyId(encryptionKey!) : config.KeyId;
+                var verifier = CloudSyncCrypto.CreatePassphraseVerifierV2(encryptionKey!, encryptionSalt, p, config.RequireSecretKey, keyId);
+                await storage.UploadByRelPathAsync(PassphraseCheckRelPath, verifier, "application/json", null, ct).ConfigureAwait(false);
+                remoteManifest.SchemaVersion = 2;
+                remoteManifest.PassphraseEnabled = true;
+                remoteManifest.PassphraseSaltBase64 = Convert.ToBase64String(encryptionSalt);
+                remoteManifest.EncryptionVersion = CloudSyncCrypto.FormatVersionV2;
+                remoteManifest.KdfAlgorithm = string.IsNullOrWhiteSpace(config.KdfAlgorithm)
+                    ? (config.RequireSecretKey ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id)
+                    : config.KdfAlgorithm;
+                remoteManifest.Argon2MemoryKiB = p.MemoryKiB;
+                remoteManifest.Argon2Iterations = p.Iterations;
+                remoteManifest.Argon2Parallelism = p.Parallelism;
+                remoteManifest.SecretKeyRequired = config.RequireSecretKey;
+                remoteManifest.RemotePathsEncrypted = effectiveEncryptRemotePaths;
+                remoteManifest.KeyId = keyId;
+            }
+
+            var remoteMap = new Dictionary<string, CloudSyncFileEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rawEntry in remoteManifest.Files)
+            {
+                var entry = CloneFileEntry(rawEntry);
+                if (!string.IsNullOrWhiteSpace(entry.EncryptedRelPath))
+                {
+                    if (pathKey is not { Length: CloudSyncCrypto.KeySizeBytes }
+                        || string.IsNullOrWhiteSpace(entry.StorageRelPath)
+                        || !CloudSyncCrypto.TryDecryptRelPath(entry.EncryptedRelPath, pathKey, entry.StorageRelPath, out var decryptedRelPath))
+                    {
+                        return new CloudSyncCasUploadResult(
+                            false, "无法解密云端密文文件名，请确认主密码与 Secret Key 是否正确。", false, normRel,
+                            null, null, payloadBytes.Length, 0, 0, 0, 0, 0);
+                    }
+                    entry.RelPath = decryptedRelPath;
+                }
+                if (!string.IsNullOrWhiteSpace(entry.RelPath))
+                    remoteMap[entry.RelPath] = entry;
+            }
+
+            var sha256 = CloudSyncCrypto.ComputeSha256Hex(payloadBytes);
+            long casThreshold = ResolveCasThresholdBytes(config);
+            bool useCas = config.EnableCasChunkingForLargeAssets && payloadBytes.Length >= casThreshold;
+            remoteMap.TryGetValue(normRel, out var existingEntry);
+
+            CloudSyncFileEntry updatedEntry;
+            int totalChunks;
+            int uploadedChunks;
+            int deduplicatedChunks;
+            long uploadedRawBytes;
+            long uploadedStoredBytes;
+            bool entryEncrypted;
+
+            if (useCas)
+            {
+                bool encryptCas = canEncryptV2;
+                entryEncrypted = encryptCas;
+                WrappedDekInfo? casWrappedDek = null;
+                int casEncVersion = 0;
+
+                if (encryptCas)
+                {
+                    casDek = ResolveOrCreateVaultCasDek(remoteMap, encryptionKey!, normRel);
+                    var keyId = string.IsNullOrWhiteSpace(config.KeyId)
+                        ? CloudSyncCrypto.ComputeKeyId(encryptionKey!)
+                        : config.KeyId;
+                    casWrappedDek = CloudSyncCrypto.WrapDek(casDek, encryptionKey!, normRel, keyId);
+                    casEncVersion = CloudSyncCrypto.FormatVersionV2;
+                }
+
+                using var casStore = new CasChunkStore(storage, new CasStoreOptions
+                {
+                    RootPrefix = CasRootPrefix,
+                    EncryptionKey = encryptCas ? casDek : null,
+                    SkipCompressionIfLarger = true,
+                    LocalIndexPath = CloudSyncPaths.GetCasIndexPath(appDataOverride)
+                });
+
+                var recipeId = ComputeCasRecipeId(normRel);
+                var casRecipeRelPath = casStore.GetRecipeRelPath(recipeId);
+                var recipeLogicalPath = effectiveEncryptRemotePaths ? recipeId : normRel;
+
+                var casUpload = await casStore.UploadBytesAsync(recipeLogicalPath, payloadBytes, ct).ConfigureAwait(false);
+                var recipeRef = await casStore.SaveRecipeAsync(recipeId, casUpload.Recipe, ct).ConfigureAwait(false);
+
+                string? casEncryptedRelPath = effectiveEncryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes }
+                    ? CloudSyncCrypto.EncryptRelPath(normRel, pathKey, casRecipeRelPath)
+                    : null;
+
+                updatedEntry = new CloudSyncFileEntry
+                {
+                    RelPath = normRel,
+                    Category = string.IsNullOrWhiteSpace(category) ? "asset" : category.Trim(),
+                    Sha256 = sha256,
+                    MtimeUtc = DateTime.UtcNow,
+                    Size = payloadBytes.Length,
+                    Encrypted = encryptCas,
+                    EncryptionVersion = casEncVersion,
+                    DriveFileId = recipeRef.FileId,
+                    StorageRelPath = effectiveEncryptRemotePaths ? casRecipeRelPath : null,
+                    EncryptedRelPath = casEncryptedRelPath,
+                    WrappedDek = casWrappedDek,
+                    Deleted = false,
+                    IsCasChunked = true,
+                    CasRecipeRelPath = casRecipeRelPath
+                };
+
+                totalChunks = casUpload.TotalChunks;
+                uploadedChunks = casUpload.UploadedChunks;
+                deduplicatedChunks = casUpload.DeduplicatedChunks;
+                uploadedRawBytes = casUpload.UploadedRawBytes;
+                uploadedStoredBytes = casUpload.UploadedStoredBytes;
+            }
+            else
+            {
+                bool encryptNow = isSensitive && canEncryptV2;
+                entryEncrypted = encryptNow;
+                byte[] wireBytes;
+                WrappedDekInfo? wrappedDek = null;
+                int encVer = 0;
+
+                if (encryptNow)
+                {
+                    var kdfLabel = string.IsNullOrWhiteSpace(config.KdfAlgorithm)
+                        ? (config.RequireSecretKey ? CloudSyncCrypto.KdfArgon2id2Skd : CloudSyncCrypto.KdfArgon2id)
+                        : config.KdfAlgorithm;
+                    var keyId = string.IsNullOrWhiteSpace(config.KeyId)
+                        ? CloudSyncCrypto.ComputeKeyId(encryptionKey!)
+                        : config.KeyId;
+                    (wireBytes, wrappedDek) = CloudSyncCrypto.EncryptEnvelopeV2(payloadBytes, encryptionKey!, normRel, keyId, kdfLabel);
+                    encVer = CloudSyncCrypto.FormatVersionV2;
+                }
+                else
+                {
+                    wireBytes = payloadBytes;
+                }
+
+                string targetStoragePath;
+                string? encryptedRelPath = null;
+                if (effectiveEncryptRemotePaths && pathKey is { Length: CloudSyncCrypto.KeySizeBytes })
+                {
+                    targetStoragePath = ResolveOrCreateOpaqueStoragePath(existingEntry);
+                    encryptedRelPath = CloudSyncCrypto.EncryptRelPath(normRel, pathKey, targetStoragePath);
+                }
+                else
+                {
+                    targetStoragePath = normRel;
+                }
+
+                var mime = GuessMimeType(targetStoragePath, encryptNow);
+                var existingRemoteId = (existingEntry is not null && string.Equals(existingEntry.StorageRelPath ?? existingEntry.RelPath, targetStoragePath, StringComparison.OrdinalIgnoreCase))
+                    ? existingEntry.DriveFileId
+                    : null;
+                var uploaded = await storage.UploadByRelPathAsync(targetStoragePath, wireBytes, mime, existingRemoteId, ct).ConfigureAwait(false);
+
+                updatedEntry = new CloudSyncFileEntry
+                {
+                    RelPath = normRel,
+                    Category = string.IsNullOrWhiteSpace(category) ? "asset" : category.Trim(),
+                    Sha256 = sha256,
+                    MtimeUtc = DateTime.UtcNow,
+                    Size = payloadBytes.Length,
+                    Encrypted = encryptNow,
+                    EncryptionVersion = encVer,
+                    DriveFileId = uploaded.FileId,
+                    StorageRelPath = effectiveEncryptRemotePaths ? targetStoragePath : null,
+                    EncryptedRelPath = encryptedRelPath,
+                    WrappedDek = wrappedDek,
+                    Deleted = false,
+                    IsCasChunked = false,
+                    CasRecipeRelPath = null
+                };
+
+                totalChunks = 1;
+                uploadedChunks = uploaded.SkippedIdenticalRemote ? 0 : 1;
+                deduplicatedChunks = uploaded.SkippedIdenticalRemote ? 1 : 0;
+                uploadedRawBytes = uploaded.SkippedIdenticalRemote ? 0 : payloadBytes.Length;
+                uploadedStoredBytes = uploaded.SkippedIdenticalRemote ? 0 : wireBytes.Length;
+            }
+
+            remoteMap[normRel] = updatedEntry;
+
+            int outEncVer = remoteManifest.EncryptionVersion > 0
+                ? remoteManifest.EncryptionVersion
+                : (config.EncryptMcpSecrets ? localVaultFormatVersion : 0);
+            bool outPassEnabled = remoteManifest.PassphraseEnabled || (config.EncryptMcpSecrets && encryptionKey is not null);
+            string? outSalt = !string.IsNullOrWhiteSpace(remoteManifest.PassphraseSaltBase64)
+                ? remoteManifest.PassphraseSaltBase64
+                : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.PassphraseSaltBase64) ? config.PassphraseSaltBase64 : null);
+            string? outKdf = !string.IsNullOrWhiteSpace(remoteManifest.KdfAlgorithm)
+                ? remoteManifest.KdfAlgorithm
+                : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.KdfAlgorithm) ? config.KdfAlgorithm : null);
+            string? outKeyId = !string.IsNullOrWhiteSpace(remoteManifest.KeyId)
+                ? remoteManifest.KeyId
+                : (config.EncryptMcpSecrets && !string.IsNullOrWhiteSpace(config.KeyId) ? config.KeyId : null);
+
+            var outManifest = new CloudSyncManifest
+            {
+                SchemaVersion = (effectiveEncryptRemotePaths || outEncVer == CloudSyncCrypto.FormatVersionV2) ? 2 : 1,
+                UpdatedUtc = DateTime.UtcNow,
+                LastDeviceId = config.DeviceId,
+                PassphraseEnabled = outPassEnabled,
+                PassphraseSaltBase64 = outSalt,
+                EncryptionVersion = outEncVer,
+                KdfAlgorithm = outKdf,
+                Argon2MemoryKiB = remoteManifest.Argon2MemoryKiB > 0 ? remoteManifest.Argon2MemoryKiB : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2MemoryKiB : 0),
+                Argon2Iterations = remoteManifest.Argon2Iterations > 0 ? remoteManifest.Argon2Iterations : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2Iterations : 0),
+                Argon2Parallelism = remoteManifest.Argon2Parallelism > 0 ? remoteManifest.Argon2Parallelism : (outEncVer == CloudSyncCrypto.FormatVersionV2 ? config.Argon2Parallelism : 0),
+                SecretKeyRequired = remoteManifest.SecretKeyRequired || (outEncVer == CloudSyncCrypto.FormatVersionV2 && config.RequireSecretKey),
+                RemotePathsEncrypted = effectiveEncryptRemotePaths,
+                KeyId = outKeyId,
+                Files = remoteMap.Values
+                    .OrderBy(f => effectiveEncryptRemotePaths ? (f.StorageRelPath ?? f.RelPath) : f.RelPath, StringComparer.OrdinalIgnoreCase)
+                    .Select(f => PrepareEntryForRemoteManifest(f, effectiveEncryptRemotePaths, pathKey))
+                    .ToList()
+            };
+
+            var manifestBytes = AtomicIo.Utf8NoBom.GetBytes(JsonSerializer.Serialize(outManifest, JsonRead.Indented));
+            try
+            {
+                await storage.UploadWithIfMatchAsync(
+                    ManifestRelPath,
+                    manifestBytes,
+                    "application/json",
+                    currentManifestETag,
+                    currentManifestFileId,
+                    ct).ConfigureAwait(false);
+            }
+            catch (CloudSyncPreconditionFailedException pex)
+            {
+                var conflictDir = await SaveManifestConflictSnapshotAsync(
+                    storage, manifestBytes, config.DeviceId, pex, appDataOverride, ct).ConfigureAwait(false);
+                return new CloudSyncCasUploadResult(
+                    false,
+                    $"上传资产清单时检测到 HTTP 412 乐观锁冲突，已保留远端清单并生成本地冲突快照（{Path.GetFileName(conflictDir)}）。",
+                    useCas,
+                    normRel,
+                    updatedEntry.CasRecipeRelPath,
+                    sha256,
+                    payloadBytes.Length,
+                    totalChunks,
+                    uploadedChunks,
+                    deduplicatedChunks,
+                    uploadedRawBytes,
+                    uploadedStoredBytes,
+                    ManifestConflict: true,
+                    ConflictSnapshotPath: conflictDir,
+                    Encrypted: entryEncrypted);
+            }
+
+            if (IsAgentManagedSyncPath(normRel))
+            {
+                var baseline = CloudSyncBaselineState.Load(appDataOverride) ?? new CloudSyncBaselineState { DeviceId = config.DeviceId };
+                baseline.LastSyncUtc = DateTime.UtcNow;
+                baseline.DeviceId = config.DeviceId;
+                baseline.Files[normRel] = CloneFileEntry(updatedEntry);
+                baseline.Save(appDataOverride);
+            }
+
+            var summary = useCas
+                ? $"已通过 CAS 分块上传 {normRel}（总块 {totalChunks}，新传 {uploadedChunks}，复用 {deduplicatedChunks}）"
+                : $"已整文件上传 {normRel}";
+            return new CloudSyncCasUploadResult(
+                true,
+                summary,
+                useCas,
+                normRel,
+                updatedEntry.CasRecipeRelPath,
+                sha256,
+                payloadBytes.Length,
+                totalChunks,
+                uploadedChunks,
+                deduplicatedChunks,
+                uploadedRawBytes,
+                uploadedStoredBytes,
+                Encrypted: entryEncrypted);
+        }
+        finally
+        {
+            if (casDek is not null) CryptographicOperations.ZeroMemory(casDek);
+            if (encryptionKey is not null) CryptographicOperations.ZeroMemory(encryptionKey);
+            if (pathKey is not null) CryptographicOperations.ZeroMemory(pathKey);
+            SyncGate.Release();
+        }
+    }
+
+    public static async Task<CloudSyncCasUploadResult> UploadFileViaCasAsync(
+        string relPath,
+        string localFilePath,
+        string category = "asset",
+        bool markedSensitive = false,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(localFilePath) || !File.Exists(localFilePath))
+        {
+            return new CloudSyncCasUploadResult(
+                false, "本地文件不存在。", false, relPath ?? string.Empty,
+                null, null, 0, 0, 0, 0, 0, 0);
+        }
+
+        if (CloudSyncFilter.IsReparsePoint(localFilePath))
+        {
+            return new CloudSyncCasUploadResult(
+                false, "已跳过符号链接/联接文件。", false, relPath ?? string.Empty,
+                null, null, 0, 0, 0, 0, 0, 0, ExcludedByFilter: true);
+        }
+
+        var bytes = AtomicIo.ReadBytesShared(localFilePath);
+        return await UploadAssetViaCasAsync(relPath, bytes, category, markedSensitive, ct, appDataOverride, storageOverride).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Downloads an asset tracked in <c>manifest.json</c>, transparently reassembling CAS-chunked
+    /// assets via <see cref="CasChunkStore"/> (verifying per-chunk AES-256-GCM tags, BLAKE3, and
+    /// whole-file SHA-256) or falling back to standard single-object download (including SR-0 v2
+    /// DEK and legacy PBKDF2-SHA256 read-only decryption).
+    /// </summary>
+    public static async Task<CloudSyncCasDownloadResult> DownloadAssetViaCasAsync(
+        string relPath,
+        CancellationToken ct = default,
+        string? appDataOverride = null,
+        ICloudStorageProvider? storageOverride = null)
+    {
+        var normRel = NormalizeAssetRelPath(relPath);
+        if (string.IsNullOrWhiteSpace(normRel))
+            return new CloudSyncCasDownloadResult(false, "无效的云端相对路径。", false, relPath ?? string.Empty, null, null, ExcludedByFilter: true);
+
+        if (CloudSyncFilter.DefaultExcludedFileNames.Contains(Path.GetFileName(normRel)))
+            return new CloudSyncCasDownloadResult(false, $"已过滤本机校准/设备私有文件 ({Path.GetFileName(normRel)})", false, normRel, null, null, ExcludedByFilter: true);
+
+        var config = CloudSyncConfig.Load(appDataOverride);
+        var (storage, notConfiguredReason) = ResolveStorageProvider(config, appDataOverride, storageOverride);
+        if (storage is null)
+            return new CloudSyncCasDownloadResult(false, notConfiguredReason ?? "尚未配置云存储后端。", false, normRel, null, null);
+
+        byte[]? encryptionKey = null;
+        byte[]? pathKey = null;
+
+        try
+        {
+            await storage.EnsureRootAsync(ct).ConfigureAwait(false);
+            var remoteManifestDownload = await storage.DownloadWithETagAsync(ManifestRelPath, null, ct).ConfigureAwait(false);
+            if (remoteManifestDownload is not { Bytes.Length: > 0 })
+                return new CloudSyncCasDownloadResult(false, "云端尚无 manifest.json 清单。", false, normRel, null, null);
+
+            var remoteManifest = JsonSerializer.Deserialize<CloudSyncManifest>(remoteManifestDownload.Bytes, JsonRead.Indented) ?? new CloudSyncManifest();
+            remoteManifest.Files ??= [];
+
+            if (CloudSyncCrypto.TryGetCachedVaultKeys(config, out var cachedKek, out var cachedPathKey, out _, out _))
+            {
+                encryptionKey = cachedKek;
+                pathKey = cachedPathKey.Length == CloudSyncCrypto.KeySizeBytes ? cachedPathKey : null;
+            }
+
+            if (remoteManifest.RemotePathsEncrypted && pathKey is not { Length: CloudSyncCrypto.KeySizeBytes })
+                return new CloudSyncCasDownloadResult(false, "云端已启用文件名密文封装，请先解锁同步主密码。", false, normRel, null, null, NeedsPassphraseUnlock: true);
+
+            CloudSyncFileEntry? target = null;
+            foreach (var rawEntry in remoteManifest.Files)
+            {
+                var entry = CloneFileEntry(rawEntry);
+                if (!string.IsNullOrWhiteSpace(entry.EncryptedRelPath))
+                {
+                    if (pathKey is not { Length: CloudSyncCrypto.KeySizeBytes }
+                        || string.IsNullOrWhiteSpace(entry.StorageRelPath)
+                        || !CloudSyncCrypto.TryDecryptRelPath(entry.EncryptedRelPath, pathKey, entry.StorageRelPath, out var decryptedRel))
+                    {
+                        return new CloudSyncCasDownloadResult(false, "无法解密云端密文文件名，请确认主密码与 Secret Key 是否正确。", false, normRel, null, null, NeedsPassphraseUnlock: true);
+                    }
+                    entry.RelPath = decryptedRel;
+                }
+
+                if (string.Equals(entry.RelPath, normRel, StringComparison.OrdinalIgnoreCase))
+                {
+                    target = entry;
+                    break;
+                }
+            }
+
+            if (target is null || target.Deleted)
+                return new CloudSyncCasDownloadResult(false, $"云端清单未找到有效资产：{normRel}", false, normRel, null, null);
+
+            if (target.IsCasChunked)
+            {
+                var (casOk, casBytes, needsUnlock, err) = await TryDownloadCasAssetBytesAsync(
+                    storage, target, normRel, encryptionKey, appDataOverride, ct).ConfigureAwait(false);
+                return new CloudSyncCasDownloadResult(
+                    casOk,
+                    casOk ? $"已通过 CAS 重组下载 {normRel}（{casBytes!.Length} 字节）" : err,
+                    true,
+                    normRel,
+                    casBytes,
+                    target.CasRecipeRelPath ?? target.StorageRelPath,
+                    NeedsPassphraseUnlock: needsUnlock);
+            }
+
+            var remoteStoragePath = !string.IsNullOrWhiteSpace(target.StorageRelPath) ? target.StorageRelPath : normRel;
+            var rawRemote = await storage.DownloadByRelPathAsync(remoteStoragePath, target.DriveFileId, ct).ConfigureAwait(false);
+            if (rawRemote is null)
+                return new CloudSyncCasDownloadResult(false, $"云端对象缺失：{remoteStoragePath}", false, normRel, null, null);
+
+            byte[] plainBytes = rawRemote;
+            if (target.Encrypted)
+            {
+                if (encryptionKey is null)
+                    return new CloudSyncCasDownloadResult(false, "该资产已端到端加密，请先解锁同步主密码。", false, normRel, null, null, NeedsPassphraseUnlock: true);
+
+                bool decOk;
+                string decErr;
+                if (target.EncryptionVersion == CloudSyncCrypto.FormatVersionV2 && target.WrappedDek is not null)
+                    decOk = CloudSyncCrypto.TryDecryptEnvelopeV2(rawRemote, target.WrappedDek, encryptionKey, normRel, out plainBytes, out decErr);
+                else
+                    decOk = CloudSyncCrypto.TryDecryptEnvelope(rawRemote, encryptionKey, normRel, out plainBytes, out decErr);
+
+                if (!decOk)
+                    return new CloudSyncCasDownloadResult(false, $"解密失败：{decErr}", false, normRel, null, null);
+            }
+
+            if (!string.IsNullOrWhiteSpace(target.Sha256))
+            {
+                var actualSha = CloudSyncCrypto.ComputeSha256Hex(plainBytes);
+                if (!string.Equals(actualSha, target.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return new CloudSyncCasDownloadResult(false, $"资产 SHA-256 校验失败（期望 {target.Sha256}，实际 {actualSha}）。", false, normRel, null, null);
+            }
+
+            return new CloudSyncCasDownloadResult(true, $"已下载 {normRel}（{plainBytes.Length} 字节）", false, normRel, plainBytes, null);
+        }
+        finally
+        {
+            if (encryptionKey is not null) CryptographicOperations.ZeroMemory(encryptionKey);
+            if (pathKey is not null) CryptographicOperations.ZeroMemory(pathKey);
+        }
+    }
+
+    /// <summary>
+    /// Creates a debounced <see cref="LocalSyncChangeWatcher"/> configured from <see cref="CloudSyncConfig"/>
+    /// (default 2s sliding debounce, injectable for tests). Every emitted change batch is strictly
+    /// re-filtered through <see cref="CloudSyncFilter"/> before invoking <paramref name="onFilteredBatch"/>,
+    /// guaranteeing <c>stage-calibration.json</c> and excluded paths never enter the sync queue.
+    /// </summary>
+    public static LocalSyncChangeWatcher CreateChangeWatcher(
+        string watchRootDir,
+        CloudSyncConfig? config = null,
+        Action<LocalSyncChangeBatch>? onFilteredBatch = null,
+        TimeSpan? debounceWindow = null,
+        string? appDataOverride = null,
+        string? cursorFilePath = null,
+        Func<DateTime>? utcNow = null)
+    {
+        var effectiveConfig = config ?? CloudSyncConfig.Load(appDataOverride);
+        long maxFileSizeBytes = Math.Max(1, effectiveConfig.MaxSingleFileMb) * 1024L * 1024L;
+        HashSet<string>? extraExcluded = effectiveConfig.ExtraExcludedDirNames is { Count: > 0 }
+            ? new HashSet<string>(effectiveConfig.ExtraExcludedDirNames, StringComparer.OrdinalIgnoreCase)
+            : null;
+        string? resolvedCursor = !string.IsNullOrWhiteSpace(cursorFilePath)
+            ? cursorFilePath
+            : (!string.IsNullOrWhiteSpace(appDataOverride) ? CloudSyncPaths.GetDeltaCursorPath(appDataOverride) : null);
+
+        var watcher = new LocalSyncChangeWatcher(
+            watchRootDir,
+            debounceWindow ?? LocalSyncChangeWatcher.DefaultDebounceWindow,
+            maxFileSizeBytes,
+            extraExcluded,
+            resolvedCursor,
+            utcNow);
+
+        if (onFilteredBatch is not null)
+        {
+            watcher.ChangesDetected += rawBatch =>
+            {
+                var filtered = FilterChangeBatch(watcher.WatchRootDir, rawBatch, maxFileSizeBytes, extraExcluded);
+                if (filtered is not null)
+                    onFilteredBatch(filtered);
+            };
+        }
+
+        return watcher;
+    }
+
+    /// <summary>
+    /// Starts and tracks the engine-managed debounced <see cref="LocalSyncChangeWatcher"/> when
+    /// <see cref="CloudSyncConfig.EnableDebouncedAutoWatch"/> is enabled (or when <paramref name="forceStart"/> is <c>true</c>).
+    /// </summary>
+    public static LocalSyncChangeWatcher? TryStartChangeWatcher(
+        string watchRootDir,
+        Action<LocalSyncChangeBatch> onFilteredBatch,
+        CloudSyncConfig? config = null,
+        TimeSpan? debounceWindow = null,
+        bool forceStart = false,
+        string? appDataOverride = null,
+        string? cursorFilePath = null,
+        Func<DateTime>? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(onFilteredBatch);
+
+        var effectiveConfig = config ?? CloudSyncConfig.Load(appDataOverride);
+        if (!forceStart && !effectiveConfig.EnableDebouncedAutoWatch)
+            return null;
+
+        var watcher = CreateChangeWatcher(
+            watchRootDir,
+            effectiveConfig,
+            onFilteredBatch,
+            debounceWindow,
+            appDataOverride,
+            cursorFilePath,
+            utcNow);
+
+        if (!watcher.Start())
+        {
+            watcher.Dispose();
+            return null;
+        }
+
+        LocalSyncChangeWatcher? previous;
+        lock (WatcherLifecycleLock)
+        {
+            previous = _activeChangeWatcher;
+            _activeChangeWatcher = watcher;
+        }
+        previous?.Dispose();
+        return watcher;
+    }
+
+    public static void StopChangeWatcher()
+    {
+        LocalSyncChangeWatcher? previous;
+        lock (WatcherLifecycleLock)
+        {
+            previous = _activeChangeWatcher;
+            _activeChangeWatcher = null;
+        }
+        previous?.Dispose();
+    }
+
+    internal static LocalSyncChangeBatch? FilterChangeBatch(
+        string watchRootDir,
+        LocalSyncChangeBatch rawBatch,
+        long maxFileSizeBytes,
+        IReadOnlySet<string>? extraExcludedDirs = null)
+    {
+        ArgumentNullException.ThrowIfNull(rawBatch);
+
+        var kept = new List<LocalSyncChange>(rawBatch.Changes.Count);
+        foreach (var ch in rawBatch.Changes)
+        {
+            var relFileName = Path.GetFileName(ch.RelPath);
+            var fullFileName = Path.GetFileName(ch.FullPath);
+            if (CloudSyncFilter.DefaultExcludedFileNames.Contains(relFileName)
+                || CloudSyncFilter.DefaultExcludedFileNames.Contains(fullFileName))
+                continue;
+
+            long sizeForCheck = ch.Kind == LocalSyncChangeKind.Deleted ? 0 : ch.SizeBytes;
+            if (LocalSyncChangeWatcher.ShouldExcludePath(
+                watchRootDir, ch.FullPath, sizeForCheck, maxFileSizeBytes, extraExcludedDirs, out _, out _))
+                continue;
+
+            kept.Add(ch);
+        }
+
+        if (kept.Count == 0 && !rawBatch.OverflowRescanRecommended)
+            return null;
+
+        return rawBatch with { Changes = kept };
+    }
+
+    internal static long ResolveCasThresholdBytes(CloudSyncConfig config) =>
+        config.CasChunkThresholdBytes <= 0
+            ? CloudSyncConfig.DefaultCasChunkThresholdBytes
+            : Math.Clamp(config.CasChunkThresholdBytes, CloudSyncConfig.MinCasChunkThresholdBytes, CloudSyncConfig.MaxCasChunkThresholdBytes);
+
+    internal static string ComputeCasRecipeId(string logicalRelPath)
+    {
+        var norm = NormalizeAssetRelPath(logicalRelPath).ToLowerInvariant();
+        return CloudSyncCrypto.ComputeSha256Hex(AtomicIo.Utf8NoBom.GetBytes("cas-recipe-v1:" + norm))[..32];
+    }
+
+    private static string NormalizeAssetRelPath(string? relPath)
+    {
+        if (string.IsNullOrWhiteSpace(relPath)) return string.Empty;
+        var norm = relPath.Replace('\\', '/').Trim().Trim('/');
+        if (string.IsNullOrWhiteSpace(norm) || Path.IsPathRooted(norm)) return string.Empty;
+        var segments = norm.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return string.Empty;
+        foreach (var seg in segments)
+        {
+            if (seg == "." || seg == "..")
+                return string.Empty;
+        }
+        return string.Join('/', segments);
+    }
+
+    private static bool IsAgentManagedSyncPath(string relPath)
+    {
+        var norm = (relPath ?? string.Empty).Replace('\\', '/').TrimStart('/');
+        return norm.StartsWith("accounts/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("skills/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("mcp/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("memory/native/", StringComparison.OrdinalIgnoreCase)
+            || norm.StartsWith("rules-hooks/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPathExcludedForAssetSync(
+        string normRelPath,
+        string? category,
+        IReadOnlySet<string>? extraExcludedDirs,
+        out string reason)
+    {
+        reason = string.Empty;
+        var segments = normRelPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            reason = "空相对路径";
+            return true;
+        }
+
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (CloudSyncFilter.ShouldExcludeDirectory(segments[i], extraExcludedDirs))
+            {
+                reason = $"位于排除目录 ({segments[i]})";
+                return true;
+            }
+        }
+
+        var fileName = segments[^1];
+        if (CloudSyncFilter.DefaultExcludedFileNames.Contains(fileName))
+        {
+            reason = $"已过滤本机校准/设备私有文件 ({fileName})";
+            return true;
+        }
+
+        bool isSkillArchive = string.Equals(category, "skill", StringComparison.OrdinalIgnoreCase)
+            || (normRelPath.StartsWith("skills/", StringComparison.OrdinalIgnoreCase)
+                && fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+        if (!isSkillArchive && CloudSyncFilter.ShouldExcludeFile(fileName, 0, long.MaxValue, out reason))
+            return true;
+
+        return false;
+    }
+
+    private static byte[] ResolveOrCreateVaultCasDek(
+        Dictionary<string, CloudSyncFileEntry> remoteMap,
+        byte[] kek,
+        string? preferredRelPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(preferredRelPath)
+            && remoteMap.TryGetValue(preferredRelPath, out var preferred)
+            && preferred.IsCasChunked
+            && preferred.Encrypted
+            && preferred.WrappedDek is not null
+            && CloudSyncCrypto.TryUnwrapDek(preferred.WrappedDek, kek, preferred.RelPath, out var existingPreferredDek, out _))
+        {
+            return existingPreferredDek;
+        }
+
+        foreach (var candidate in remoteMap.Values)
+        {
+            if (!candidate.IsCasChunked || !candidate.Encrypted || candidate.WrappedDek is null || string.IsNullOrWhiteSpace(candidate.RelPath))
+                continue;
+            if (CloudSyncCrypto.TryUnwrapDek(candidate.WrappedDek, kek, candidate.RelPath, out var sharedDek, out _))
+                return sharedDek;
+        }
+
+        var fresh = new byte[CloudSyncCrypto.KeySizeBytes];
+        RandomNumberGenerator.Fill(fresh);
+        return fresh;
+    }
+
+    private static async Task<(bool Ok, byte[]? Bytes, bool NeedsPassphraseUnlock, string Error)> TryDownloadCasAssetBytesAsync(
+        ICloudStorageProvider storage,
+        CloudSyncFileEntry remote,
+        string logicalRelPath,
+        byte[]? encryptionKey,
+        string? appDataOverride,
+        CancellationToken ct)
+    {
+        var recipeRelPath = !string.IsNullOrWhiteSpace(remote.CasRecipeRelPath)
+            ? remote.CasRecipeRelPath
+            : remote.StorageRelPath;
+        if (string.IsNullOrWhiteSpace(recipeRelPath))
+            return (false, null, false, "CAS 清单条目缺少配方路径（CasRecipeRelPath）。");
+
+        var recipeBytes = await storage.DownloadByRelPathAsync(recipeRelPath, remote.DriveFileId, ct).ConfigureAwait(false);
+        if (recipeBytes is null || recipeBytes.Length == 0)
+            return (false, null, false, $"远端 CAS 配方缺失：{recipeRelPath}");
+
+        CasFileRecipe recipe;
+        try
+        {
+            recipe = CasFileRecipe.FromJson(AtomicIo.Utf8NoBom.GetString(recipeBytes));
+        }
+        catch (Exception ex)
+        {
+            return (false, null, false, $"解析 CAS 配方失败：{ex.Message}");
+        }
+
+        byte[]? entryCasDek = null;
+        try
+        {
+            bool needsDecrypt = remote.Encrypted || recipe.Encrypted;
+            if (needsDecrypt)
+            {
+                if (encryptionKey is null)
+                    return (false, null, true, "该 CAS 资产已端到端加密，需要主密码解锁才能解密。");
+                if (remote.WrappedDek is null)
+                    return (false, null, false, "加密 CAS 条目缺少 WrappedDek 密钥封装。");
+                if (!CloudSyncCrypto.TryUnwrapDek(remote.WrappedDek, encryptionKey, logicalRelPath, out entryCasDek, out var unwrapErr))
+                    return (false, null, true, $"无法解包 CAS 资产密钥：{unwrapErr}");
+            }
+
+            using var dlStore = new CasChunkStore(storage, new CasStoreOptions
+            {
+                RootPrefix = CasRootPrefix,
+                EncryptionKey = entryCasDek,
+                LocalIndexPath = CloudSyncPaths.GetCasIndexPath(appDataOverride)
+            });
+            var plainBytes = await dlStore.DownloadBytesAsync(recipe, ct).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(remote.Sha256))
+            {
+                var actualSha = CloudSyncCrypto.ComputeSha256Hex(plainBytes);
+                if (!string.Equals(actualSha, remote.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return (false, null, false, $"CAS 重组文件 SHA-256 校验失败（期望 {remote.Sha256}，实际 {actualSha}）。");
+            }
+
+            return (true, plainBytes, false, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            return (false, null, false, ex.Message);
+        }
+        finally
+        {
+            if (entryCasDek is not null) CryptographicOperations.ZeroMemory(entryCasDek);
         }
     }
 
@@ -2049,7 +3102,9 @@ internal static class CloudSyncEngine
         StorageRelPath = src.StorageRelPath,
         EncryptedRelPath = src.EncryptedRelPath,
         WrappedDek = src.WrappedDek?.Clone(),
-        Deleted = src.Deleted
+        Deleted = src.Deleted,
+        IsCasChunked = src.IsCasChunked,
+        CasRecipeRelPath = src.CasRecipeRelPath
     };
 
     private static string GuessMimeType(string relPath, bool encrypted)

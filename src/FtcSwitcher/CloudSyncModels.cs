@@ -18,6 +18,8 @@ internal static class CloudSyncPaths
     public static string GetSnapshotsRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "snapshots");
     public static string GetMigrationBackupRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "migration-backups");
     public static string GetConflictRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "conflicts");
+    public static string GetCasIndexPath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "cas-index.json");
+    public static string GetDeltaCursorPath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "delta-cursor.json");
 }
 
 internal sealed class CloudSyncOAuthClientConfig
@@ -118,6 +120,10 @@ internal sealed class S3CompatibleSyncConfig
 
 internal sealed class CloudSyncConfig
 {
+    public const long DefaultCasChunkThresholdBytes = 512L * 1024L;
+    public const long MinCasChunkThresholdBytes = 16L * 1024L;
+    public const long MaxCasChunkThresholdBytes = 64L * 1024L * 1024L;
+
     public int Version { get; set; } = 1;
     public string DeviceId { get; set; } = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}";
     public string DeviceLabel { get; set; } = Environment.MachineName;
@@ -126,6 +132,11 @@ internal sealed class CloudSyncConfig
     public int PeriodicSyncMinutes { get; set; } = 30;
     public int MaxSingleFileMb { get; set; } = 5;
     public int MaxSnapshotsToKeep { get; set; } = 20;
+
+    // SR-2 CAS large-asset chunking & S-04 debounced auto-watch
+    public bool EnableCasChunkingForLargeAssets { get; set; } = true;
+    public long CasChunkThresholdBytes { get; set; } = DefaultCasChunkThresholdBytes;
+    public bool EnableDebouncedAutoWatch { get; set; } = false;
 
     // Asset category toggles
     public bool SyncPersonalMemory { get; set; } = true;
@@ -193,6 +204,9 @@ internal sealed class CloudSyncConfig
             cfg.MaxSingleFileMb = Math.Clamp(cfg.MaxSingleFileMb <= 0 ? 5 : cfg.MaxSingleFileMb, 1, 50);
             cfg.StartupDelaySeconds = Math.Clamp(cfg.StartupDelaySeconds < 0 ? 5 : cfg.StartupDelaySeconds, 1, 60);
             cfg.MaxSnapshotsToKeep = Math.Clamp(cfg.MaxSnapshotsToKeep <= 0 ? 20 : cfg.MaxSnapshotsToKeep, 5, 100);
+            cfg.CasChunkThresholdBytes = cfg.CasChunkThresholdBytes <= 0
+                ? DefaultCasChunkThresholdBytes
+                : Math.Clamp(cfg.CasChunkThresholdBytes, MinCasChunkThresholdBytes, MaxCasChunkThresholdBytes);
             if (string.IsNullOrWhiteSpace(cfg.DeviceId))
                 cfg.DeviceId = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}";
             return cfg;
@@ -297,6 +311,12 @@ internal sealed class CloudSyncFileEntry
     public string? EncryptedRelPath { get; set; }
     public WrappedDekInfo? WrappedDek { get; set; }
     public bool Deleted { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCasChunked { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CasRecipeRelPath { get; set; }
 }
 
 internal sealed class CloudSyncManifest
@@ -348,6 +368,39 @@ internal sealed class CloudSyncBaselineState
 internal sealed record CloudSyncSkippedFile(string AgentId, string SkillName, string RelPath, long SizeBytes, string Reason);
 
 internal sealed record CloudSyncChangeItem(string RelPath, string Action, string Detail);
+
+internal sealed record CloudSyncCasUploadResult(
+    bool Success,
+    string Message,
+    bool UsedCasChunking,
+    string RelPath,
+    string? CasRecipeRelPath,
+    string? Sha256,
+    long RawBytes,
+    int TotalChunks,
+    int UploadedChunks,
+    int DeduplicatedChunks,
+    long UploadedRawBytes,
+    long UploadedStoredBytes,
+    bool BlockedSensitive = false,
+    bool ExcludedByFilter = false,
+    bool ManifestConflict = false,
+    string? ConflictSnapshotPath = null,
+    bool Encrypted = false)
+{
+    public double UploadedRawRatio => RawBytes == 0 ? 0.0 : (double)UploadedRawBytes / RawBytes;
+    public double UploadedStoredRatio => RawBytes == 0 ? 0.0 : (double)UploadedStoredBytes / RawBytes;
+}
+
+internal sealed record CloudSyncCasDownloadResult(
+    bool Success,
+    string Message,
+    bool UsedCasChunking,
+    string RelPath,
+    byte[]? Bytes,
+    string? CasRecipeRelPath,
+    bool NeedsPassphraseUnlock = false,
+    bool ExcludedByFilter = false);
 
 internal sealed class CloudSyncSnapshotFileRecord
 {

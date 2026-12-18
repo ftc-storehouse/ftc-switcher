@@ -57,6 +57,7 @@ internal static class TestProgram
         if (args is ["--test-p0"]) return P0FoundationTests.RunCli();
         if (args is ["--test-governor-signals"]) return GovernorAndSignalsTests.RunCli();
         if (args is ["--test-sync-sr0"]) return CloudSyncSr0Tests.RunCli();
+        if (args is ["--test-sync-crdt-wire"]) return SyncCrdtWiringTests.RunCli();
         if (args is ["--test-stage-host"]) return StageHostContractTests.RunCli();
         if (args is ["--test-stage-dawn"]) return StageDawnPerformanceTests.RunCli();
         if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
