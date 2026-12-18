@@ -71,6 +71,7 @@ internal static class TestProgram
         if (args is ["--test-agent-acp"]) return AgentAcpAdapterTests.RunCli();
         if (args is ["--test-watch-draft"]) return WatchAndDraftTests.RunCli();
         if (args is ["--test-voice-p5"]) return VoicePipelineTests.RunCli();
+        if (args is ["--test-memory-crdt"]) return MemoryCrdtGovTests.RunCli();
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
