@@ -68,6 +68,7 @@ internal static class TestProgram
         if (args is ["--test-forge-core"]) return ForgeCoreTests.RunCli();
         if (args is ["--test-spatial-2d"]) return SpatialAnd2DTests.RunCli();
         if (args is ["--test-retarget-audit"]) return CharacterRetargetTests.RunCli();
+        if (args is ["--test-watch-draft"]) return WatchAndDraftTests.RunCli();
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
