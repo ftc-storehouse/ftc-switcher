@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using FtcSwitcher.True3D;
 
 namespace FtcSwitcher.Tests;
@@ -186,6 +187,153 @@ internal static class P0FoundationTests
         var json = LocalDeviceCalibration.Serialize(gt730);
         var back = LocalDeviceCalibration.Deserialize(json);
         Assert(back is not null && back.CurrentTier == gt730.CurrentTier && back.DisplayRefreshHz == 99, "校准往返失败");
+    }
+
+    /// <summary>
+    /// Runs a 5-round post-stream memory recovery diagnostic (<c>--bench-stream-ram</c>):
+    /// starts <see cref="MobileScreenStreamService"/> for 5s, stops, samples natural fallback at t+1s/t+10s/t+30s
+    /// (WorkingSet, PrivateWorkingSet, PrivateCommit, HandleCount), then applies <c>ProcessMemoryTrimmer.TrimIdleMemory</c>
+    /// and reports whether <c>d3d11.dll</c>/<c>dxgi.dll</c>/<c>mfplat.dll</c> remain resident.
+    /// </summary>
+    public static int RunStreamIdleRamBenchmarkCli()
+    {
+        const int rounds = 5;
+        const int streamSeconds = 5;
+
+        static double ToMb(long bytes) => bytes / (1024.0 * 1024.0);
+
+        static (double WsMb, double PrivWsMb, double PrivCommitMb, int Handles) SampleSelf()
+        {
+            using var proc = Process.GetCurrentProcess();
+            proc.Refresh();
+            double ws = ToMb(proc.WorkingSet64);
+            double privCommit = ToMb(proc.PrivateMemorySize64);
+            int handles = proc.HandleCount;
+            double privWs = TryGetSelfPrivateWorkingSetBytes(out long pws) ? ToMb(pws) : ws;
+            return (ws, privWs, privCommit, handles);
+        }
+
+        static (bool D3d11, bool Dxgi, bool Mfplat) CheckResidentDlls()
+        {
+            bool d3d11 = false, dxgi = false, mfplat = false;
+            using var proc = Process.GetCurrentProcess();
+            foreach (ProcessModule m in proc.Modules)
+            {
+                if (m.ModuleName.Equals("d3d11.dll", StringComparison.OrdinalIgnoreCase)) d3d11 = true;
+                else if (m.ModuleName.Equals("dxgi.dll", StringComparison.OrdinalIgnoreCase)) dxgi = true;
+                else if (m.ModuleName.Equals("mfplat.dll", StringComparison.OrdinalIgnoreCase)) mfplat = true;
+            }
+            return (d3d11, dxgi, mfplat);
+        }
+
+        var baseline = SampleSelf();
+        var baseDlls = CheckResidentDlls();
+        Console.WriteLine($"BASELINE | WS={baseline.WsMb:F2} MiB | PrivWS={baseline.PrivWsMb:F2} MiB | PrivCommit={baseline.PrivCommitMb:F2} MiB | Handles={baseline.Handles} | DLLs(d3d11={baseDlls.D3d11},dxgi={baseDlls.Dxgi},mfplat={baseDlls.Mfplat})");
+        Console.WriteLine("| Round | Frames | Capture / Encoder | t+1s WS / PrivWS / Commit / H | t+10s WS / PrivWS / Commit / H | t+30s WS / PrivWS / Commit / H | Trimmed WS / PrivWS | Resident DLLs |");
+        Console.WriteLine("|---:|---:|---|---|---|---|---|---|");
+        Console.Out.Flush();
+
+        var trimmedWsRounds = new List<double>(rounds);
+        var trimmedPrivWsRounds = new List<double>(rounds);
+        var handleRounds = new List<int>(rounds);
+        (bool D3d11, bool Dxgi, bool Mfplat) lastDlls = default;
+
+        for (int r = 1; r <= rounds; r++)
+        {
+            long frames = 0;
+            string cap = "unknown", enc = "unknown";
+            using (var svc = new MobileScreenStreamService())
+            {
+                svc.FrameEncoded += _ => Interlocked.Increment(ref frames);
+                var (ok, msg) = svc.Start(new ScreenStreamOptions(Mode: "desktop", TargetFps: 30, MaxWidth: 960, BitrateKbps: 2000));
+                if (!ok)
+                {
+                    Console.Error.WriteLine($"Round {r} start failed: {msg}");
+                    return 2;
+                }
+                Thread.Sleep(streamSeconds * 1000);
+                var stats = svc.GetStats();
+                cap = stats.CaptureBackend;
+                enc = stats.EncoderBackend;
+                svc.Stop();
+            }
+
+            Thread.Sleep(1000);
+            var s1 = SampleSelf();
+            Thread.Sleep(9000);
+            var s10 = SampleSelf();
+            Thread.Sleep(20000);
+            var s30 = SampleSelf();
+
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            ProcessMemoryTrimmer.TrimIdleMemory(force: true);
+            var sTrim = SampleSelf();
+            lastDlls = CheckResidentDlls();
+
+            trimmedWsRounds.Add(sTrim.WsMb);
+            trimmedPrivWsRounds.Add(sTrim.PrivWsMb);
+            handleRounds.Add(s30.Handles);
+
+            Console.WriteLine(
+                $"| {r} | {frames} | {cap} / {enc} " +
+                $"| {s1.WsMb:F2} / {s1.PrivWsMb:F2} / {s1.PrivCommitMb:F2} / {s1.Handles} " +
+                $"| {s10.WsMb:F2} / {s10.PrivWsMb:F2} / {s10.PrivCommitMb:F2} / {s10.Handles} " +
+                $"| {s30.WsMb:F2} / {s30.PrivWsMb:F2} / {s30.PrivCommitMb:F2} / {s30.Handles} " +
+                $"| {sTrim.WsMb:F2} / {sTrim.PrivWsMb:F2} " +
+                $"| d3d11={lastDlls.D3d11}, dxgi={lastDlls.Dxgi}, mfplat={lastDlls.Mfplat} |");
+            Console.Out.Flush();
+        }
+
+        double deltaWs = trimmedWsRounds[^1] - trimmedWsRounds[0];
+        double maxTrimWs = trimmedWsRounds.Max();
+        int deltaHandles = handleRounds[^1] - handleRounds[0];
+        string verdict;
+        if (deltaWs > 2.0 || deltaHandles > 40)
+            verdict = $"LEAK_WARNING (deltaTrimWS={deltaWs:+0.00;-0.00} MiB, deltaHandles={deltaHandles:+0;-0})";
+        else if (maxTrimWs < 10.0)
+            verdict = $"PASS_UNDER_10MIB (maxTrimWS={maxTrimWs:F2} MiB, deltaTrimWS={deltaWs:+0.00;-0.00} MiB)";
+        else
+            verdict = $"RESIDENT_NATIVE_DLL_OVER_10MIB (maxTrimWS={maxTrimWs:F2} MiB, deltaTrimWS={deltaWs:+0.00;-0.00} MiB, d3d11={lastDlls.D3d11}, dxgi={lastDlls.Dxgi}, mfplat={lastDlls.Mfplat})";
+
+        Console.WriteLine($"VERDICT: {verdict}");
+        return 0;
+    }
+
+    private static bool TryGetSelfPrivateWorkingSetBytes(out long bytes)
+    {
+        bytes = 0;
+        var ex2 = new PROCESS_MEMORY_COUNTERS_EX2 { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>() };
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), out ex2, ex2.cb) && ex2.PrivateWorkingSetSize > 0)
+        {
+            bytes = (long)ex2.PrivateWorkingSetSize;
+            return true;
+        }
+        return false;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool K32GetProcessMemoryInfo(IntPtr hProcess, out PROCESS_MEMORY_COUNTERS_EX2 ppsmemCounters, uint cb);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+        public UIntPtr PrivateUsage;
+        public UIntPtr PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
     }
 
     internal static string LocateRepoFile(params string[] relativeParts)
