@@ -38,6 +38,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private readonly CompanionStateEngine _companionEngine = new();
     private readonly CompanionEventAggregator _companionEvents = new();
     private readonly True3D.StageQualityGovernor _stageQualityGovernor = new(True3D.StageQualityTier.Balanced);
+    private readonly Companion.MeetingModeController _meetingMode = new();
     private LocalOtlpEventReceiver? _localOtlpReceiver;
     private bool _antiCheatSuppressed;
     private readonly Dictionary<string, string> _lastExternalApprovalTools = new(StringComparer.OrdinalIgnoreCase);
@@ -745,8 +746,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                     var nowUtc = DateTime.UtcNow;
                     var runStateDecision = _stageQualityGovernor.EvaluateRunState(new True3D.StageRunStateInput(
                         HasRecentInteractionOrSkill: cxAct.IsLikelyBusy || agBusy || mobileRunning,
+                        IsMeetingMode: _meetingMode.IsActive,
                         IsAntiCheatActive: antiCheat.IsDetected));
-                    if (antiCheat.ShouldHideAllTopMostWindows)
+                    if (antiCheat.ShouldHideAllTopMostWindows || _meetingMode.IsActive)
                     {
                         if (!_antiCheatSuppressed)
                         {
@@ -866,7 +868,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void ShowCompanionNotification(CompanionNotification note)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible) return;
+        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible || _meetingMode.IsActive) return;
         if (note.BounceOrb)
             _badgeForm.TriggerCompanionBounce(note.FlashHalo ? note.AccentColor : null);
         if (note.State == CompanionLiveState.TaskCompleted)
@@ -2558,6 +2560,25 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     }
 
     internal True3D.StageQualityGovernor StageQualityGovernor => _stageQualityGovernor;
+    internal Companion.MeetingModeController MeetingMode => _meetingMode;
+
+    internal Companion.MeetingExitSummary? SetMeetingMode(bool active, string? reason = null)
+    {
+        if (active)
+        {
+            _meetingMode.Enter(reason);
+            True3D.PerformanceStage.Stop();
+            True3D.DesktopVfxStage.AbortActiveStage();
+            _companionBubble?.Hide();
+            _badgeForm.Hide();
+            return null;
+        }
+
+        var summary = _meetingMode.Exit();
+        if (!_antiCheatSuppressed)
+            TrackHostWindow();
+        return summary;
+    }
 
     internal bool SetLocalOtlpReceiverEnabled(bool enabled, out string message, int port = LocalOtlpEventReceiver.DefaultPort)
     {
