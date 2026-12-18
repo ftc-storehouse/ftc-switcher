@@ -25,6 +25,7 @@ internal static class P0FoundationTests
     {
         TestNoCrossProcessMemoryInjectionInSource();
         TestStartupDefaultsToNonElevatedAndSafeDisable();
+        TestDxgiAdapterSelectionRules();
     }
 
     internal static void TestNoCrossProcessMemoryInjectionInSource()
@@ -69,6 +70,31 @@ internal static class P0FoundationTests
         // Verify CloudSyncForm explicit elevated toggle still exists
         var cloudSrc = File.ReadAllText(LocateRepoFile("src", "FtcSwitcher", "CloudSyncForm.cs"));
         Assert(cloudSrc.Contains("HandleElevatedStartupToggle", StringComparison.Ordinal), "显式管理员自启入口应保留");
+    }
+
+    internal static void TestDxgiAdapterSelectionRules()
+    {
+        var full = new Rectangle(0, 0, 1920, 1080);
+        var side = new Rectangle(1920, 0, 1920, 1080);
+        var adapters = new[]
+        {
+            new DxgiAdapterInfo(0, "OrayIddDriver Device", 0, 0, 0, false, 1, [new(0, "DISPLAY1", side, true)]),
+            new DxgiAdapterInfo(1, "GameViewer Virtual Display Adapter", 0, 0, 0, false, 2, []),
+            new DxgiAdapterInfo(2, "NVIDIA GeForce GT 730", 0x10DE, 0x1287, 4UL << 30, false, 3, [new(0, "DISPLAY2", full, true)]),
+            new DxgiAdapterInfo(3, "Microsoft Basic Render Driver", 0x1414, 0x008C, 0, true, 4, [])
+        };
+        var render = DxgiAdapterSelector.SelectRenderAdapter(adapters);
+        Assert(render.AdapterIndex == 2 && !render.IsVirtualOnly && !render.IsSoftwareFallback, $"应选中 GT 730，实际 {render}");
+
+        // Capture must follow target monitor's owning adapter, NOT fastest GPU
+        var capSide = DxgiAdapterSelector.SelectCaptureTarget(adapters, side);
+        Assert(capSide is { AdapterIndex: 0, OutputIndex: 0 }, $"副屏抓屏应匹配适配器 0，实际 {capSide}");
+        Assert(DxgiAdapterSelector.SelectCaptureTarget(adapters, new Rectangle(-9999, 0, 100, 100)) is null, "无交集屏应返回 null");
+
+        // Review Focus #1: remote session with only virtual adapter
+        var remoteOnly = new[] { adapters[0], adapters[3] };
+        var remoteRender = DxgiAdapterSelector.SelectRenderAdapter(remoteOnly);
+        Assert(remoteRender.AdapterIndex == 0 && remoteRender.IsVirtualOnly, $"远程唯一虚拟屏应选中并标 IsVirtualOnly，实际 {remoteRender}");
     }
 
     internal static string LocateRepoFile(params string[] relativeParts)

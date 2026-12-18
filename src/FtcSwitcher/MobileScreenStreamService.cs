@@ -592,33 +592,31 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
 
         public string BackendName => "DXGI Desktop Duplication (GPU)";
 
-        public DxgiDesktopDuplicationCapturer()
+        public DxgiDesktopDuplicationCapturer(Rectangle? targetBounds = null)
         {
-            uint[] levels = [0xb100, 0xb000, 0xa100, 0xa000];
-            int hr;
-            fixed (uint* pLevels = levels)
-            {
-                hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x20 /*BGRA_SUPPORT*/,
-                    pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out _device, out _, out _context);
-            }
-            if (hr < 0 || _device == IntPtr.Zero) throw new COMException("D3D11CreateDevice failed", hr);
+            var bounds = targetBounds
+                ?? Screen.PrimaryScreen?.Bounds
+                ?? new Rectangle(0, 0, Math.Max(1, GetSystemMetrics(0)), Math.Max(1, GetSystemMetrics(1)));
 
-            IntPtr dxgiDevice = IntPtr.Zero, adapter = IntPtr.Zero, output = IntPtr.Zero, output1 = IntPtr.Zero;
+            IntPtr adapter = IntPtr.Zero, output1 = IntPtr.Zero;
             try
             {
-                hr = ComQueryInterface(_device, IID_IDXGIDevice, out dxgiDevice);
-                if (hr < 0) throw new COMException("QI IDXGIDevice", hr);
+                if (!True3D.DxgiAdapterSelector.TryOpenCaptureOutput(bounds, out adapter, out output1, out _)
+                    || adapter == IntPtr.Zero
+                    || output1 == IntPtr.Zero)
+                {
+                    throw new COMException("No matching DXGI capture output for target screen bounds");
+                }
 
-                // IDXGIDevice::GetAdapter (vtable index 7)
-                hr = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(void***)dxgiDevice)[7])(dxgiDevice, &adapter);
-                if (hr < 0) throw new COMException("GetAdapter", hr);
-
-                // IDXGIAdapter::EnumOutputs (vtable index 7)
-                hr = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(void***)adapter)[7])(adapter, 0, &output);
-                if (hr < 0) throw new COMException("EnumOutputs", hr);
-
-                hr = ComQueryInterface(output, IID_IDXGIOutput1, out output1);
-                if (hr < 0) throw new COMException("QI IDXGIOutput1", hr);
+                uint[] levels = [0xb100, 0xb000, 0xa100, 0xa000];
+                int hr;
+                fixed (uint* pLevels = levels)
+                {
+                    // D3D11 spec: DriverType MUST be D3D_DRIVER_TYPE_UNKNOWN (0) when passing non-null pAdapter.
+                    hr = D3D11CreateDevice(adapter, 0 /*UNKNOWN*/, IntPtr.Zero, 0x20 /*BGRA_SUPPORT*/,
+                        pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out _device, out _, out _context);
+                }
+                if (hr < 0 || _device == IntPtr.Zero) throw new COMException("D3D11CreateDevice on capture adapter failed", hr);
 
                 // IDXGIOutput1::DuplicateOutput (vtable index 22)
                 IntPtr duplTmp = IntPtr.Zero;
@@ -661,9 +659,7 @@ internal sealed unsafe class MobileScreenStreamService : IDisposable
             finally
             {
                 ComRelease(output1);
-                ComRelease(output);
                 ComRelease(adapter);
-                ComRelease(dxgiDevice);
             }
         }
 

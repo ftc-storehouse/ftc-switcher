@@ -144,9 +144,9 @@ internal static unsafe class DesktopScreenGrabber
         int w = Math.Max(64, monitorBounds.Width);
         int h = Math.Max(64, monitorBounds.Height);
 
-        // Fast Path A: True zero-copy GPU DXGI Desktop Duplication (primary monitor when bounds == 0,0)
-        if (dxgiDevice != IntPtr.Zero && monitorBounds.Left == 0 && monitorBounds.Top == 0
-            && TryCaptureViaDxgiDuplication(device, ctx, dxgiDevice, w, h, out texOut, out srvOut))
+        // Fast Path A: True zero-copy GPU DXGI Desktop Duplication matched strictly to target monitorBounds
+        if (dxgiDevice != IntPtr.Zero
+            && TryCaptureViaDxgiDuplication(device, ctx, dxgiDevice, monitorBounds, w, h, out texOut, out srvOut))
         {
             return true;
         }
@@ -209,7 +209,7 @@ internal static unsafe class DesktopScreenGrabber
     }
 
     private static bool TryCaptureViaDxgiDuplication(
-        IntPtr device, IntPtr ctx, IntPtr dxgiDevice, int expectedW, int expectedH,
+        IntPtr device, IntPtr ctx, IntPtr dxgiDevice, Rectangle monitorBounds, int expectedW, int expectedH,
         out IntPtr texOut, out IntPtr srvOut)
     {
         texOut = IntPtr.Zero;
@@ -218,8 +218,18 @@ internal static unsafe class DesktopScreenGrabber
         bool frameAcquired = false;
         try
         {
+            var adapters = DxgiAdapterSelector.EnumerateAdapters();
+            var target = DxgiAdapterSelector.SelectCaptureTarget(adapters, monitorBounds);
+            if (target is null) return false;
+
             if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(void***)dxgiDevice)[7])(dxgiDevice, &adapter) < 0 || adapter == IntPtr.Zero) return false;
-            if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(void***)adapter)[7])(adapter, 0, &output) < 0 || output == IntPtr.Zero) return false;
+            if (!DxgiAdapterSelector.TryGetAdapterLuid(adapter, out long devLuid)) return false;
+
+            // Never capture across mismatched GPUs; fall back cleanly to GDI instead of grabbing another display
+            var targetAdapter = adapters[target.Value.AdapterIndex];
+            if (targetAdapter.Luid != devLuid) return false;
+
+            if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(void***)adapter)[7])(adapter, (uint)target.Value.OutputIndex, &output) < 0 || output == IntPtr.Zero) return false;
             if (D3D11Native.QueryInterface(output, IID_IDXGIOutput1, out output1) < 0 || output1 == IntPtr.Zero) return false;
             if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(void***)output1)[22])(output1, device, &dupl) < 0 || dupl == IntPtr.Zero) return false;
 
