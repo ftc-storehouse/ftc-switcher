@@ -177,7 +177,7 @@ object QrPayloadParser {
 
 data class VideoFramePacket(
     val flags: Int,
-    val codec: Int, // 1 = H.264 Annex-B, 2 = JPEG fallback
+    val codec: Int, // 1 = H.264 Annex-B, 2 = JPEG fallback, 3 = HEVC Annex-B, 4 = AV1 OBU
     val targetFps: Int,
     val width: Int,
     val height: Int,
@@ -187,12 +187,119 @@ data class VideoFramePacket(
 ) {
     val isKeyFrame: Boolean get() = (flags and 0x01) != 0
     val isPrivacyWindow: Boolean get() = (flags and 0x02) != 0
+    val codecName: String get() = VideoFrameParser.codecDisplayName(codec)
+    val mimeType: String? get() = VideoFrameParser.codecMimeType(codec)
+    val isHardwareVideoCodec: Boolean get() = VideoFrameParser.isHardwareVideoCodec(codec)
+    val hasKeyFrameHeader: Boolean get() = isKeyFrame || VideoFrameParser.containsKeyFrameHeader(codec, payload)
 }
 
 object VideoFrameParser {
     const val HEADER_SIZE = 24
     const val CODEC_H264 = 1
     const val CODEC_JPEG = 2
+    const val CODEC_HEVC = 3
+    const val CODEC_AV1 = 4
+
+    const val MIME_H264 = "video/avc"
+    const val MIME_HEVC = "video/hevc"
+    const val MIME_AV1 = "video/av01"
+
+    fun codecDisplayName(codec: Int): String = when (codec) {
+        CODEC_H264 -> "H.264"
+        CODEC_JPEG -> "JPEG"
+        CODEC_HEVC -> "HEVC"
+        CODEC_AV1 -> "AV1"
+        else -> "Codec#$codec"
+    }
+
+    fun codecMimeType(codec: Int): String? = when (codec) {
+        CODEC_H264 -> MIME_H264
+        CODEC_HEVC -> MIME_HEVC
+        CODEC_AV1 -> MIME_AV1
+        else -> null
+    }
+
+    fun isHardwareVideoCodec(codec: Int): Boolean =
+        codec == CODEC_H264 || codec == CODEC_HEVC || codec == CODEC_AV1
+
+    fun containsKeyFrameHeader(codec: Int, data: ByteArray): Boolean = when (codec) {
+        CODEC_H264 -> containsH264KeyOrSps(data)
+        CODEC_HEVC -> containsHevcKeyOrParamSet(data)
+        CODEC_AV1 -> containsAv1SequenceHeader(data)
+        CODEC_JPEG -> data.isNotEmpty()
+        else -> false
+    }
+
+    fun containsH264KeyOrSps(data: ByteArray): Boolean {
+        if (data.size < 4) return false
+        for (i in 0..data.size - 4) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+                val nalIdx = when {
+                    data[i + 2].toInt() == 1 -> i + 3
+                    i + 4 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 -> i + 4
+                    else -> -1
+                }
+                if (nalIdx in data.indices) {
+                    val nalType = data[nalIdx].toInt() and 0x1F
+                    if (nalType == 5 || nalType == 7) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun containsHevcKeyOrParamSet(data: ByteArray): Boolean {
+        if (data.size < 4) return false
+        for (i in 0..data.size - 4) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
+                val nalIdx = when {
+                    data[i + 2].toInt() == 1 -> i + 3
+                    i + 4 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1 -> i + 4
+                    else -> -1
+                }
+                if (nalIdx in data.indices) {
+                    val nalType = (data[nalIdx].toInt() ushr 1) and 0x3F
+                    // IDR_W_RADL(19), IDR_N_LP(20), CRA_NUT(21), VPS(32), SPS(33)
+                    if (nalType == 19 || nalType == 20 || nalType == 21 || nalType == 32 || nalType == 33) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    fun containsAv1SequenceHeader(data: ByteArray): Boolean {
+        var pos = 0
+        while (pos < data.size) {
+            val hdr = data[pos++].toInt() and 0xFF
+            if ((hdr and 0x80) != 0) break // obu_forbidden_bit must be 0
+            val obuType = (hdr ushr 3) and 0x0F
+            if (obuType == 1) return true // OBU_SEQUENCE_HEADER
+            val hasExt = (hdr and 0x04) != 0
+            val hasSize = (hdr and 0x02) != 0
+            if (hasExt) {
+                if (pos >= data.size) break
+                pos++
+            }
+            if (!hasSize) break
+            var size = 0L
+            var shift = 0
+            var valid = false
+            while (pos < data.size && shift <= 56) {
+                val b = data[pos++].toInt() and 0xFF
+                size = size or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) {
+                    valid = true
+                    break
+                }
+                shift += 7
+            }
+            if (!valid || size < 0L || size > (data.size - pos).toLong()) break
+            pos += size.toInt()
+        }
+        return false
+    }
 
     fun parse(raw: ByteArray): VideoFramePacket? {
         if (raw.size <= HEADER_SIZE) return null
@@ -642,3 +749,189 @@ data class SseAgentSessionPayload(
     val sessionId: String = "",
     val session: AgentSessionSummary? = null
 )
+
+// ==================== SR-2 / SR-3 Protocol Models ====================
+
+@Serializable
+data class PtySnapshotPayload(
+    val success: Boolean = false,
+    val ptyId: String = "",
+    val ansiFrame: String = "",
+    val stateEpoch: Long = 0L,
+    val cols: Int = 0,
+    val rows: Int = 0,
+    val message: String? = null
+)
+
+@Serializable
+data class AuthScopeEntry(
+    val scope: String = "",
+    val issuerKeyId: String = "",
+    val publicKeyBase64: String = "",
+    val allowedCapabilities: Long = 0L,
+    val allowedCapabilitiesText: String = "",
+    val minValidRevocationEpoch: Long = 1L,
+    val revokedTokenCount: Int = 0
+)
+
+@Serializable
+data class RevokedAuthTokenEntry(
+    val tokenId: String = "",
+    val scope: String = "",
+    val revokedAtEpoch: Long = 0L,
+    val revokedAtUnixSec: Long = 0L,
+    val reason: String = ""
+)
+
+@Serializable
+data class AuthScopesListPayload(
+    val success: Boolean = false,
+    val revocationEpoch: Long = 0L,
+    val rollbackDetectedOnLoad: Boolean = false,
+    val scopes: List<AuthScopeEntry> = emptyList(),
+    val revokedTokens: List<RevokedAuthTokenEntry> = emptyList(),
+    val message: String? = null
+)
+
+@Serializable
+data class ScopedAuthTokenInfo(
+    val version: Int = 1,
+    val tokenId: String = "",
+    val scope: String = "",
+    val issuerKeyId: String = "",
+    val subjectPublicKeyBase64: String = "",
+    val subjectLabel: String = "",
+    val capabilities: Long = 0L,
+    val issuedAtUnixSec: Long = 0L,
+    val expiresAtUnixSec: Long = 0L,
+    val issuedRevocationEpoch: Long = 0L,
+    val signatureBase64: String = ""
+)
+
+@Serializable
+data class AuthScopeIssuedPayload(
+    val success: Boolean = false,
+    val scope: String = "",
+    val revocationEpoch: Long = 0L,
+    val token: ScopedAuthTokenInfo? = null,
+    val error: String? = null,
+    val message: String = ""
+)
+
+@Serializable
+data class AuthScopeRevokedPayload(
+    val success: Boolean = false,
+    val scope: String = "",
+    val tokenId: String? = null,
+    val revokeAll: Boolean = false,
+    val revocationEpoch: Long = 0L,
+    val minValidRevocationEpoch: Long = 0L,
+    val error: String? = null,
+    val message: String = ""
+)
+
+@Serializable
+data class DetectedVirtualDisplayDriverInfo(
+    val kind: String = "",
+    val displayName: String = "",
+    val adapterDescription: String? = null,
+    val adapterIndex: Int = 0,
+    val priority: Int = 0
+)
+
+@Serializable
+data class VirtualDisplayDriverInfo(
+    val status: String = "NotInstalled",
+    val kind: String = "None",
+    val driverName: String = "",
+    val adapterDescription: String? = null,
+    val detectedCount: Int = 0,
+    val detectedDrivers: List<DetectedVirtualDisplayDriverInfo> = emptyList(),
+    val requiresManualInstall: Boolean = false,
+    val installGuidance: String? = null,
+    val message: String = ""
+)
+
+@Serializable
+data class VirtualDisplaySessionInfo(
+    val state: String = "Inactive",
+    val isActive: Boolean = false,
+    val sessionId: String? = null,
+    val virtualDisplayId: String? = null,
+    val physicalDisplaysBlanked: Boolean = false,
+    val migratedWindowCount: Int = 0
+)
+
+@Serializable
+data class PrivacyBannerInfo(
+    val isVisible: Boolean = false,
+    val canDismiss: Boolean = false,
+    val systemNoticeRequired: Boolean = false,
+    val sessionId: String = "",
+    val clientLabel: String = "",
+    val connectionStatus: String = "Disconnected",
+    val physicalDisplaysBlanked: Boolean = false,
+    val migratedWindowCount: Int = 0,
+    val virtualDisplayId: String? = null,
+    val driverName: String = "",
+    val emergencyRestoreHotkeyHint: String = "",
+    val disconnectCommandId: String = "",
+    val emergencyRestoreCommandId: String = "",
+    val statusMessage: String = "",
+    val updatedAtUtc: String = ""
+)
+
+@Serializable
+data class VirtualDisplayStatusPayload(
+    val success: Boolean = false,
+    val driver: VirtualDisplayDriverInfo = VirtualDisplayDriverInfo(),
+    val session: VirtualDisplaySessionInfo = VirtualDisplaySessionInfo(),
+    val banner: PrivacyBannerInfo = PrivacyBannerInfo()
+) {
+    val isPrivacyActive: Boolean
+        get() = session.isActive || session.physicalDisplaysBlanked || banner.isVisible || banner.physicalDisplaysBlanked
+}
+
+@Serializable
+data class VirtualDisplayEmergencyRestorePayload(
+    val success: Boolean = false,
+    val reason: String = "",
+    val sessionId: String? = null,
+    val virtualDisplayId: String? = null,
+    val physicalDisplaysWereBlanked: Boolean = false,
+    val physicalDisplaysRestored: Boolean = false,
+    val totalWindowsInLedger: Int = 0,
+    val restoredWindowCount: Int = 0,
+    val failedWindowCount: Int = 0,
+    val virtualDisplayDestroyed: Boolean = false,
+    val isFullyClean: Boolean = false,
+    val errors: List<String> = emptyList(),
+    val message: String = "",
+    val banner: PrivacyBannerInfo = PrivacyBannerInfo()
+)
+
+@Serializable
+data class StreamTransportStatusPayload(
+    val success: Boolean = false,
+    val nodeId: String = "",
+    val shortNodeId: String = "",
+    val nodeFingerprint: String = "",
+    val hostFingerprint: String = "",
+    val transportMode: String = "WebSocketFallback",
+    val sidecarState: String = "FallbackWebSocket",
+    val isWebSocketFallback: Boolean = true,
+    val sidecarDeployed: Boolean = false,
+    val sidecarPid: Int? = null,
+    val isDeElevated: Boolean = false,
+    val isJobAssigned: Boolean = false,
+    val isStreaming: Boolean = false,
+    val wsPath: String = "/ws",
+    val message: String = ""
+) {
+    val transportDisplayLabel: String
+        get() = when (transportMode.lowercase()) {
+            "irohquicdirect" -> "Iroh QUIC"
+            "irohderprelay" -> "Iroh DERP"
+            else -> "WS 兜底"
+        }
+}

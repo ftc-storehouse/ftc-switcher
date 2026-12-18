@@ -24,12 +24,14 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ftcswitcher.remote.data.PendingApprovalItem
 import com.ftcswitcher.remote.data.PtySessionSummary
 import com.ftcswitcher.remote.terminal.AnsiLine
+import com.ftcswitcher.remote.terminal.PredictionStatus
 import com.ftcswitcher.remote.ui.components.BadgeTone
 import com.ftcswitcher.remote.ui.components.FtcBadge
 import com.ftcswitcher.remote.ui.components.SmallActionButton
@@ -44,6 +46,10 @@ fun TerminalScreen(
     pendingApprovals: List<PendingApprovalItem>,
     wsConnected: Boolean,
     voiceState: VoiceUiState,
+    stateEpoch: Long = 0L,
+    predictedEcho: String = "",
+    predictionStatus: PredictionStatus = PredictionStatus.ACTIVE,
+    onRequestSnapshot: () -> Unit = {},
     onOpenNewPty: () -> Unit,
     onSelectPty: (String) -> Unit,
     onClosePty: (String) -> Unit,
@@ -115,6 +121,34 @@ fun TerminalScreen(
             SmallActionButton("👁 实景直控", FtcColors.Ag, onClick = onOpenLiveDesktop)
         }
 
+        // SR-3 Terminal Snapshot Epoch + Mosh Local Echo Prediction Status Bar
+        if (activePtyId != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FtcColors.Card)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FtcBadge(text = "Epoch #$stateEpoch", tone = BadgeTone.FAST)
+                val (echoLabel, echoTone) = when {
+                    predictionStatus == PredictionStatus.PASSWORD_SUPPRESSED -> "🔒 密码行 · 预测已暂停" to BadgeTone.WARN
+                    predictionStatus == PredictionStatus.DISABLED -> "预测回显已关" to BadgeTone.NEUTRAL
+                    predictedEcho.isNotEmpty() -> "⚡ 预测回显 (+${predictedEcho.length})" to BadgeTone.RUN
+                    else -> "⚡ 本地预测回显就绪" to BadgeTone.OK
+                }
+                FtcBadge(text = echoLabel, tone = echoTone)
+                SmallActionButton(
+                    text = "↻ 刷新快照",
+                    color = FtcColors.Fast,
+                    enabled = wsConnected,
+                    onClick = onRequestSnapshot
+                )
+            }
+        }
+
         // Inline approval banner when ConPTY detects interactive [y/N] confirmation
         pendingApprovals.firstOrNull()?.let { apr ->
             Row(
@@ -166,20 +200,34 @@ fun TerminalScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
-                        itemsIndexed(terminalLines) { _, line ->
-                            val annotated = remember(line) {
+                        itemsIndexed(terminalLines) { index, line ->
+                            val isLastLine = index == terminalLines.lastIndex
+                            val overlayEcho = if (isLastLine && predictionStatus == PredictionStatus.ACTIVE) predictedEcho else ""
+                            val annotated = remember(line, overlayEcho) {
                                 buildAnnotatedString {
-                                    if (line.spans.isEmpty()) {
+                                    if (line.spans.isEmpty() && overlayEcho.isEmpty()) {
                                         append(" ")
                                     } else {
                                         for (span in line.spans) {
+                                            val bgArgb = span.effectiveBgColorArgb()
                                             withStyle(
                                                 SpanStyle(
-                                                    color = span.fgColorArgb?.let { Color(it) } ?: Color(0xFFE2E8F0),
+                                                    color = Color(span.effectiveFgColorArgb()),
+                                                    background = bgArgb?.let { Color(it) } ?: Color.Unspecified,
                                                     fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal
                                                 )
                                             ) {
                                                 append(span.text)
+                                            }
+                                        }
+                                        if (overlayEcho.isNotEmpty()) {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = Color(0xFF94A3B8),
+                                                    textDecoration = TextDecoration.Underline
+                                                )
+                                            ) {
+                                                append(overlayEcho)
                                             }
                                         }
                                     }

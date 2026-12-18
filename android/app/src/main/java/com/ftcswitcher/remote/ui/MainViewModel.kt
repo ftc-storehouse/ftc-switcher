@@ -14,6 +14,8 @@ import com.ftcswitcher.remote.service.NotificationHelper
 import com.ftcswitcher.remote.service.RemoteKeepAliveService
 import com.ftcswitcher.remote.terminal.AnsiLine
 import com.ftcswitcher.remote.terminal.AnsiTerminalBuffer
+import com.ftcswitcher.remote.terminal.LocalEchoPredictor
+import com.ftcswitcher.remote.terminal.PredictionStatus
 import com.ftcswitcher.remote.transport.LanDiscoveryClient
 import com.ftcswitcher.remote.transport.WsEvent
 import kotlinx.coroutines.Job
@@ -57,6 +59,9 @@ data class MainUiState(
     val ptySessions: List<PtySessionSummary> = emptyList(),
     val activePtyId: String? = null,
     val terminalLines: List<AnsiLine> = emptyList(),
+    val activePtyEpoch: Long = 0L,
+    val ptyPredictedEcho: String = "",
+    val ptyPredictionStatus: PredictionStatus = PredictionStatus.ACTIVE,
     // Live 60fps Hardware Screen Stream
     val isLiveDesktopOpen: Boolean = false,
     val streamMode: String = "desktop", // "desktop" | "window"
@@ -64,6 +69,13 @@ data class MainUiState(
     val streamableWindows: List<StreamableWindowInfo> = emptyList(),
     val streamStats: ScreenStreamStats? = null,
     val trackpadMode: Boolean = true,
+    // SR-2 / SR-3 Scoped Auth, Virtual Privacy Display & Iroh Transport
+    val authScopes: AuthScopesListPayload? = null,
+    val issuedTokensByScope: Map<String, ScopedAuthTokenInfo> = emptyMap(),
+    val lastIssuedToken: ScopedAuthTokenInfo? = null,
+    val virtualDisplayStatus: VirtualDisplayStatusPayload? = null,
+    val lastEmergencyRestore: VirtualDisplayEmergencyRestorePayload? = null,
+    val streamTransportStatus: StreamTransportStatusPayload? = null,
     // Approvals & Clipboard
     val pendingApprovals: List<PendingApprovalItem> = emptyList(),
     val lastDesktopClipboard: String = "",
@@ -85,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<MainUiState> = _ui.asStateFlow()
 
     private val ptyBuffers = LinkedHashMap<String, AnsiTerminalBuffer>()
+    private val ptyPredictors = LinkedHashMap<String, LocalEchoPredictor>()
     private var pollJob: Job? = null
     private var toastJob: Job? = null
     private var syncInFlight = false
@@ -117,6 +130,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         refreshState(force = false, silent = true)
                         ws.sendStreamListWindows()
+                        ws.requestStreamTransportStatus()
+                        ws.requestVirtualDisplayStatus()
+                        if (_ui.value.activeTab == MainTab.SETTINGS) {
+                            ws.requestAuthScopesList()
+                        }
+                        _ui.value.activePtyId?.let { activeId ->
+                            ws.sendPtySnapshot(activeId)
+                        }
                     }
 
                     is WsEvent.Disconnected -> {
@@ -198,15 +219,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is WsEvent.PtyOpened -> {
                         if (ev.success && ev.session != null) {
                             val buf = ptyBuffers.getOrPut(ev.session.ptyId) { AnsiTerminalBuffer() }
+                            val predictor = ptyPredictors.getOrPut(ev.session.ptyId) { LocalEchoPredictor() }
                             if (ev.scrollback.isNotEmpty()) buf.append(ev.scrollback)
+                            predictor.observePromptLine(buf.lastLinePlainText())
+                            val predSnap = predictor.snapshot()
                             _ui.update { cur ->
                                 val nextList = (listOf(ev.session) + cur.ptySessions.filterNot { it.ptyId == ev.session.ptyId })
                                 cur.copy(
                                     ptySessions = nextList,
                                     activePtyId = ev.session.ptyId,
-                                    terminalLines = buf.snapshot()
+                                    terminalLines = buf.snapshot(),
+                                    activePtyEpoch = buf.currentStateEpoch,
+                                    ptyPredictedEcho = predSnap.pendingText,
+                                    ptyPredictionStatus = predSnap.status
                                 )
                             }
+                            ws.sendPtySnapshot(ev.session.ptyId)
                         } else if (ev.message.isNotBlank()) {
                             showToast(ev.message)
                         }
@@ -214,31 +242,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     is WsEvent.PtyOutput -> {
                         val buf = ptyBuffers.getOrPut(ev.ptyId) { AnsiTerminalBuffer() }
+                        val predictor = ptyPredictors.getOrPut(ev.ptyId) { LocalEchoPredictor() }
                         buf.append(ev.data)
+                        val predSnap = predictor.onServerOutput(ev.data, buf.lastLinePlainText())
                         if (_ui.value.activePtyId == ev.ptyId) {
-                            _ui.update { it.copy(terminalLines = buf.snapshot()) }
+                            _ui.update {
+                                it.copy(
+                                    terminalLines = buf.snapshot(),
+                                    activePtyEpoch = buf.currentStateEpoch,
+                                    ptyPredictedEcho = predSnap.pendingText,
+                                    ptyPredictionStatus = predSnap.status
+                                )
+                            }
                         }
                     }
 
                     is WsEvent.PtyScrollback -> {
                         val buf = ptyBuffers.getOrPut(ev.ptyId) { AnsiTerminalBuffer() }
-                        buf.clear()
-                        buf.append(ev.data)
-                        if (_ui.value.activePtyId == ev.ptyId) {
-                            _ui.update { it.copy(terminalLines = buf.snapshot()) }
+                        val predictor = ptyPredictors.getOrPut(ev.ptyId) { LocalEchoPredictor() }
+                        if (buf.currentStateEpoch == 0L) {
+                            buf.clear()
+                            buf.append(ev.data)
+                            val predSnap = predictor.onAuthoritativeSnapshot(buf.lastLinePlainText())
+                            if (_ui.value.activePtyId == ev.ptyId) {
+                                _ui.update {
+                                    it.copy(
+                                        terminalLines = buf.snapshot(),
+                                        activePtyEpoch = buf.currentStateEpoch,
+                                        ptyPredictedEcho = predSnap.pendingText,
+                                        ptyPredictionStatus = predSnap.status
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    is WsEvent.PtySnapshot -> {
+                        val snap = ev.payload
+                        if (snap.success && snap.ptyId.isNotBlank()) {
+                            val buf = ptyBuffers.getOrPut(snap.ptyId) { AnsiTerminalBuffer() }
+                            val predictor = ptyPredictors.getOrPut(snap.ptyId) { LocalEchoPredictor() }
+                            val applied = buf.applySnapshot(snap.ansiFrame, snap.stateEpoch)
+                            val predSnap = if (applied) {
+                                predictor.onAuthoritativeSnapshot(buf.lastLinePlainText())
+                            } else {
+                                predictor.snapshot()
+                            }
+                            if (_ui.value.activePtyId == snap.ptyId) {
+                                _ui.update {
+                                    it.copy(
+                                        terminalLines = buf.snapshot(),
+                                        activePtyEpoch = buf.currentStateEpoch,
+                                        ptyPredictedEcho = predSnap.pendingText,
+                                        ptyPredictionStatus = predSnap.status
+                                    )
+                                }
+                            }
+                        } else if (!snap.message.isNullOrBlank()) {
+                            showToast(snap.message)
                         }
                     }
 
                     is WsEvent.PtyExit -> {
                         val buf = ptyBuffers.getOrPut(ev.ptyId) { AnsiTerminalBuffer() }
+                        val predictor = ptyPredictors.getOrPut(ev.ptyId) { LocalEchoPredictor() }
                         buf.append("\r\n\u001B[33m[进程已退出，exit=${ev.exitCode}]\u001B[0m\r\n")
+                        predictor.reset()
                         _ui.update { cur ->
                             val updated = cur.ptySessions.map { if (it.ptyId == ev.ptyId) it.copy(isAlive = false) else it }
                             cur.copy(
                                 ptySessions = updated,
-                                terminalLines = if (cur.activePtyId == ev.ptyId) buf.snapshot() else cur.terminalLines
+                                terminalLines = if (cur.activePtyId == ev.ptyId) buf.snapshot() else cur.terminalLines,
+                                ptyPredictedEcho = if (cur.activePtyId == ev.ptyId) "" else cur.ptyPredictedEcho
                             )
                         }
+                    }
+
+                    is WsEvent.AuthScopesList -> {
+                        _ui.update { it.copy(authScopes = ev.payload) }
+                    }
+
+                    is WsEvent.AuthScopeIssued -> {
+                        val p = ev.payload
+                        if (p.success && p.token != null) {
+                            _ui.update { cur ->
+                                cur.copy(
+                                    lastIssuedToken = p.token,
+                                    issuedTokensByScope = cur.issuedTokensByScope + (p.scope to p.token)
+                                )
+                            }
+                            ws.requestAuthScopesList()
+                        }
+                        if (p.message.isNotBlank()) showToast(p.message)
+                    }
+
+                    is WsEvent.AuthScopeRevoked -> {
+                        val p = ev.payload
+                        if (p.success) {
+                            _ui.update { cur ->
+                                val nextMap = if (p.revokeAll) {
+                                    cur.issuedTokensByScope - p.scope
+                                } else if (!p.tokenId.isNullOrBlank() && cur.issuedTokensByScope[p.scope]?.tokenId == p.tokenId) {
+                                    cur.issuedTokensByScope - p.scope
+                                } else {
+                                    cur.issuedTokensByScope
+                                }
+                                cur.copy(issuedTokensByScope = nextMap)
+                            }
+                            ws.requestAuthScopesList()
+                        }
+                        if (p.message.isNotBlank()) showToast(p.message)
+                    }
+
+                    is WsEvent.VirtualDisplayStatus -> {
+                        _ui.update { it.copy(virtualDisplayStatus = ev.payload) }
+                    }
+
+                    is WsEvent.VirtualDisplayEmergencyRestore -> {
+                        val p = ev.payload
+                        _ui.update { cur ->
+                            val updatedVd = cur.virtualDisplayStatus?.copy(
+                                session = cur.virtualDisplayStatus.session.copy(
+                                    state = if (p.isFullyClean) "Inactive" else cur.virtualDisplayStatus.session.state,
+                                    isActive = !p.isFullyClean && cur.virtualDisplayStatus.session.isActive,
+                                    physicalDisplaysBlanked = !p.physicalDisplaysRestored && cur.virtualDisplayStatus.session.physicalDisplaysBlanked
+                                ),
+                                banner = p.banner
+                            )
+                            cur.copy(
+                                lastEmergencyRestore = p,
+                                virtualDisplayStatus = updatedVd ?: cur.virtualDisplayStatus
+                            )
+                        }
+                        showToast(p.message.ifBlank { if (p.success) "已触发实体屏紧急恢复" else "紧急恢复部分异常" })
+                        ws.requestVirtualDisplayStatus()
+                    }
+
+                    is WsEvent.StreamTransportStatus -> {
+                        _ui.update { it.copy(streamTransportStatus = ev.payload) }
                     }
 
                     is WsEvent.StreamStats -> {
@@ -435,6 +576,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (existing != null) selectPty(existing.ptyId) else openNewPty()
         } else if (tab == MainTab.WINDOWS_ACCOUNTS) {
             refreshStreamWindows()
+        } else if (tab == MainTab.SETTINGS && ws.isConnected.value) {
+            requestStreamTransportStatus()
+            requestVirtualDisplayStatus()
+            requestAuthScopesList()
         }
     }
 
@@ -511,27 +656,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectPty(ptyId: String) {
         val buf = ptyBuffers.getOrPut(ptyId) { AnsiTerminalBuffer() }
-        _ui.update { it.copy(activePtyId = ptyId, terminalLines = buf.snapshot()) }
+        val predictor = ptyPredictors.getOrPut(ptyId) { LocalEchoPredictor() }
+        predictor.observePromptLine(buf.lastLinePlainText())
+        val predSnap = predictor.snapshot()
+        _ui.update {
+            it.copy(
+                activePtyId = ptyId,
+                terminalLines = buf.snapshot(),
+                activePtyEpoch = buf.currentStateEpoch,
+                ptyPredictedEcho = predSnap.pendingText,
+                ptyPredictionStatus = predSnap.status
+            )
+        }
         ws.sendPtyAttach(ptyId)
+        ws.sendPtySnapshot(ptyId)
+    }
+
+    fun requestPtySnapshot(ptyId: String? = _ui.value.activePtyId) {
+        val targetId = ptyId ?: return
+        if (!ws.sendPtySnapshot(targetId)) {
+            showToast("WebSocket 未连接，无法拉取终端快照")
+        }
     }
 
     fun sendPtyInput(data: String) {
         val id = _ui.value.activePtyId ?: return
+        val buf = ptyBuffers.getOrPut(id) { AnsiTerminalBuffer() }
+        val predictor = ptyPredictors.getOrPut(id) { LocalEchoPredictor() }
+        predictor.onLocalInput(data, buf.lastLinePlainText())
+        val predSnap = predictor.snapshot()
+        _ui.update {
+            it.copy(
+                ptyPredictedEcho = predSnap.pendingText,
+                ptyPredictionStatus = predSnap.status
+            )
+        }
+        // Always send exact unmodified input to desktop ConPTY
         ws.sendPtyInput(id, data)
     }
 
     fun closePty(ptyId: String) {
         ws.sendPtyClose(ptyId)
         ptyBuffers.remove(ptyId)
+        ptyPredictors.remove(ptyId)
         _ui.update { cur ->
             val rem = cur.ptySessions.filterNot { it.ptyId == ptyId }
             val nextId = if (cur.activePtyId == ptyId) rem.firstOrNull()?.ptyId else cur.activePtyId
+            val nextBuf = nextId?.let { ptyBuffers[it] }
+            val nextPred = nextId?.let { ptyPredictors[it]?.snapshot() }
             cur.copy(
                 ptySessions = rem,
                 activePtyId = nextId,
-                terminalLines = nextId?.let { ptyBuffers[it]?.snapshot() } ?: emptyList()
+                terminalLines = nextBuf?.snapshot() ?: emptyList(),
+                activePtyEpoch = nextBuf?.currentStateEpoch ?: 0L,
+                ptyPredictedEcho = nextPred?.pendingText.orEmpty(),
+                ptyPredictionStatus = nextPred?.status ?: PredictionStatus.ACTIVE
             )
         }
+    }
+
+    // ==================== SR-2 / SR-3 Scoped Auth, Virtual Privacy Display & Iroh Transport ====================
+
+    fun requestAuthScopesList() {
+        if (!ws.requestAuthScopesList()) {
+            showToast("WebSocket 未连接，无法拉取授权作用域")
+        }
+    }
+
+    fun issueAuthScopeToken(
+        scope: String,
+        ttlSeconds: Long = 3600L,
+        subjectLabel: String? = null,
+        subjectPublicKey: String? = null,
+        capabilities: Long? = null
+    ) {
+        val label = subjectLabel ?: _ui.value.config.deviceLabel.ifBlank { defaultDeviceName() }
+        val pubKey = subjectPublicKey ?: _ui.value.config.devicePublicKeyB64.takeIf { it.isNotBlank() }
+        if (!ws.issueAuthScopeToken(scope, ttlSeconds, label, pubKey, capabilities)) {
+            showToast("WebSocket 未连接，无法签发 $scope 令牌")
+        }
+    }
+
+    fun revokeAuthScope(
+        scope: String,
+        tokenId: String? = null,
+        revokeAll: Boolean = false,
+        reason: String? = null,
+        subjectPublicKey: String? = null
+    ) {
+        if (!ws.revokeAuthScope(scope, tokenId, revokeAll, reason, subjectPublicKey)) {
+            showToast("WebSocket 未连接，无法撤销 $scope 授权")
+        }
+    }
+
+    fun requestVirtualDisplayStatus() {
+        ws.requestVirtualDisplayStatus()
+    }
+
+    fun triggerVirtualDisplayEmergencyRestore() {
+        if (!ws.triggerVirtualDisplayEmergencyRestore()) {
+            showToast("WebSocket 未连接，请在电脑端使用快捷键恢复实体屏")
+        } else {
+            showToast("正在执行一键紧急恢复实体屏…")
+        }
+    }
+
+    fun requestStreamTransportStatus() {
+        ws.requestStreamTransportStatus()
+    }
+
+    fun refreshSr2Sr3Status() {
+        if (!ws.isConnected.value) {
+            showToast("WebSocket 重连中，请稍候刷新")
+            return
+        }
+        ws.requestStreamTransportStatus()
+        ws.requestVirtualDisplayStatus()
+        ws.requestAuthScopesList()
     }
 
     // ==================== On-Demand 60fps Hardware Live Desktop Control ====================
@@ -559,6 +800,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         ws.sendStreamStart(mode = mode, hwnd = window?.hwnd ?: 0L, fps = fps, maxWidth = maxWidth, bitrateKbps = 2800)
         ws.sendStreamListWindows()
+        ws.requestStreamTransportStatus()
+        ws.requestVirtualDisplayStatus()
     }
 
     fun switchLiveStreamTarget(window: StreamableWindowInfo?, fps: Int = 60, maxWidth: Int = 1280) {
