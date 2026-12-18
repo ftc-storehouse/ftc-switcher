@@ -37,6 +37,36 @@ internal static class Program
             StyleStudioForm.ShowPerformancePlayer(null,recipe,True3D.AnimeSkillCatalog.ResolveForRecipe(recipe),new SwitcherSettings());
             return 0;
         }
+        if (args is ["--aether-playground"])
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using var playground = new Companion.AetherInteractivePlaygroundForm();
+            Application.Run(playground);
+            return 0;
+        }
+        if (args is ["--aether-control"])
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using var runtime = new Companion.AetherCompanionRuntime();
+            using var controlCenter = new Companion.AetherControlCenterForm(
+                SwitcherPalette.Current(), UiCornerStyle.CuteRound,
+                runtime.BuildControlCenterServices(initialRemoteControlEnabled: false, isExistingUser: true));
+            Application.Run(controlCenter);
+            return 0;
+        }
+        if (args is ["--forge-workshop"])
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using var forge = new Forge.ForgeWorkshopForm(SwitcherPalette.Current());
+            Application.Run(forge);
+            return 0;
+        }
 
         var parsed = CliOptions.Parse(args);
         if (parsed.IsCliCommand)
