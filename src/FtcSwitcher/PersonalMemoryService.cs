@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using FtcSwitcher.Memory;
 
 namespace FtcSwitcher;
 
@@ -20,6 +21,9 @@ internal static class PersonalMemoryService
 {
     public const string BlockStartMarker = "<!-- FTC-SWITCHER-PERSONAL-MEMORY:START -->";
     public const string BlockEndMarker = "<!-- FTC-SWITCHER-PERSONAL-MEMORY:END -->";
+    public const string DefaultCrdtDocId = "ftc-personal-memory-v1";
+
+    private static readonly WorkRuleGuard RuleGuard = new();
 
     public static string GetCategoryDisplayName(PersonalMemoryCategory category) => category switch
     {
@@ -207,6 +211,179 @@ internal static class PersonalMemoryService
         return new MemoryMergeSummary(mergedDoc, added, updated, conflicts, localChanged);
     }
 
+    /// <summary>
+    /// Exports a <see cref="PersonalMemoryDocument"/> into a Loro-compatible CRDT JSON snapshot
+    /// (<c>ftc-memory-crdt/v1</c>) backed by <see cref="CrdtMemoryDocument"/>, preserving active entries
+    /// and irreversible deletion tombstones with deterministic HLC timestamps derived from <c>UpdatedUtc</c>.
+    /// </summary>
+    public static string ExportToCrdtSnapshotJson(PersonalMemoryDocument doc, string nodeId)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
+        if (string.IsNullOrWhiteSpace(nodeId))
+            throw new ArgumentException("nodeId 不能为空。", nameof(nodeId));
+
+        var crdt = BuildCrdtDocument(doc, nodeId);
+        return crdt.ExportLoroSnapshotJson(includeHistory: true, redactRevokedFromHistory: true);
+    }
+
+    /// <summary>
+    /// Merges a local <see cref="PersonalMemoryDocument"/> with a remote Loro-compatible CRDT JSON
+    /// snapshot via <see cref="CrdtMemoryDocument"/>, achieving zero-loss multi-device offline merge
+    /// and strict tombstone-wins irreversible deletion (revoked entries can never resurrect).
+    /// </summary>
+    public static MemoryMergeSummary MergeWithCrdtSnapshot(
+        PersonalMemoryDocument local,
+        string remoteLoroSnapshotJson,
+        string localNodeId,
+        out string mergedLoroSnapshotJson)
+    {
+        ArgumentNullException.ThrowIfNull(local);
+        if (string.IsNullOrWhiteSpace(localNodeId))
+            throw new ArgumentException("localNodeId 不能为空。", nameof(localNodeId));
+        if (string.IsNullOrWhiteSpace(remoteLoroSnapshotJson))
+            throw new ArgumentException("remoteLoroSnapshotJson 不能为空。", nameof(remoteLoroSnapshotJson));
+
+        var localCrdt = BuildCrdtDocument(local, localNodeId);
+        var remoteCrdt = CrdtMemoryDocument.ImportLoroSnapshotJson(remoteLoroSnapshotJson, localNodeId: null);
+        var mergeResult = localCrdt.Merge(remoteCrdt);
+        mergedLoroSnapshotJson = localCrdt.ExportLoroSnapshotJson(includeHistory: true, redactRevokedFromHistory: true);
+
+        var localById = new Dictionary<string, PersonalMemoryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in local.Entries ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(e.Id))
+                localById[e.Id.Trim()] = e;
+        }
+
+        var mergedEntries = new List<PersonalMemoryEntry>();
+        foreach (var ce in localCrdt.ListEntries())
+        {
+            localById.TryGetValue(ce.Key, out var orig);
+            var updatedUtc = FromHlcUtc(ce.Timestamp);
+            bool unchangedLocal = orig is not null && !orig.Deleted && MatchesCrdtEntry(orig, ce);
+
+            mergedEntries.Add(new PersonalMemoryEntry
+            {
+                Id = ce.Key,
+                Category = ParseCategory(ce.Category),
+                Title = ce.Title,
+                Content = ce.Content,
+                Tags = [.. ce.Tags],
+                Pinned = orig?.Pinned ?? false,
+                Enabled = orig?.Enabled ?? true,
+                CreatedUtc = orig is not null ? orig.CreatedUtc : updatedUtc,
+                UpdatedUtc = updatedUtc,
+                Deleted = false,
+                NotionPageId = orig?.NotionPageId,
+                Source = unchangedLocal ? orig!.Source : "crdt-merge"
+            });
+        }
+
+        foreach (var tb in localCrdt.ListTombstones())
+        {
+            localById.TryGetValue(tb.Key, out var orig);
+            var revokedUtc = FromHlcUtc(tb.Timestamp);
+            mergedEntries.Add(new PersonalMemoryEntry
+            {
+                Id = tb.Key,
+                Category = orig?.Category ?? PersonalMemoryCategory.Facts,
+                Title = string.Empty,
+                Content = string.Empty,
+                Tags = [],
+                Pinned = false,
+                Enabled = false,
+                CreatedUtc = orig is not null ? orig.CreatedUtc : revokedUtc,
+                UpdatedUtc = revokedUtc,
+                Deleted = true,
+                NotionPageId = orig?.NotionPageId,
+                Source = "crdt-tombstone"
+            });
+        }
+
+        mergedEntries = mergedEntries
+            .OrderByDescending(e => e.Pinned)
+            .ThenBy(e => e.Category)
+            .ThenBy(e => e.CreatedUtc)
+            .ThenBy(e => e.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var latestUtc = mergedEntries.Count > 0
+            ? mergedEntries.Max(e => e.UpdatedUtc)
+            : local.UpdatedUtc;
+
+        var mergedDoc = new PersonalMemoryDocument
+        {
+            Version = Math.Max(1, local.Version),
+            UpdatedUtc = latestUtc,
+            Entries = mergedEntries
+        };
+
+        int addedFromRemote = mergeResult.AddedKeys.Count;
+        int newlyAppliedTombstones = mergeResult.AppliedTombstoneKeys.Count(
+            k => !localById.TryGetValue(k, out var le) || !le.Deleted);
+        int updatedFromRemote = mergeResult.UpdatedKeys.Count + newlyAppliedTombstones;
+        int conflictsResolved = mergeResult.ConcurrentConflicts.Count + mergeResult.SuppressedResurrectionKeys.Count;
+        bool localChanged = addedFromRemote > 0 || updatedFromRemote > 0;
+
+        return new MemoryMergeSummary(mergedDoc, addedFromRemote, updatedFromRemote, conflictsResolved, localChanged);
+    }
+
+    /// <summary>
+    /// Generates a standard Unified Diff preview via <see cref="WorkRuleGuard"/> for injecting the
+    /// managed personal memory block into <paramref name="targetRuleFilePath"/> (e.g. <c>GEMINI.md</c>,
+    /// <c>AGENTS.md</c>, <c>CLAUDE.md</c>). Does NOT modify disk state.
+    /// </summary>
+    public static WorkRuleDiffProposal PreviewAgentRulesInjectionDiff(
+        string targetRuleFilePath,
+        PersonalMemoryDocument doc)
+    {
+        if (string.IsNullOrWhiteSpace(targetRuleFilePath))
+            throw new ArgumentException("目标规则文件路径不能为空。", nameof(targetRuleFilePath));
+        ArgumentNullException.ThrowIfNull(doc);
+
+        var fullPath = Path.GetFullPath(targetRuleFilePath.Trim());
+        var existing = File.Exists(fullPath) ? AtomicIo.ReadTextShared(fullPath) : string.Empty;
+        var proposed = MergeManagedBlockIntoText(existing, RenderManagedBlock(doc));
+
+        return RuleGuard.CreateDiffProposal(
+            fullPath,
+            proposed,
+            reason: "personal-memory-managed-block-injection");
+    }
+
+    /// <summary>
+    /// Applies a previously previewed <see cref="WorkRuleDiffProposal"/> via <see cref="WorkRuleGuard"/>,
+    /// requiring a valid SHA-256 hash-bound confirmation token, rejecting proposals whose managed memory
+    /// block triggers instruction-injection detection, and refusing writes if the file on disk drifted
+    /// since preview.
+    /// </summary>
+    public static WorkRuleApplyResult ApplyAgentRulesInjectionWithConfirmation(
+        WorkRuleDiffProposal proposal,
+        string confirmationToken)
+    {
+        if (proposal is null)
+            return WorkRuleApplyResult.Fail(WorkRuleApplyError.InvalidProposal, "Diff 提案无效。");
+
+        if (string.IsNullOrWhiteSpace(confirmationToken))
+            return WorkRuleApplyResult.Fail(
+                WorkRuleApplyError.ConfirmationRequired,
+                "修改工作规则文件前必须预览 Unified Diff 并显式传入二次确认令牌。");
+
+        var managedBlock = ExtractManagedBlock(proposal.ProposedContent);
+        if (!string.IsNullOrWhiteSpace(managedBlock))
+        {
+            var blockScan = WorkRuleGuard.ScanForInstructionInjection(managedBlock);
+            if (blockScan.IsBlocked)
+            {
+                return WorkRuleApplyResult.Fail(
+                    WorkRuleApplyError.BlockedInstructionInjection,
+                    $"待注入的个人记忆块命中指令注入特征，已拒绝写入：{string.Join(", ", blockScan.MatchedRules)}");
+            }
+        }
+
+        return RuleGuard.ApplyDiffProposal(proposal, confirmationToken, userExplicitlyConfirmed: true);
+    }
+
     public static string RenderManagedBlock(PersonalMemoryDocument doc)
     {
         var active = (doc.Entries ?? [])
@@ -354,4 +531,94 @@ internal static class PersonalMemoryService
         && a.Enabled == b.Enabled
         && a.Deleted == b.Deleted
         && (a.Tags ?? []).SequenceEqual(b.Tags ?? [], StringComparer.OrdinalIgnoreCase);
+
+    private static CrdtMemoryDocument BuildCrdtDocument(PersonalMemoryDocument doc, string nodeId)
+    {
+        // Deduplicate defensively by Id (tombstone wins over live entry; otherwise newer UpdatedUtc wins).
+        var dedup = new Dictionary<string, PersonalMemoryEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in doc.Entries ?? [])
+        {
+            if (raw is null || string.IsNullOrWhiteSpace(raw.Id)) continue;
+            var key = raw.Id.Trim();
+            if (!dedup.TryGetValue(key, out var existing))
+            {
+                dedup[key] = raw;
+                continue;
+            }
+
+            if (raw.Deleted && !existing.Deleted)
+                dedup[key] = raw;
+            else if (raw.Deleted == existing.Deleted && NormalizeToUtc(raw.UpdatedUtc) >= NormalizeToUtc(existing.UpdatedUtc))
+                dedup[key] = raw;
+        }
+
+        long clockMs = 0;
+        var crdt = new CrdtMemoryDocument(nodeId.Trim(), DefaultCrdtDocId, () => clockMs);
+
+        foreach (var entry in dedup.Values
+            .OrderBy(e => ToUnixMillisecondsClamped(e.UpdatedUtc))
+            .ThenBy(e => e.Id.Trim(), StringComparer.Ordinal))
+        {
+            var entryMs = ToUnixMillisecondsClamped(entry.UpdatedUtc);
+            if (entryMs > clockMs) clockMs = entryMs;
+
+            var key = entry.Id.Trim();
+            if (entry.Deleted)
+            {
+                crdt.Delete(key, reason: "user-deleted");
+            }
+            else
+            {
+                crdt.Set(
+                    key,
+                    entry.Title,
+                    entry.Content,
+                    entry.Category.ToString(),
+                    MemoryTier.LongTermPreference,
+                    entry.Tags);
+            }
+        }
+
+        return crdt;
+    }
+
+    private static bool MatchesCrdtEntry(PersonalMemoryEntry local, CrdtMemoryEntry crdtEntry) =>
+        local.Category == ParseCategory(crdtEntry.Category)
+        && string.Equals((local.Title ?? string.Empty).Trim(), crdtEntry.Title, StringComparison.Ordinal)
+        && string.Equals((local.Content ?? string.Empty).Trim(), crdtEntry.Content, StringComparison.Ordinal)
+        && (local.Tags ?? [])
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t => t, StringComparer.Ordinal)
+            .SequenceEqual(crdtEntry.Tags, StringComparer.Ordinal);
+
+    private static string? ExtractManagedBlock(string? fullText)
+    {
+        if (string.IsNullOrEmpty(fullText)) return null;
+        int start = fullText.IndexOf(BlockStartMarker, StringComparison.Ordinal);
+        if (start < 0) return null;
+        int end = fullText.IndexOf(BlockEndMarker, start, StringComparison.Ordinal);
+        if (end < start) return null;
+        return fullText[start..(end + BlockEndMarker.Length)];
+    }
+
+    private static DateTime NormalizeToUtc(DateTime dt) => dt.Kind switch
+    {
+        DateTimeKind.Utc => dt,
+        DateTimeKind.Local => dt.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+    };
+
+    private static long ToUnixMillisecondsClamped(DateTime dt)
+    {
+        var utc = NormalizeToUtc(dt);
+        if (utc <= DateTime.UnixEpoch) return 1L;
+        return new DateTimeOffset(utc).ToUnixTimeMilliseconds();
+    }
+
+    private static DateTime FromHlcUtc(HlcTimestamp ts) =>
+        ts.PhysicalMs <= 0
+            ? DateTime.UnixEpoch
+            : DateTimeOffset.FromUnixTimeMilliseconds(ts.PhysicalMs).UtcDateTime;
 }
