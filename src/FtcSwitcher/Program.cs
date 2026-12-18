@@ -25,6 +25,8 @@ internal static class Program
         // Isolated GPU 3D subprocess fast path (runs BEFORE mutex/settings/elevation so main tray process NEVER loads d3d11.dll!)
         if (args.Length > 0 && string.Equals(args[0], "--gpu-3d-host", StringComparison.OrdinalIgnoreCase))
             return True3D.Gpu3DHostProcess.Run(args);
+        if (args.Length > 0 && string.Equals(args[0], "--stream-host", StringComparison.OrdinalIgnoreCase))
+            return StreamHostProcess.Run(args);
 
         // Standalone rehearsal. No tray mutex, saved settings, hotkeys, or account services.
         if (args is ["--dawn-preview"])

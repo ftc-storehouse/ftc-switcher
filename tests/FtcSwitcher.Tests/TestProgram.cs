@@ -58,6 +58,7 @@ internal static class TestProgram
         if (args is ["--test-governor-signals"]) return GovernorAndSignalsTests.RunCli();
         if (args is ["--test-sync-sr0"]) return CloudSyncSr0Tests.RunCli();
         if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
+        if (args is ["--test-stream-sr1"]) return StreamHostSr1Tests.RunCli();
         if (args is ["--bench-live-ram"]) return True3DUpgradeTests.RunLiveOrbMemoryProfile();
         if (args is ["--test-motion-timeline"]) return MotionTimelineTests.RunCli();
         if (args is ["--test-performance"])
