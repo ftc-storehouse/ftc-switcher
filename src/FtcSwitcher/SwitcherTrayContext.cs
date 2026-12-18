@@ -37,6 +37,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private ScreenshotPinManager? _screenshotPinManager;
     private readonly CompanionStateEngine _companionEngine = new();
     private readonly CompanionEventAggregator _companionEvents = new();
+    private readonly True3D.StageQualityGovernor _stageQualityGovernor = new(True3D.StageQualityTier.Balanced);
+    private LocalOtlpEventReceiver? _localOtlpReceiver;
+    private bool _antiCheatSuppressed;
     private readonly Dictionary<string, string> _lastExternalApprovalTools = new(StringComparer.OrdinalIgnoreCase);
     private long _companionPollSeq;
     private CompanionBubbleForm? _companionBubble;
@@ -723,7 +726,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void PollCompanionLiveStateAsync()
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible || _settings.BadgeStyle != BadgeVisualMode.CuteOrb) return;
+        if (Volatile.Read(ref _disposed) != 0 || (!_badgeForm.Visible && !_antiCheatSuppressed) || _settings.BadgeStyle != BadgeVisualMode.CuteOrb) return;
         if (Interlocked.CompareExchange(ref _companionProbeInFlight, 1, 0) != 0) return;
 
         var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
@@ -735,10 +738,32 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             {
                 var cxAct = CodexDesktopController.CheckRecentSessionActivity(codexHome, TimeSpan.FromSeconds(8));
                 var agBusy = CompanionStateEngine.ProbeAntigravityRecentActivity(TimeSpan.FromSeconds(8));
+                var antiCheat = True3D.AntiCheatVisibilityGuard.EvaluateRunningProcesses();
                 _uiContext.Post(_ =>
                 {
                     if (Volatile.Read(ref _disposed) != 0) return;
                     var nowUtc = DateTime.UtcNow;
+                    var runStateDecision = _stageQualityGovernor.EvaluateRunState(new True3D.StageRunStateInput(
+                        HasRecentInteractionOrSkill: cxAct.IsLikelyBusy || agBusy || mobileRunning,
+                        IsAntiCheatActive: antiCheat.IsDetected));
+                    if (antiCheat.ShouldHideAllTopMostWindows)
+                    {
+                        if (!_antiCheatSuppressed)
+                        {
+                            _antiCheatSuppressed = true;
+                            True3D.PerformanceStage.Stop();
+                            True3D.DesktopVfxStage.AbortActiveStage();
+                            _companionBubble?.Hide();
+                            _badgeForm.Hide();
+                        }
+                        return;
+                    }
+                    if (_antiCheatSuppressed)
+                    {
+                        _antiCheatSuppressed = false;
+                        TrackHostWindow();
+                    }
+                    _ = runStateDecision;
                     long seq = Interlocked.Increment(ref _companionPollSeq);
 
                     // 1. Ingest trusted external approvals (strictly excluding companion self-broadcasts)
@@ -2532,6 +2557,21 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
+    internal True3D.StageQualityGovernor StageQualityGovernor => _stageQualityGovernor;
+
+    internal bool SetLocalOtlpReceiverEnabled(bool enabled, out string message, int port = LocalOtlpEventReceiver.DefaultPort)
+    {
+        if (!enabled)
+        {
+            _localOtlpReceiver?.Dispose();
+            _localOtlpReceiver = null;
+            message = "本地 OTLP/Hook 接收器已关闭。";
+            return true;
+        }
+        _localOtlpReceiver ??= new LocalOtlpEventReceiver(_companionEvents);
+        return _localOtlpReceiver.Start(port, out message);
+    }
+
     private void ExitCleanly() { Dispose(true); ExitThread(); }
 
     protected override void Dispose(bool disposing)
@@ -2566,6 +2606,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 try { f?.Close(); f?.Dispose(); } catch { }
             _screenshotPinManager?.Dispose();
             _screenshotPinManager = null;
+            _localOtlpReceiver?.Dispose();
+            _localOtlpReceiver = null;
             _mobileRemoteServer?.Dispose();
             _mobileAgents?.Dispose();
             _geminiMcpServer?.Dispose();

@@ -99,7 +99,7 @@ internal sealed class MobileRemoteServer : IDisposable
     private MobileNetworkDiscoveryService? _discovery;
     private MobileIceP2pEngine? _p2pEngine;
     private MobileConPtyService? _conPty;
-    private MobileScreenStreamService? _screenStream;
+    private StreamHostClientBridge? _screenStream;
 
     // Multi-layer low-latency caches
     private byte[]? _cachedStateBytes;
@@ -623,12 +623,12 @@ internal sealed class MobileRemoteServer : IDisposable
 
     private (bool Success, string Message, ScreenStreamStats Stats) StartScreenStreamForViewer(ScreenStreamOptions opts)
     {
-        MobileScreenStreamService streamSvc;
+        StreamHostClientBridge streamSvc;
         lock (_sync)
         {
             if (_screenStream is null)
             {
-                _screenStream = new MobileScreenStreamService();
+                _screenStream = new StreamHostClientBridge();
                 _screenStream.FrameEncoded += OnVideoFrameEncoded;
                 _screenStream.StatsUpdated += stats => BroadcastWsJson("stream_stats", stats);
                 _screenStream.LogEmitted += Emit;
@@ -645,7 +645,7 @@ internal sealed class MobileRemoteServer : IDisposable
         var anyWsViewer = _wsClients.Values.Any(c => c.VideoSubscribed);
         if (anyWsViewer) return;
 
-        MobileScreenStreamService? toDispose = null;
+        StreamHostClientBridge? toDispose = null;
         lock (_sync)
         {
             if (_screenStream is not null)
