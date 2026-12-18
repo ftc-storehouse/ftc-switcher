@@ -55,3 +55,26 @@
 - 桌面实景透明合成：`artifacts/p0-day1/probe-transparent.png` — 人物与半透明青色环在真实深/浅色窗口上完成逐像素预乘 Alpha 合成，无色键毛边与方框雾化。
 - 纯白底对照：`artifacts/p0-day1/probe-white.png` — 人物轮廓清晰，半透明青色环带暗色内核在白底保持可读；**同时实证了原始纯白加法 Effekseer 粒子（`Simple_Ring_Shape1.efk`）在纯白底上明显变淡**，直接印证 `06 P-08 #3` 必须在 Phase 1 对加法粒子实施 Luminance-to-Alpha 预乘重映射 + 白底暗衬保护。
 - 纯黑底对照：`artifacts/p0-day1/probe-black.png` — 人物、`Three.js` 深度环与 `EffekseerForWebGL` 粒子三者共享单采样 Z-Buffer，前后遮挡关系准确（能量环与 Effekseer 三角光效正确被人物躯干遮挡并穿过身前）；单采样在 100% DPI 斜边存在轻微锯齿，印证 `06 P-08 #3` 需配 FXAA 后处理。
+
+---
+
+## 3　B 组（DX11 + 原生 Effekseer）免编译可用性核查（Task 2）
+
+- **核查版本**：`effekseer/Effekseer` 官方最新正式发布 `1.80.8`（Release tag `1808`，2026-10-30，MIT 许可）。
+- **资产检查**：下载并核查 `EffekseerForCpp1.80.8.zip` 全部归档条目，**包含 0 个 `.dll` 文件与 0 个 `.lib` 文件**，仅提供 C++ 源码与 `CMakeLists.txt`（需 `cl` / MSVC 与 `cmake` 自行编译，且官方未提供面向 Win32 DX11 的 C-ABI 封装 DLL）。其余发布包中 `EffekseerForUnity1.80.8.zip` 为 Unity 插件 ABI、`EffekseerForDXLib` 为 DxLib 专用包，均不可作为独立免编译 C-ABI DX11 动态库接入。
+- **本机条件**：家用机与公司机均未安装 `cl`（MSVC）与 `cmake`。
+- **B 组核查结论**：按 `06 执行补丁 P-01` 决议，**B 组在无 MSVC 环境下暂跳过，不阻塞 P0**。
+
+---
+
+## 4　Day 1 渲染路线初裁结论
+
+> **选中：选项 1（家用机 C 组通过，待公司机复测）**
+
+- **依据**：
+  1. 家用 `RTX 5070 Ti` 上 `StageProbe` 实测 `isSwiftShader == false`（硬件 D3D11 ANGLE 加速），240 Hz 下实测 `238.74 FPS`，整组私有工作集 `199.87 MiB`（低于 `220–260 MiB` S1 目标），退出后 `0` 个残留 `msedgewebview2.exe` 进程。
+  2. `Sendagaya_Shibu.vrm`（30 张内嵌 PNG 贴图）、`Three.js` 深度环与 `EffekseerForWebGL 1.80.8` 粒子共享单采样 Z-Buffer，黑白底及桌面实景透明合成与前后遮挡关系均通过目检。
+  3. 同步验证了 Phase 1 必做项：CSP 需含 `connect-src blob:` 以供 `three@0.187.0` 解码内嵌贴图；加法特效需 Luminance-to-Alpha + 白底暗衬保护；单采样需配套 FXAA。
+- **双机边界与后续触发条件**：
+  - Phase 1 主攻独立薄宿主 `FtcSwitcher.StageHost`（C 组），同时完整保留 A 组（现有原生 DX11）作为默认保底路径。
+  - **公司机（`GT 730` 驱动 `456.71` + `1920×1080 @ 99 Hz` + `OrayIddDriver`/`GameViewer`）当前状态：`待回公司补测`**。回公司补跑同一 `StageProbe` 后若命中 `SwiftShader` 驱动黑名单，不绕过限制，公司机熔断回 A 组/静态档，并按 `06 P-01 / T-09` 触发 `B2`（Godot 4 侧车，MIT）评估。
