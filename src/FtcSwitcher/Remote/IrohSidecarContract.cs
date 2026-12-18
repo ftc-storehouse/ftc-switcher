@@ -1040,6 +1040,36 @@ internal sealed class IrohSidecarBridge : IDisposable
         }
     }
 
+    internal int MaxDatagramBytes =>
+        Math.Clamp(_options.MaxDatagramBytes, IrohDatagramFrameFragmenter.MinMaxDatagramBytes, 65507);
+
+    internal bool TryGetConnectedPipe(out NamedPipeServerStream? pipe)
+    {
+        lock (_gate)
+        {
+            if (!_disposed && _state == IrohSidecarState.Running && _pipe is { IsConnected: true } connected)
+            {
+                pipe = connected;
+                return true;
+            }
+            pipe = null;
+            return false;
+        }
+    }
+
+    internal void ReportDirectUdpMode(string? message = null)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _state != IrohSidecarState.Running) return;
+            _mode = TransportFallbackMode.IrohQuicDirect;
+            if (!string.IsNullOrWhiteSpace(message))
+                _lastMessage = message;
+        }
+    }
+
+    internal IrohSidecarLiveSession OpenLiveSession() => new(this);
+
     public static string? ResolveSidecarBinaryPath(IrohSidecarOptions? options = null)
     {
         if (!string.IsNullOrWhiteSpace(options?.BinaryPathOverride))
