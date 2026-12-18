@@ -480,6 +480,29 @@ internal static class AvatarCodeCodec
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    [ThreadStatic]
+    private static System.Buffers.ArrayBufferWriter<byte>? _fpBuf;
+
+    /// <summary>
+    /// Fast, near-zero-allocation content fingerprint for change detection on hot UI timers
+    /// (avoids Clone + 256 KB DeflateStream allocations on every 750ms TrackHostWindow tick!).
+    /// </summary>
+    public static ulong ComputeFastFingerprint(AvatarRecipe recipe)
+    {
+        var buf = _fpBuf ??= new System.Buffers.ArrayBufferWriter<byte>(2048);
+        buf.Clear();
+        using (var writer = new Utf8JsonWriter(buf))
+            JsonSerializer.Serialize(writer, recipe, CompactJson);
+        ReadOnlySpan<byte> span = buf.WrittenSpan;
+        ulong h = 14695981039346656037UL;
+        for (int i = 0; i < span.Length; i++)
+        {
+            h ^= span[i];
+            h *= 1099511628211UL;
+        }
+        return h ^ ((ulong)span.Length << 32);
+    }
+
     public static string Encode(AvatarRecipe recipe)
     {
         var clean = recipe.Clone();

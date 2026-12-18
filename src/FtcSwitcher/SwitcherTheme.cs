@@ -1053,8 +1053,12 @@ internal sealed class ModernContextMenuRenderer : ToolStripProfessionalRenderer
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        var cx = e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2;
-        var cy = e.ArrowRectangle.Top + e.ArrowRectangle.Height / 2;
+        var cx = e.Item is not null
+            ? e.Item.Width - S(e.Item.Owner, 14)
+            : e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2;
+        var cy = e.Item is not null
+            ? e.Item.Height / 2
+            : e.ArrowRectangle.Top + e.ArrowRectangle.Height / 2;
         var c = e.Item is { Enabled: true, Selected: true } ? _palette.AccentAntigravity : _palette.TextSecondary;
         UiIcons.ChevronRight(g, new Point(cx, cy), c, 3.2f);
     }
@@ -1116,6 +1120,8 @@ internal sealed class ModernContextMenuRenderer : ToolStripProfessionalRenderer
         UiTypography.DrawCrispText(g, cleanText, font, textRect, textColor, rowBg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
+
+    internal static string ExtractCleanMenuText(string raw) => ParseMenuIconPrefix(raw).Text;
 
     private enum MenuIconKind { None, Users, Refresh, Layers, Key, Globe, Download, Bolt, Plus, Palette, Orb, Pill, Mobile, Chart, Wrench, Trash }
 
@@ -1196,43 +1202,88 @@ internal static class ModernMenuStyling
         ApplyDropDown(menu, palette, cornerStyle);
     }
 
+    public static void RefreshDropDown(ToolStripDropDown drop)
+    {
+        ApplyDropDown(drop, ModernFormBase.GlobalPalette, ModernFormBase.GlobalCornerStyle);
+    }
+
     private static void ApplyDropDown(ToolStripDropDown drop, SwitcherPalette palette, UiCornerStyle cornerStyle)
     {
         var dpi = drop.DeviceDpi > 0 ? drop.DeviceDpi : 96;
         var s = (double dip) => (int)Math.Round(dip * dpi / 96.0, MidpointRounding.AwayFromZero);
 
-        drop.BackColor = palette.CardBackground;
-        drop.ForeColor = palette.TextPrimary;
-        drop.Padding = new Padding(s(2), s(6), s(2), s(6));
-        drop.DropShadowEnabled = true;
-        drop.Font = UiPaintCache.PixelFont(12.2, false, dpi);
-
-        if (drop is ToolStripDropDownMenu ddm)
+        drop.SuspendLayout();
+        try
         {
-            ddm.ShowImageMargin = false;
-            ddm.ShowCheckMargin = false;
+            drop.BackColor = palette.CardBackground;
+            drop.ForeColor = palette.TextPrimary;
+            drop.Padding = new Padding(0, s(6), 0, s(6));
+            drop.DropShadowEnabled = true;
+            drop.Font = UiPaintCache.PixelFont(12.2, false, dpi);
+
+            if (drop is ToolStripDropDownMenu ddm)
+            {
+                ddm.ShowImageMargin = false;
+                ddm.ShowCheckMargin = false;
+            }
+
+            if (drop.Renderer is ModernContextMenuRenderer mr)
+                mr.UpdateStyle(palette, cornerStyle);
+            else
+                drop.Renderer = new ModernContextMenuRenderer(palette, cornerStyle);
+
+            // Measure exact rendered widths using clean text (without Padding.Horizontal on ToolStripMenuItem,
+            // which in WinForms causes item.Bounds.Right to exceed menu.Width by 60-90px and pushes submenus far away!).
+            var textLeft = s(34);
+            var itemH = s(30);
+            var sepH = s(9);
+            var maxItemW = s(168);
+
+            foreach (ToolStripItem item in drop.Items)
+            {
+                if (item is ToolStripMenuItem mi)
+                {
+                    var font = UiPaintCache.PixelFont(!mi.Enabled ? 11.4 : 12.2, mi.Checked || !mi.Enabled, dpi);
+                    var cleanText = ModernContextMenuRenderer.ExtractCleanMenuText(mi.Text ?? string.Empty);
+                    var textW = TextRenderer.MeasureText(cleanText, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                    var rightReserve = mi.HasDropDownItems ? s(30) : s(16);
+                    maxItemW = Math.Max(maxItemW, textLeft + textW + rightReserve);
+                }
+            }
+
+            var targetW = Math.Clamp(maxItemW, s(168), s(460));
+            drop.MinimumSize = Size.Empty;
+            drop.MaximumSize = Size.Empty;
+
+            foreach (ToolStripItem item in drop.Items)
+            {
+                if (item is ToolStripMenuItem mi)
+                {
+                    mi.Font = UiPaintCache.PixelFont(!mi.Enabled ? 11.4 : 12.2, mi.Checked || !mi.Enabled, dpi);
+                    mi.Padding = Padding.Empty;
+                    mi.Margin = new Padding(0, s(1), 0, s(1));
+                    mi.AutoSize = false;
+                    mi.Size = new Size(targetW, itemH);
+                    mi.ForeColor = palette.TextPrimary;
+                    if (mi.HasDropDownItems && mi.DropDown is { } sub)
+                        ApplyDropDown(sub, palette, cornerStyle);
+                }
+                else if (item is ToolStripSeparator sep)
+                {
+                    sep.AutoSize = false;
+                    sep.Size = new Size(targetW, sepH);
+                    sep.Margin = new Padding(0, s(3), 0, s(3));
+                }
+            }
+
+            // Lock menu width strictly to targetW so subItem.Bounds.Right == drop.Width (0px submenu gap!).
+            drop.MinimumSize = new Size(targetW, 0);
+            drop.MaximumSize = new Size(targetW, 0);
+            drop.Width = targetW;
         }
-
-        if (drop.Renderer is ModernContextMenuRenderer mr)
-            mr.UpdateStyle(palette, cornerStyle);
-        else
-            drop.Renderer = new ModernContextMenuRenderer(palette, cornerStyle);
-
-        foreach (ToolStripItem item in drop.Items)
+        finally
         {
-            if (item is ToolStripMenuItem mi)
-            {
-                mi.Font = UiPaintCache.PixelFont(12.2, mi.Checked, dpi);
-                mi.Padding = new Padding(s(26), s(5), s(34), s(5));
-                mi.Margin = new Padding(0, s(1), 0, s(1));
-                mi.ForeColor = palette.TextPrimary;
-                if (mi.HasDropDownItems && mi.DropDown is { } sub)
-                    ApplyDropDown(sub, palette, cornerStyle);
-            }
-            else if (item is ToolStripSeparator sep)
-            {
-                sep.Margin = new Padding(0, s(4), 0, s(4));
-            }
+            drop.ResumeLayout(true);
         }
 
         if (WiredDrops.Add(drop))

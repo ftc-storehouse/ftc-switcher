@@ -43,7 +43,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private SkillHotkeyWindow? _skillHotkeyWindow;
     private CompanionLiveState _lastCompanionAnimState = CompanionLiveState.Idle;
     private bool _lastPulseNonZero;
-    private int _companionPollTicks, _companionProbeInFlight;
+    private int _companionPollTicks, _companionProbeInFlight, _memoryGuardTicks;
     private bool _trimForceNext, _initialRefreshTrimmed;
     private GeminiRelayForm? _geminiRelayForm;
     private MobileRemoteForm? _mobileRemoteForm;
@@ -130,6 +130,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
         _popupMenu.Closed += (_, _) => _uiContext.Post(_ => _flyoutForm.SuppressAutoClose = false, null);
 
+        _badgeContextMenu.Closed += (_, _) => ScheduleIdleMemoryTrim(2500);
+        _menu.Closed += (_, _) => ScheduleIdleMemoryTrim(2500);
+
         _trayIcon = new NotifyIcon
         {
             Icon = TrayIconFactory.GetCachedAppIcon(_settings.LastActiveAppTab, CodexModeKind.ChatGptAccount, healthy: true),
@@ -156,6 +159,17 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             {
                 _companionPollTicks = 0;
                 PollCompanionLiveStateAsync();
+            }
+            if (++_memoryGuardTicks >= 8) // ~6s working-set guard keeping live 3D companion strictly < 50 MB
+            {
+                _memoryGuardTicks = 0;
+                if (!_badgeForm.IsDragging && !HasOpenSecondaryDialog() && !UiMotionClock.IsActive
+                    && (ProcessMemoryTrimmer.GetCurrentWorkingSetBytes() > 42L * 1024 * 1024
+                        || ProcessMemoryTrimmer.GetCurrentPrivateWorkingSetBytes() > 30L * 1024 * 1024))
+                {
+                    _badgeForm.LiveViewport?.RequestGpuMemoryTrim();
+                    ProcessMemoryTrimmer.TrimIdleMemory(force: false, minCooldownMs: 10_000);
+                }
             }
         };
         _fallbackWindowTimer.Start();
@@ -216,6 +230,15 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             {
                 _lastAgKeepAliveUtc = DateTime.UtcNow;
                 _ = KeepAntigravityVaultTokensFreshInBackgroundAsync();
+            }
+
+            // Guard idle working set strictly below 50 MB without interrupting active dragging/dialogs
+            if (!_badgeForm.IsDragging && !HasOpenSecondaryDialog() && !UiMotionClock.IsActive
+                && (ProcessMemoryTrimmer.GetCurrentWorkingSetBytes() > 40L * 1024 * 1024
+                    || ProcessMemoryTrimmer.GetCurrentPrivateWorkingSetBytes() > 30L * 1024 * 1024))
+            {
+                _badgeForm.LiveViewport?.RequestGpuMemoryTrim();
+                ProcessMemoryTrimmer.TrimIdleMemory(force: false, minCooldownMs: 15_000);
             }
         };
         _statusPollTimer.Start();
@@ -297,7 +320,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private void TryTrimMemoryWhenIdle()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        if (_badgeForm.IsDragging || _flyoutForm.Visible || HasOpenSecondaryDialog()) return;
+        if (_badgeForm.IsDragging || HasOpenSecondaryDialog()) return;
+        if (_flyoutForm.Visible && !_trimForceNext) return;
         if (UiMotionClock.IsActive)
         {
             // Never interrupt an active animation — retry gently right after it settles
@@ -306,6 +330,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
         var force = _trimForceNext;
         _trimForceNext = false;
+        _badgeForm.LiveViewport?.RequestGpuMemoryTrim();
         ProcessMemoryTrimmer.TrimIdleMemory(force: force, minCooldownMs: 12_000);
     }
 
@@ -334,6 +359,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 _settings.OrbScreenY = topLeft.Y;
                 _settings.TrySave(_appDataOverride);
                 TrackHostWindow();
+                ScheduleIdleMemoryTrim(2500);
                 return;
             }
             if (_currentHostWindow is null) return;
@@ -343,6 +369,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                 CodexDesktopController.CaptureDraggedPlacement(_currentHostWindow, topLeft, _badgeForm.Size, _settings);
             _settings.TrySave(_appDataOverride);
             TrackHostWindow();
+            ScheduleIdleMemoryTrim(2500);
         };
 
         // Shared flyout events
@@ -434,7 +461,12 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     {
         var item = new ToolStripMenuItem(text);
         item.DropDownItems.Add(new ToolStripMenuItem("加载中…") { Enabled = false });
-        item.DropDownOpening += (_, _) => populate(item.DropDownItems);
+        item.DropDownOpening += (_, _) =>
+        {
+            populate(item.DropDownItems);
+            if (item.DropDown is { } dd)
+                ModernMenuStyling.RefreshDropDown(dd);
+        };
         return item;
     }
 
@@ -953,6 +985,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     {
         _settings.True3DDockMode = Math.Clamp(modeVal, 0, 3);
         _settings.TrySave(_appDataOverride);
+        _badgeForm.SetDockMode((True3D.OrbDockMode)_settings.True3DDockMode);
         SyncV4CompanionSystems();
         if (_settings.True3DDockMode == 0) TrackHostWindow();
     }
@@ -1806,7 +1839,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
                     _usageCache[(TokenUsageSourceFilter.Codex, range)] = cxU;
                     _usageRangeRefreshedUtc[range] = DateTime.UtcNow;
                 }
-                if (Volatile.Read(ref _disposed) == 0) _uiContext.Post(_ => { if (Volatile.Read(ref _disposed) == 0) SyncFlyout(); }, null);
+                if (Volatile.Read(ref _disposed) == 0) _uiContext.Post(_ =>
+                {
+                    if (Volatile.Read(ref _disposed) == 0)
+                    {
+                        SyncFlyout();
+                        ScheduleIdleMemoryTrim(1200, force: true);
+                    }
+                }, null);
             }
             catch { }
         });

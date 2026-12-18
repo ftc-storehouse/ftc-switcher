@@ -30,7 +30,10 @@ internal sealed class WindowDockTracker : IDisposable
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_LAYERED = 0x00080000;
+    private const uint GA_ROOT = 2;
 
     private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -46,6 +49,9 @@ internal sealed class WindowDockTracker : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -67,6 +73,9 @@ internal sealed class WindowDockTracker : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextLength(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -92,6 +101,7 @@ internal sealed class WindowDockTracker : IDisposable
     private readonly WinEventDelegate _hookProc;
     private IntPtr _hookFg, _hookLoc, _hookMin, _hookMove;
     private IntPtr _trackedHwnd;
+    private IntPtr _lastForeignHwnd;
     private readonly uint _ownPid = (uint)Environment.ProcessId;
     private OrbDockMode _mode = OrbDockMode.FreeFloat;
     private bool _disposed;
@@ -111,7 +121,7 @@ internal sealed class WindowDockTracker : IDisposable
         if (mode is OrbDockMode.SitOnWindowTop or OrbDockMode.PeekWindowSide)
         {
             EnsureHooks();
-            RefreshTrackedWindow(GetForegroundWindow());
+            RefreshBestActiveWindow();
         }
         else
         {
@@ -122,6 +132,53 @@ internal sealed class WindowDockTracker : IDisposable
                 DockAnchorUpdated?.Invoke(new Rectangle(wa.Left, wa.Bottom, wa.Width, 40), mode);
             }
         }
+    }
+
+    public void RefreshBestActiveWindow()
+    {
+        if (_disposed || _mode is not (OrbDockMode.SitOnWindowTop or OrbDockMode.PeekWindowSide)) return;
+        IntPtr fg = ResolveRoot(GetForegroundWindow());
+        if (IsDockableAppWindow(fg, _ownPid))
+        {
+            _trackedHwnd = _lastForeignHwnd = fg;
+            EmitTrackedRect();
+            return;
+        }
+        if (_lastForeignHwnd != IntPtr.Zero && IsDockableAppWindow(_lastForeignHwnd, _ownPid))
+        {
+            _trackedHwnd = _lastForeignHwnd;
+            EmitTrackedRect();
+            return;
+        }
+        IntPtr top = FindTopmostDockableWindow(_ownPid);
+        if (top != IntPtr.Zero)
+        {
+            _trackedHwnd = _lastForeignHwnd = top;
+            EmitTrackedRect();
+        }
+    }
+
+    private static IntPtr ResolveRoot(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr root = GetAncestor(hwnd, GA_ROOT);
+        return root != IntPtr.Zero ? root : hwnd;
+    }
+
+    private static IntPtr FindTopmostDockableWindow(uint ownPid)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsDockableAppWindow(hwnd, ownPid)) return true;
+            if (TryGetExtendedFrameBounds(hwnd, out var rc) && rc.Width >= 240 && rc.Height >= 160)
+            {
+                found = hwnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
     private void EnsureHooks()
@@ -155,7 +212,14 @@ internal sealed class WindowDockTracker : IDisposable
         }
         if (eventType == EVENT_SYSTEM_MINIMIZESTART && hwnd == _trackedHwnd)
         {
-            // Target window minimized -> gracefully drop down onto taskbar top edge!
+            // Target window minimized -> hop to next visible app window, or drop onto taskbar if none
+            IntPtr next = FindTopmostDockableWindow(_ownPid);
+            if (next != IntPtr.Zero && next != _trackedHwnd)
+            {
+                _trackedHwnd = _lastForeignHwnd = next;
+                EmitTrackedRect();
+                return;
+            }
             var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
             DockAnchorUpdated?.Invoke(new Rectangle(wa.Left, wa.Bottom, wa.Width, 40), OrbDockMode.SitOnTaskbar);
             return;
@@ -166,8 +230,9 @@ internal sealed class WindowDockTracker : IDisposable
 
     private void RefreshTrackedWindow(IntPtr hwnd)
     {
+        hwnd = ResolveRoot(hwnd);
         if (!IsDockableAppWindow(hwnd, _ownPid)) return;
-        _trackedHwnd = hwnd;
+        _trackedHwnd = _lastForeignHwnd = hwnd;
         EmitTrackedRect();
     }
 
@@ -176,12 +241,9 @@ internal sealed class WindowDockTracker : IDisposable
         if (_trackedHwnd == IntPtr.Zero || !IsWindowVisible(_trackedHwnd) || IsIconic(_trackedHwnd)) return;
         if (TryGetExtendedFrameBounds(_trackedHwnd, out var rc) && rc.Width >= 240 && rc.Height >= 160)
         {
-            // If window is maximized right against screen top (Y <= 4), dock cleanly on taskbar instead so head isn't off-screen!
-            var scr = Screen.FromRectangle(rc).WorkingArea;
-            if (_mode == OrbDockMode.SitOnWindowTop && (IsZoomed(_trackedHwnd) || rc.Top - scr.Top < 56))
-                DockAnchorUpdated?.Invoke(new Rectangle(scr.Left, scr.Bottom, scr.Width, 40), OrbDockMode.SitOnTaskbar);
-            else
-                DockAnchorUpdated?.Invoke(rc, _mode);
+            // Always honor the active window top edge (never banish maximized windows down to the taskbar;
+            // ModeBadgeForm keeps the head cleanly inside the monitor top using the projected HeadTopV!).
+            DockAnchorUpdated?.Invoke(rc, _mode);
         }
     }
 
@@ -210,7 +272,10 @@ internal sealed class WindowDockTracker : IDisposable
         if (pid == ownPid) return false;
         int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
         if ((ex & WS_EX_TOOLWINDOW) != 0) return false;
+        // Skip click-through layered HUD overlays (FPS counters, screen overlays)
+        if ((ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) == (WS_EX_LAYERED | WS_EX_TRANSPARENT)) return false;
         if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
+        if (GetWindowTextLength(hwnd) <= 0) return false;
 
         var cls = new StringBuilder(64);
         _ = GetClassName(hwnd, cls, cls.Capacity);

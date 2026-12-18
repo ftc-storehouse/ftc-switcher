@@ -62,15 +62,30 @@ internal enum HumanoidBoneId
     Count = 54
 }
 
+internal readonly record struct VrmSpringCollider(
+    int NodeIndex,
+    Vector3 Offset,
+    float Radius,
+    Vector3 TailOffset = default,
+    bool IsCapsule = false);
+
+internal sealed class VrmSpringColliderGroup
+{
+    public VrmSpringCollider[] Colliders { get; init; } = Array.Empty<VrmSpringCollider>();
+}
+
 internal sealed class VrmSpringBoneChain
 {
     public int[] NodeIndices { get; init; } = Array.Empty<int>();
+    public int[] ColliderGroupIndices { get; init; } = Array.Empty<int>();
     public float Stiffness { get; init; } = 0.65f;
     public float DragForce { get; init; } = 0.42f;
     public float GravityPower { get; init; } = 0.12f;
     public Vector3 GravityDir { get; init; } = new(0f, -1f, 0f);
     public float HitRadius { get; init; } = 0.025f;
     public string Comment { get; init; } = string.Empty;
+    public bool IsSkirt { get; init; }
+    public bool IsBust { get; init; }
 }
 
 /// <summary>
@@ -106,8 +121,9 @@ internal sealed class VrmSkeletonData
     // HumanoidBoneId -> glTF node index (-1 if absent)
     public int[] HumanoidNodes { get; init; } = Array.Empty<int>();
 
-    // VRM 0.x secondaryAnimation / VRM 1.0 VRMC_springBone hair/skirt/ribbon physics chains
+    // VRM 0.x secondaryAnimation / VRM 1.0 VRMC_springBone hair/skirt/ribbon physics chains & colliders
     public VrmSpringBoneChain[] SpringChains { get; init; } = Array.Empty<VrmSpringBoneChain>();
+    public VrmSpringColliderGroup[] ColliderGroups { get; init; } = Array.Empty<VrmSpringColliderGroup>();
 
     public int GetBoneNode(HumanoidBoneId id)
     {
@@ -157,13 +173,27 @@ internal static class True3DBoneGroup
 
 internal sealed class True3DMeshAccumulator
 {
-    public readonly List<True3DVertex> Vertices = new(16384);
-    public readonly List<uint> Indices = new(49152);
+    public readonly List<True3DVertex> Vertices;
+    public readonly List<uint> Indices;
+
+    public True3DMeshAccumulator(int initialVertices = 0, int initialIndices = 0)
+    {
+        Vertices = initialVertices > 0 ? new List<True3DVertex>(initialVertices) : [];
+        Indices = initialIndices > 0 ? new List<uint>(initialIndices) : [];
+    }
 
     public void Clear()
     {
         Vertices.Clear();
         Indices.Clear();
+    }
+
+    public void ReleaseMemory()
+    {
+        Vertices.Clear();
+        Vertices.TrimExcess();
+        Indices.Clear();
+        Indices.TrimExcess();
     }
 
     public int AddVertex(Vector3 pos, Vector3 normal, Vector2 uv, Vector4 color, Vector4 meta)

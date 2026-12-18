@@ -149,6 +149,8 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
     private Vector3 _combinedBoundsMin = new(-0.85f, -1.25f, -0.55f);
     private Vector3 _combinedBoundsMax = new(0.85f, 0.72f, 0.55f);
     private float _zeroClipOrbZoom = 0.68f;
+    private float _seatAnchorV = 0.58f;
+    private float _headTopV = 0.14f;
     private bool _hasAnimatedBonesThisFrame;
 
     // Shadow map (512^2 — cached across camera orbit frames for 3x higher GPU framerate!)
@@ -200,6 +202,8 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
     public Vector3 CombinedBoundsMin => _combinedBoundsMin;
     public Vector3 CombinedBoundsMax => _combinedBoundsMax;
     public float ZeroClipOrbZoom => _zeroClipOrbZoom;
+    public float SeatAnchorV => Volatile.Read(ref _seatAnchorV);
+    public float HeadTopV => Volatile.Read(ref _headTopV);
 
     /// <summary>
     /// Thread-safe, &lt;0.001ms pixel-exact silhouette hit test from the latest 64x64 GPU alpha mask.
@@ -569,7 +573,20 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
         _bloomBRtv = D3D11Native.CreateRenderTargetView(_device, _bloomBTex);
         _bloomBSrv = D3D11Native.CreateShaderResourceView(_device, _bloomBTex);
 
-        // 3. Offscreen BGRA Output + CPU Readback Staging (used for 2x SSAA static orb handoff & test snapshots!)
+        // 3. Offscreen BGRA Output + CPU Readback Staging:
+        // Only pre-allocate for headless offscreen renderers (_swapChain == 0). Live DirectComposition
+        // viewports allocate them lazily on snapshot capture and free them immediately afterward!
+        if (_swapChain == IntPtr.Zero)
+            EnsureOffscreenReadbackTargets(w, h);
+    }
+
+    private void EnsureOffscreenReadbackTargets(int w, int h)
+    {
+        if (_offscreenOutTex != IntPtr.Zero && _stagingTex != IntPtr.Zero) return;
+        D3D11Native.SafeRelease(ref _offscreenOutRtv);
+        D3D11Native.SafeRelease(ref _offscreenOutTex);
+        D3D11Native.SafeRelease(ref _stagingTex);
+
         _offscreenOutTex = D3D11Native.CreateTexture2D(_device, new D3D11Native.D3D11_TEXTURE2D_DESC
         {
             Width = (uint)w, Height = (uint)h, MipLevels = 1, ArraySize = 1,
@@ -584,6 +601,13 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
             Format = D3D11Native.DXGI_FORMAT_B8G8R8A8_UNORM, SampleDescCount = 1,
             Usage = D3D11Native.D3D11_USAGE_STAGING, CPUAccessFlags = D3D11Native.D3D11_CPU_ACCESS_READ
         });
+    }
+
+    private void ReleaseOffscreenReadbackTargets()
+    {
+        D3D11Native.SafeRelease(ref _offscreenOutRtv);
+        D3D11Native.SafeRelease(ref _offscreenOutTex);
+        D3D11Native.SafeRelease(ref _stagingTex);
     }
 
     public void UpdateScene(AvatarRecipe recipe, int faceAtlasSize = 512, float blinkT = 0f, float gazeX = 0f, float gazeY = 0f, float smileDelta = 0f)
@@ -653,6 +677,8 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
                 PartitionByTransparency(tempArt, _accOpaque, _accTrans);
                 UploadMeshBuffers(_accOpaque, ref _opaqueVb, ref _opaqueIb, out _opaqueIdxCount);
                 UploadMeshBuffers(_accTrans, ref _transVb, ref _transIb, out _transIdxCount);
+                _accOpaque.ReleaseMemory();
+                _accTrans.ReleaseMemory();
                 _shadowDirty = true;
             }
         }
@@ -670,6 +696,8 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
             UploadFaceOrModelTexture(faceRgba, faceAtlasSize, faceAtlasSize);
             UploadMeshBuffers(_accOpaque, ref _opaqueVb, ref _opaqueIb, out _opaqueIdxCount);
             UploadMeshBuffers(_accTrans, ref _transVb, ref _transIb, out _transIdxCount);
+            _accOpaque.ReleaseMemory();
+            _accTrans.ReleaseMemory();
             _shadowDirty = true;
         }
     }
@@ -728,6 +756,23 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
             }
             _extSubMeshes.Add(new GpuExternalSubMesh { Source = sm, Vb = vb, Ib = ib, IndexCount = (uint)sm.Indices.Length, IsDynamic = dynamic });
         }
+
+        // Release CPU texture & immutable mesh copies on this live viewport instance now that D3D11 owns them!
+        ext.ReleaseUploadedCpuBuffers();
+        D3D11Native.TrimDxgiDevice(_device);
+    }
+
+    public void TrimGpuMemory()
+    {
+        if (_disposed || _device == IntPtr.Zero) return;
+        if (_swapChain != IntPtr.Zero) ReleaseOffscreenReadbackTargets();
+        _accOpaque.ReleaseMemory();
+        _accTrans.ReleaseMemory();
+        _accWeaponAll.ReleaseMemory();
+        _accWeaponOp.ReleaseMemory();
+        _accWeaponTr.ReleaseMemory();
+        _accTrail.ReleaseMemory();
+        D3D11Native.TrimDxgiDevice(_device);
     }
 
     private void SyncExternalMorphBuffers()
@@ -953,6 +998,25 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
         proj.M31 -= cam.OffsetX * 2f;
         var viewProj = view * proj;
 
+        // Project real-time seated thigh contact plane & top-of-head into normalized viewport V (0=top..1=bottom)
+        // so WindowDockTracker sits her thighs pixel-exact onto active window top edges at ANY framing/scale!
+        if (_cachedExternal?.Skeleton is { } dockSk)
+        {
+            var seatClip = Vector4.Transform(new Vector4(Animator.SeatContactWorld, 1f), viewProj);
+            if (seatClip.W > 0.05f)
+            {
+                float sv = Math.Clamp(0.5f - 0.5f * (seatClip.Y / seatClip.W), 0.30f, 0.88f);
+                Volatile.Write(ref _seatAnchorV, sv);
+            }
+            var headTopW = Animator.HeadWorld + new Vector3(0f, 0.22f * dockSk.NormScale, 0f);
+            var headClip = Vector4.Transform(new Vector4(headTopW, 1f), viewProj);
+            if (headClip.W > 0.05f)
+            {
+                float hv = Math.Clamp(0.5f - 0.5f * (headClip.Y / headClip.W), 0.02f, 0.45f);
+                Volatile.Write(ref _headTopV, hv);
+            }
+        }
+
         var lightDir = Vector3.Normalize(new Vector3(-0.46f, 0.62f, 0.72f));
         var lightView = Matrix4x4.CreateLookAt(lightDir * 4.2f, new Vector3(0f, effTargetY, 0f), Vector3.UnitY);
         float lightSpan = cfg.CameraFraming == 1 ? 5.6f : 3.2f;
@@ -1068,10 +1132,11 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
         D3D11Native.ClearDepthStencilView(_ctx, _depthMsaaDsv, 1f);
         D3D11Native.RSSetViewport(_ctx, _width, _height);
 
-        // 2-pre. Window-Edge Soft Contact Shadow Disc (when sitting on window top or taskbar!)
+        // 2-pre. Window-Edge Soft Contact Shadow Disc (under seated thighs when sitting, or under shoes when standing!)
         if (cam.ContactShadowAlpha > 0.01f && _contactShadowIdxCount > 0)
         {
-            var shWorld = Matrix4x4.CreateTranslation(Animator.FootContactWorld);
+            var shadowAnchor = Animator.CurrentBaseClipId == "sit_edge" ? Animator.SeatContactWorld : Animator.FootContactWorld;
+            var shWorld = Matrix4x4.CreateTranslation(shadowAnchor);
             cb.World = Matrix4x4.Transpose(shWorld);
             D3D11Native.UpdateSubresource(_ctx, _frameCb, (IntPtr)(&cb));
             D3D11Native.OMSetBlendState(_ctx, _blendAlpha);
@@ -1226,7 +1291,10 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
         }
 
         // ==================== Pass 4: Final Filmic ToneMap + Premultiplied Alpha Output ====================
-        IntPtr targetRtv = (presentToSwapChain && _backBufferRtv != IntPtr.Zero) ? _backBufferRtv : _offscreenOutRtv;
+        bool useSwapChainTarget = presentToSwapChain && _backBufferRtv != IntPtr.Zero;
+        if (!useSwapChainTarget)
+            EnsureOffscreenReadbackTargets(_width, _height);
+        IntPtr targetRtv = useSwapChainTarget ? _backBufferRtv : _offscreenOutRtv;
         D3D11Native.RSSetViewport(_ctx, _width, _height);
         D3D11Native.OMSetRenderTargets(_ctx, targetRtv, IntPtr.Zero);
         IntPtr* postSrvs = stackalloc IntPtr[2] { _hdrResolvedSrv, _bloomASrv };
@@ -1475,6 +1543,7 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
 
     public byte[] ReadOffscreenBgraPremultiplied()
     {
+        EnsureOffscreenReadbackTargets(_width, _height);
         D3D11Native.CopyResource(_ctx, _stagingTex, _offscreenOutTex);
         int hr = D3D11Native.Map(_ctx, _stagingTex, 0, D3D11Native.D3D11_MAP_READ, out var mapped);
         D3D11Native.ThrowIfFailed(hr, "Map staging texture");
@@ -1492,6 +1561,8 @@ internal sealed unsafe partial class D3D11SceneRenderer : IDisposable
         finally
         {
             D3D11Native.Unmap(_ctx, _stagingTex);
+            if (_swapChain != IntPtr.Zero)
+                ReleaseOffscreenReadbackTargets();
         }
     }
 

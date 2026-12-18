@@ -47,8 +47,9 @@ internal static unsafe class ProceduralVfxAtlas
             if (_cachedAtlasRgba is not null) return _cachedAtlasRgba;
             var rgba = new byte[AtlasSize * AtlasSize * 4];
 
-            // Bake all 16 stylized 256x256 anime sprites in parallel across CPU cores (<5ms total!)
-            Parallel.For(0, 16, cell =>
+            // Bake all 16 stylized 256x256 anime sprites in parallel across bounded CPU cores (<5ms total!)
+            var opts = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 4) };
+            Parallel.For(0, 16, opts, cell =>
             {
                 int gx = cell % GridCols;
                 int gy = cell / GridCols;
@@ -60,6 +61,11 @@ internal static unsafe class ProceduralVfxAtlas
             _cachedAtlasRgba = rgba;
             return rgba;
         }
+    }
+
+    public static void ReleaseCache()
+    {
+        lock (BakeGate) _cachedAtlasRgba = null;
     }
 
     public static (IntPtr Texture, IntPtr Srv) UploadToD3D11(IntPtr device)

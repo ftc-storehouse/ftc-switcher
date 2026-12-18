@@ -54,6 +54,7 @@ internal static class TestProgram
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args is ["--render-v5-proof",_,..]) return PerformanceProofs.Run(args);
+        if (args is ["--bench-live-ram"]) return True3DUpgradeTests.RunLiveOrbMemoryProfile();
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
@@ -62,6 +63,7 @@ internal static class TestProgram
             MotionV5Tests.Run();
             MotionV5Tests.Live();
             True3DUpgradeTests.RunV4ZeroClipZoomAndAlphaHitTest();
+            True3DUpgradeTests.RunV34FixRegressionsTest();
             return 0;
         }
         if (args is ["--probe-agy-dialog"])
@@ -219,6 +221,7 @@ internal static class TestProgram
         Run("V4 升级 1：2x 动态无边界放大零裁切翅膀 + 64x64 透明像素点击穿透 + 全身鞋底清晰", True3DUpgradeTests.RunV4ZeroClipZoomAndAlphaHitTest);
         Run("V4 升级 2：128 骨骼 GPU 蒙皮 + SpringBone 物理 + .vrma/.vmd/.bvh 动捕 + 召唤武器残影 + 300Hz 基准", True3DUpgradeTests.RunV4Skeleton128BoneMocapSpringAndWeaponTest);
         Run("V4 升级 3：56 位全动漫原著技能 + FTCS1 技能码 + 16 格贴图集 + 只读安全碎屏/文件幻术 + 3 秒 GIF 导出", True3DUpgradeTests.RunV4All56SkillsVfxAtlasSafeIllusionAndGifTest);
+        Run("V3.4 修复回归：裙摆无抽搐物理与大腿碰撞、子菜单零间距紧贴、坐活动窗口顶边投影、VRM 31x 顶点压缩", True3DUpgradeTests.RunV34FixRegressionsTest);
         Run("合规治理 1：v4 迁移、低频/被动/手动刷新、冷却抖动、重置窗口跳过与 429 指数退避", QuotaGovernanceTests.RunComplianceThrottlingAndGuardTest);
         Run("合规治理 2：去请求放大(3→1)、去沙箱域名、403/invalid_grant 熔断解锁、零在线缓存切号与官方 agy 解析", QuotaGovernanceTests.RunAmplificationCircuitBreakerAndOfficialCliTest);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);

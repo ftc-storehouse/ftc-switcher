@@ -160,6 +160,8 @@ internal sealed partial class True3DLiveViewport : IDisposable
     public double LastFrameMs => Volatile.Read(ref _lastFrameMs);
     public IntPtr HostHwnd => _targetHwnd;
     public float ZeroClipOrbZoom { get { lock (_stateGate) return _zeroClipOrbZoom; } }
+    public float SeatAnchorV => _liveRendererRef?.SeatAnchorV ?? 0.58f;
+    public float HeadTopV => _liveRendererRef?.HeadTopV ?? 0.14f;
 
     private True3DLiveViewport(IntPtr targetHwnd, InProcessOrbHostWindow? ownedOrbWin, int width, int height, AvatarRecipe initialRecipe, bool isOrbMode)
     {
@@ -406,6 +408,9 @@ internal sealed partial class True3DLiveViewport : IDisposable
     public void CancelActionsAndSkill() =>
         QueueAnimationCommand(a => {EndTake();a.CancelSkillAndActions();});
 
+    public void RequestGpuMemoryTrim() =>
+        QueueAnimationCommand(_ => _liveRendererRef?.TrimGpuMemory());
+
     public void SetCursorLookAt(float normX, float normY)
     {
         if (_disposed) return;
@@ -561,6 +566,12 @@ internal sealed partial class True3DLiveViewport : IDisposable
                         if (_zeroClipLockedZoom) _targetZoom = _zeroClipOrbZoom;
                     }
                     maskCounter = 0; // force fresh 64x64 alpha mask after model/artifact change!
+                    if (_isOrbMode && firstDone)
+                    {
+                        GlbVrmModelLoader.ClearModelCache();
+                        renderer.TrimGpuMemory();
+                        ProcessMemoryTrimmer.TrimIdleMemory(force: false, minCooldownMs: 3000);
+                    }
                 }
 
                 if (reqW != renderer.Width || reqH != renderer.Height)
@@ -742,7 +753,7 @@ internal sealed partial class True3DLiveViewport : IDisposable
                 renderer.Animator.SetLookAtTarget(lookAtOn ? lookX : 0f, lookAtOn ? lookY : 0f);
                 renderer.Animator.SetAudioAndTypingPulse(musicPulse, typingEnergy);
                 var skillMod = renderer.Animator.EvaluateFrame(dt, swayX, swayZ, springOn);
-                if (renderer.Animator.HasActiveMotion || skillMod.AuraIntensity > 0.02f)
+                if (renderer.Animator.NeedsHighRefresh || skillMod.AuraIntensity > 0.02f)
                     activeHighRefresh = true;
 
                 var expression=renderer.Animator.Expression;
@@ -811,10 +822,21 @@ internal sealed partial class True3DLiveViewport : IDisposable
                 {
                     firstDone = true;
                     _firstFrameReady.Set();
+                    if (_isOrbMode)
+                    {
+                        GlbVrmModelLoader.ClearModelCache();
+                        D3D11Native.ClearMemoryBytecodeCache();
+                        renderer.TrimGpuMemory();
+                        ProcessMemoryTrimmer.TrimIdleMemory(force: true, minCooldownMs: 0);
+                    }
                 }
 
                 if (!activeHighRefresh)
-                    _wakeEvent.WaitOne(28);
+                {
+                    // Calm sitting / idle poses stay silky smooth at ~60Hz (sit/dance) or ~32Hz (idle) with minimal GPU/CPU load!
+                    int idleSleepMs = renderer.Animator.CurrentBaseClipId == "idle_breath" ? 28 : 16;
+                    _wakeEvent.WaitOne(idleSleepMs);
+                }
             }
         }
         catch (Exception ex) { Trace.WriteLine(ex.Message); }

@@ -8,6 +8,16 @@ internal sealed unsafe partial class D3D11SceneRenderer
     private PerformanceComposite? _inkCache;
     internal PerformanceComposite? ActiveInk;
     internal PerformanceComposite GetInk() => _inkCache ??= new(_device);
+    internal void ReleasePerformanceCache()
+    {
+        ActiveInk = null;
+        if (_inkCache is not null)
+        {
+            _inkCache.Dispose();
+            _inkCache = null;
+            D3D11Native.TrimDxgiDevice(_device);
+        }
+    }
     internal void ResetTrail() => _bladeTrailIdxCount = (uint)(_bladeTrailCount = 0);
     private IntPtr _trimVb, _trimIb;
     private uint _trimCount;

@@ -94,6 +94,7 @@ internal sealed partial class True3DLiveViewport
     {
         _audio?.Dispose(); _audio = null;
         _take?.Dispose(); _take = null;
+        _liveRendererRef?.ReleasePerformanceCache();
         _director = null; _playing = _paused = false;
         _clock = 0;
     }

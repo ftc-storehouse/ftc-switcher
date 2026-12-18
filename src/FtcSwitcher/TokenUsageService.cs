@@ -338,6 +338,78 @@ internal static class TokenUsageService
         s = b.Slice(off, (int)len); off += (int)len; return true;
     }
 
+    private static void EnumerateCodexJsonlLines(FileStream fs, Action<byte[], int, int> onLine)
+    {
+        const int MaxLineBytes = 512 * 1024;
+        var readBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        var lineBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        int lineLen = 0;
+        bool skippingLongLine = false;
+        try
+        {
+            int n;
+            while ((n = fs.Read(readBuf, 0, readBuf.Length)) > 0)
+            {
+                int pos = 0;
+                while (pos < n)
+                {
+                    int nl = Array.IndexOf(readBuf, (byte)'\n', pos, n - pos);
+                    int segEnd = nl >= 0 ? nl : n;
+                    int segLen = segEnd - pos;
+
+                    if (!skippingLongLine && segLen > 0)
+                    {
+                        if (lineLen + segLen > MaxLineBytes)
+                        {
+                            skippingLongLine = true;
+                            lineLen = 0;
+                        }
+                        else
+                        {
+                            if (lineLen + segLen > lineBuf.Length)
+                            {
+                                var bigger = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Min(MaxLineBytes, Math.Max(lineBuf.Length * 2, lineLen + segLen)));
+                                Buffer.BlockCopy(lineBuf, 0, bigger, 0, lineLen);
+                                System.Buffers.ArrayPool<byte>.Shared.Return(lineBuf);
+                                lineBuf = bigger;
+                            }
+                            Buffer.BlockCopy(readBuf, pos, lineBuf, lineLen, segLen);
+                            lineLen += segLen;
+                        }
+                    }
+
+                    if (nl >= 0)
+                    {
+                        if (!skippingLongLine && lineLen >= 20)
+                        {
+                            int trimLen = lineLen;
+                            if (trimLen > 0 && lineBuf[trimLen - 1] == (byte)'\r') trimLen--;
+                            if (trimLen >= 20) onLine(lineBuf, 0, trimLen);
+                        }
+                        lineLen = 0;
+                        skippingLongLine = false;
+                        pos = nl + 1;
+                    }
+                    else
+                    {
+                        pos = n;
+                    }
+                }
+            }
+            if (!skippingLongLine && lineLen >= 20)
+            {
+                int trimLen = lineLen;
+                if (trimLen > 0 && lineBuf[trimLen - 1] == (byte)'\r') trimLen--;
+                if (trimLen >= 20) onLine(lineBuf, 0, trimLen);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(readBuf);
+            System.Buffers.ArrayPool<byte>.Shared.Return(lineBuf);
+        }
+    }
+
     internal static CachedUsageEntry ParseCodexRolloutFile(string path, FileFingerprint fp)
     {
         var entry = new CachedUsageEntry { Size = fp.Size, MtimeMs = fp.MtimeMs };
@@ -347,30 +419,29 @@ internal static class TokenUsageService
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var sr = new StreamReader(fs, Encoding.UTF8);
-            string? line;
-            while ((line = sr.ReadLine()) is not null)
+            EnumerateCodexJsonlLines(fs, (buf, off, len) =>
             {
-                if (line.Length < 20) continue;
-                var isTok = line.Contains("\"token_count\"", StringComparison.Ordinal);
-                var isMod = !isTok && (line.Contains("\"turn_context\"", StringComparison.Ordinal) || line.Contains("\"session_meta\"", StringComparison.Ordinal));
-                if (!isTok && !isMod) continue;
-                JsonDocument doc; try { doc = JsonDocument.Parse(line); } catch { continue; }
+                ReadOnlySpan<byte> span = buf.AsSpan(off, len);
+                var isTok = span.IndexOf("\"token_count\""u8) >= 0;
+                var isMod = !isTok && (span.IndexOf("\"turn_context\""u8) >= 0 || span.IndexOf("\"session_meta\""u8) >= 0);
+                if (!isTok && !isMod) return;
+                JsonDocument doc;
+                try { doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(buf, off, len)); } catch { return; }
                 using (doc)
                 {
                     var root = doc.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    if (root.ValueKind != JsonValueKind.Object) return;
                     if (isMod && root.TryGetProperty("payload", out var mp) && mp.ValueKind == JsonValueKind.Object)
                     {
                         if (JsonRead.Str(mp, "model", "model_name") is { } ms) model = NormalizeCodexModel(ms);
-                        continue;
+                        return;
                     }
-                    if (JsonRead.Str(root, "type") != "event_msg" || !root.TryGetProperty("payload", out var pay) || pay.ValueKind != JsonValueKind.Object || JsonRead.Str(pay, "type") != "token_count" || !pay.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) continue;
+                    if (JsonRead.Str(root, "type") != "event_msg" || !root.TryGetProperty("payload", out var pay) || pay.ValueKind != JsonValueKind.Object || JsonRead.Str(pay, "type") != "token_count" || !pay.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object) return;
                     if ((JsonRead.Str(info, "model", "model_name") ?? JsonRead.Str(pay, "model")) is { } im) model = NormalizeCodexModel(im);
 
                     var hasTot = ReadCodexCounters(info, "total_token_usage", out var tIn, out var tCr, out var tCw, out var tOut, out var tRsn);
                     var hasLast = ReadCodexCounters(info, "last_token_usage", out var lIn, out var lCr, out var lCw, out var lOut, out var lRsn);
-                    if (!hasTot && !hasLast) continue;
+                    if (!hasTot && !hasLast) return;
 
                     var sig = $"{(hasTot ? $"{tIn}:{tCr}:{tCw}:{tOut}:{tRsn}" : "-")}|{(hasLast ? $"{lIn}:{lCr}:{lCw}:{lOut}:{lRsn}" : "-")}";
                     var dup = hasTot && sig == prevSig; prevSig = sig;
@@ -381,13 +452,13 @@ internal static class TokenUsageService
                         else if (hasTot) (dIn, dCr, dCw, dOut, dRsn) = hasHw ? (tIn > hwIn ? tIn - hwIn : 0, tCr > hwCr ? tCr - hwCr : 0, tCw > hwCw ? tCw - hwCw : 0, tOut > hwOut ? tOut - hwOut : 0, tRsn > hwRsn ? tRsn - hwRsn : 0) : (tIn, tCr, tCw, tOut, tRsn);
                     }
                     if (hasTot) { if (!hasHw) { (hwIn, hwCr, hwCw, hwOut, hwRsn, hasHw) = (tIn, tCr, tCw, tOut, tRsn, true); } else { hwIn = Math.Max(hwIn, tIn); hwCr = Math.Max(hwCr, tCr); hwCw = Math.Max(hwCw, tCw); hwOut = Math.Max(hwOut, tOut); hwRsn = Math.Max(hwRsn, tRsn); } }
-                    if ((dIn | dCr | dCw | dOut | dRsn) == 0) continue;
+                    if ((dIn | dCr | dCw | dOut | dRsn) == 0) return;
 
                     var cr = Math.Min(dCr, dIn); var thk = Math.Min(dRsn, dOut);
                     var ts = TryJsonTsMs(root, "timestamp") ?? (long)fp.MtimeMs;
                     if (ts > 0) AddGroup(grouped, ts, model, dIn - cr, dOut - thk, thk, cr, dCw);
                 }
-            }
+            });
         }
         catch { }
         entry.Groups = grouped.Values.OrderBy(g => g.TimestampMs).ToList();

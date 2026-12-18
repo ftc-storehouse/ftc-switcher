@@ -13,6 +13,7 @@ namespace FtcSwitcher.True3D;
 internal static unsafe class D3D11Native
 {
     public static readonly Guid IID_IDXGIDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+    public static readonly Guid IID_IDXGIDevice3 = new("6007896c-3244-4afd-bf18-a6d3beda5023");
     public static readonly Guid IID_IDXGIFactory2 = new("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
     public static readonly Guid IID_IDXGISwapChain2 = new("a8be2ac4-199f-4946-b331-79599fb98de7");
     public static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
@@ -336,6 +337,8 @@ internal static unsafe class D3D11Native
     }
 
     private static readonly ConcurrentDictionary<string, byte[]> ShaderBytecodeCache = new(StringComparer.Ordinal);
+
+    public static void ClearMemoryBytecodeCache() => ShaderBytecodeCache.Clear();
 
     public static byte[] GetOrCompileShaderBytecode(string hlsl, string entryPoint, string target)
     {
@@ -690,6 +693,25 @@ internal static unsafe class D3D11Native
 
     // ==================== DXGI + DirectComposition Methods ====================
 
+    public static void TrimDxgiDevice(IntPtr device)
+    {
+        if (device == IntPtr.Zero) return;
+        IntPtr dxgi3 = IntPtr.Zero;
+        try
+        {
+            if (QueryInterface(device, IID_IDXGIDevice3, out dxgi3) >= 0 && dxgi3 != IntPtr.Zero)
+            {
+                // IDXGIDevice3::Trim (vtable slot 17): releases temporary D3D11/DXGI staging heaps back to OS
+                ((delegate* unmanaged[Stdcall]<IntPtr, void>)(*(void***)dxgi3)[17])(dxgi3);
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeRelease(ref dxgi3);
+        }
+    }
+
     public static IntPtr CreateSwapChainForComposition(
         IntPtr dev, uint width, uint height,
         out IntPtr dxgiDeviceOut, out IntPtr frameLatencyWaitableOut, out uint appliedFlagsOut)
@@ -715,7 +737,7 @@ internal static unsafe class D3D11Native
                 SampleDescCount = 1,
                 SampleDescQuality = 0,
                 BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount = 3,
+                BufferCount = 2,
                 Scaling = DXGI_SCALING_STRETCH,
                 SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -805,8 +827,13 @@ internal static unsafe class D3D11Native
         int hr;
         fixed (uint* pLevels = levels)
         {
-            hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x20 /*BGRA_SUPPORT*/,
+            hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x21 /*SINGLETHREADED | BGRA_SUPPORT*/,
                 pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out device, out _, out context);
+            if (hr < 0 || device == IntPtr.Zero)
+            {
+                hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x20 /*BGRA_SUPPORT*/,
+                    pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out device, out _, out context);
+            }
             if (hr < 0 || device == IntPtr.Zero)
             {
                 isWarp = true;

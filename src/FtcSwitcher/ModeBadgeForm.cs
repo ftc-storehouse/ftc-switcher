@@ -62,7 +62,8 @@ internal sealed class ModeBadgeForm : Form
     private BadgeVisualMode _visualMode = BadgeVisualMode.PillBar;
     private OrbMascotKind _mascot = OrbMascotKind.MochiCat;
     private AvatarRecipe? _customAvatar;
-    private string? _customAvatarCode;
+    private ulong _customAvatarFingerprint;
+    private bool _hasCustomAvatarFingerprint;
     private double? _quotaPercent;
     private byte _opacityAlpha = 250;
     private bool _isHealthy = true, _isBusySwitching, _isHovered, _isToggleHovered, _mouseDown, _isDragging, _dwmRoundedApplied, _layeredActive;
@@ -92,6 +93,10 @@ internal sealed class ModeBadgeForm : Form
     private int _rapidPokeCount;
     private long _lastPokeTicks;
     private bool _isDockedSitting;
+    private Rectangle _lastDockTargetRect;
+    private True3D.OrbDockMode _lastEffectiveDockMode;
+    private float _lastAppliedSeatV = float.NaN;
+    private float _lastAppliedHeadV = float.NaN;
 
     // Smooth micro-animation state (zero idle CPU via UiMotionClock)
     private float _hoverT, _toggleHoverT, _scale = 1f, _scaleVel, _blinkT, _blinkPhase, _busyAngle, _orbAnimTimeSec;
@@ -391,12 +396,18 @@ internal sealed class ModeBadgeForm : Form
         {
             Bounds = nextBounds;
         }
+        if (_isDockedSitting && _lastDockTargetRect.Width > 0)
+            ApplyCurrentDockBounds();
     }
 
     public void SetDockMode(True3D.OrbDockMode mode)
     {
-        _dockTracker.SetMode(mode);
         _isDockedSitting = mode != True3D.OrbDockMode.FreeFloat;
+        _lastAppliedSeatV = float.NaN;
+        _lastAppliedHeadV = float.NaN;
+        if (!_isDockedSitting) _lastDockTargetRect = Rectangle.Empty;
+
+        // Switch skeletal pose FIRST so SmartCamera immediately starts transitioning to sitting/peeking framing
         if (_orbLiveViewport is not null)
         {
             switch (mode)
@@ -416,6 +427,47 @@ internal sealed class ModeBadgeForm : Form
                     break;
             }
         }
+        _dockTracker.SetMode(mode);
+    }
+
+    internal static Point CalculateDockedLocation(
+        Rectangle targetRect,
+        Rectangle workingArea,
+        Rectangle monitorBounds,
+        Size orbSize,
+        True3D.OrbDockMode effectiveMode,
+        float seatAnchorV,
+        float headTopV,
+        int taskbarPadPx)
+    {
+        int nx, ny;
+        if (effectiveMode == True3D.OrbDockMode.PeekWindowSide)
+        {
+            nx = Math.Clamp(targetRect.Right - (int)(orbSize.Width * 0.36f), workingArea.Left, Math.Max(workingArea.Left, workingArea.Right - orbSize.Width));
+            ny = Math.Clamp(targetRect.Top + Math.Min(120, targetRect.Height / 3), workingArea.Top, Math.Max(workingArea.Top, workingArea.Bottom - orbSize.Height));
+            return new Point(nx, ny);
+        }
+
+        // Sit gracefully along the right-third top edge of the active window or taskbar (never blocks caption buttons!).
+        // Use the live 3D-projected SeatAnchorV (underside of thighs/hips) instead of a fixed shoe offset
+        // so her thighs rest directly on targetRect.Top with calves dangling naturally over the window's top edge!
+        float clampedSeatV = Math.Clamp(seatAnchorV, 0.35f, 0.85f);
+        float clampedHeadV = Math.Clamp(headTopV, 0.02f, 0.40f);
+        int seatPx = (int)MathF.Round(orbSize.Height * clampedSeatV);
+        int headAirPadPx = (int)MathF.Round(orbSize.Height * MathF.Max(0f, clampedHeadV - 0.02f));
+
+        nx = Math.Clamp(
+            targetRect.Left + (int)(targetRect.Width * 0.62f) - orbSize.Width / 2,
+            workingArea.Left,
+            Math.Max(workingArea.Left, workingArea.Right - orbSize.Width));
+
+        int desiredNy = targetRect.Top - seatPx;
+        int minNy = workingArea.Top - headAirPadPx;
+        int maxNy = effectiveMode == True3D.OrbDockMode.SitOnTaskbar
+            ? monitorBounds.Bottom - orbSize.Height + taskbarPadPx
+            : Math.Max(minNy, workingArea.Bottom - orbSize.Height + taskbarPadPx);
+        ny = Math.Clamp(desiredNy, minNy, maxNy);
+        return new Point(nx, ny);
     }
 
     private void OnDockAnchorUpdated(Rectangle targetRect, True3D.OrbDockMode effectiveMode)
@@ -424,25 +476,36 @@ internal sealed class ModeBadgeForm : Form
         BeginInvoke(() =>
         {
             if (IsDisposed || !Visible || _isDragging) return;
-            var scr = Screen.FromRectangle(targetRect).WorkingArea;
-            int nx, ny;
-            if (effectiveMode == True3D.OrbDockMode.PeekWindowSide)
-            {
-                nx = Math.Clamp(targetRect.Right - (int)(Width * 0.36f), scr.Left, scr.Right - Width);
-                ny = Math.Clamp(targetRect.Top + Math.Min(120, targetRect.Height / 3), scr.Top, scr.Bottom - Height);
-            }
-            else
-            {
-                // Sit gracefully along the right-third top edge of the active window or taskbar (never blocks close button!)
-                nx = Math.Clamp(targetRect.Left + (int)(targetRect.Width * 0.62f) - Width / 2, scr.Left, scr.Right - Width);
-                ny = Math.Clamp(targetRect.Top - (int)(Height * 0.78f), scr.Top - Height / 6, scr.Bottom - Height + S(12));
-            }
-            var nextBounds = new Rectangle(nx, ny, Width, Height);
-            if (_orbLiveViewport is not null)
-                _orbLiveViewport.SyncOrbWindowWithOwner(Handle, nextBounds, Visible);
-            else
-                Location = new Point(nx, ny);
+            _lastDockTargetRect = targetRect;
+            _lastEffectiveDockMode = effectiveMode;
+            ApplyCurrentDockBounds();
         });
+    }
+
+    private void ApplyCurrentDockBounds()
+    {
+        if (_lastDockTargetRect.Width <= 0 || _lastDockTargetRect.Height <= 0) return;
+        var screen = Screen.FromRectangle(_lastDockTargetRect);
+        float seatV = _orbLiveViewport?.SeatAnchorV ?? 0.58f;
+        float headV = _orbLiveViewport?.HeadTopV ?? 0.14f;
+        _lastAppliedSeatV = seatV;
+        _lastAppliedHeadV = headV;
+
+        var loc = CalculateDockedLocation(
+            _lastDockTargetRect,
+            screen.WorkingArea,
+            screen.Bounds,
+            Size,
+            _lastEffectiveDockMode,
+            seatV,
+            headV,
+            S(8));
+
+        var nextBounds = new Rectangle(loc.X, loc.Y, Width, Height);
+        if (_orbLiveViewport is not null)
+            _orbLiveViewport.SyncOrbWindowWithOwner(Handle, nextBounds, Visible);
+        else
+            Location = loc;
     }
 
     private void TickDesktopCompanionSensing()
@@ -470,6 +533,19 @@ internal sealed class ModeBadgeForm : Form
                 vp.SetCursorLookAt(0f, 0f); // cursor very far away -> relax gaze forward
             else
                 vp.SetCursorLookAt(Math.Clamp(dx, -1f, 1f), Math.Clamp(dy, -1f, 1f));
+
+            // 3. Keep seated thigh alignment locked onto active window top as SmartCamera transitions to sit_edge framing
+            if (_isDockedSitting && !_isDragging && _lastDockTargetRect.Width > 0)
+            {
+                float curSeatV = vp.SeatAnchorV;
+                float curHeadV = vp.HeadTopV;
+                if (float.IsNaN(_lastAppliedSeatV)
+                    || MathF.Abs(curSeatV - _lastAppliedSeatV) > 0.014f
+                    || MathF.Abs(curHeadV - _lastAppliedHeadV) > 0.014f)
+                {
+                    ApplyCurrentDockBounds();
+                }
+            }
         }
         catch { }
     }
@@ -548,7 +624,8 @@ internal sealed class ModeBadgeForm : Form
         var effDpi = dpi == 0 ? 96u : dpi;
         var effText = isBusySwitching ? "切换中…" : badgeText;
         var nextAlpha = (byte)Math.Clamp((int)Math.Round(Math.Clamp(opacityPercent, 75, 100) * 2.55), 185, 255);
-        var nextAvatarCode = mascot == OrbMascotKind.CustomAvatar && customAvatar is not null ? AvatarCodeCodec.Encode(customAvatar) : null;
+        bool hasNextAvatar = mascot == OrbMascotKind.CustomAvatar && customAvatar is not null;
+        ulong nextAvatarFp = hasNextAvatar ? AvatarCodeCodec.ComputeFastFingerprint(customAvatar!) : 0UL;
         var prev4D = IsNakedEye4DOrbActive();
         var prevT3 = IsTrue3DOrbActive();
         var next4D = visualMode == BadgeVisualMode.CuteOrb && mascot == OrbMascotKind.CustomAvatar && customAvatar?.IsAnimePortrait == true
@@ -558,7 +635,7 @@ internal sealed class ModeBadgeForm : Form
         var layoutChanged = modeChanged || prev4D != next4D || prevT3 != nextT3 || !string.Equals(_badgeText, effText, StringComparison.Ordinal) || _currentDpi != effDpi;
         if (!layoutChanged && _appTarget == appTarget && _mode == mode && _isHealthy == isHealthy && _isBusySwitching == isBusySwitching
             && _palette == palette && _mascot == mascot && _quotaPercent == quotaPercent && _opacityAlpha == nextAlpha
-            && string.Equals(_customAvatarCode, nextAvatarCode, StringComparison.Ordinal))
+            && _hasCustomAvatarFingerprint == hasNextAvatar && (!hasNextAvatar || _customAvatarFingerprint == nextAvatarFp))
             return;
 
         var prevQuota = _quotaPercent;
@@ -571,7 +648,8 @@ internal sealed class ModeBadgeForm : Form
         _visualMode = visualMode;
         _mascot = mascot;
         _customAvatar = customAvatar?.Clone();
-        _customAvatarCode = nextAvatarCode;
+        _hasCustomAvatarFingerprint = hasNextAvatar;
+        _customAvatarFingerprint = nextAvatarFp;
         if (nextT3 && _customAvatar?.True3D is { } t3c)
         {
             if (!_isSpinning3D && !_orbGpuLiveActive)
@@ -851,9 +929,9 @@ internal sealed class ModeBadgeForm : Form
             int nx = _dragStartFormLocation.X + dx;
             int ny = _dragStartFormLocation.Y + dy;
             long nowT = Stopwatch.GetTimestamp();
-            float dtD = Math.Clamp((float)((nowT - _dragLastTicks) / (double)Stopwatch.Frequency), 0.004f, 0.05f);
-            float vx = (pt.X - _dragLastScreenPt.X) / dtD;
-            float vy = (pt.Y - _dragLastScreenPt.Y) / dtD;
+            float dtD = Math.Clamp((float)((nowT - _dragLastTicks) / (double)Stopwatch.Frequency), 0.008f, 0.05f);
+            float vx = Math.Clamp((pt.X - _dragLastScreenPt.X) / dtD, -1400f, 1400f);
+            float vy = Math.Clamp((pt.Y - _dragLastScreenPt.Y) / dtD, -1400f, 1400f);
             _dragLastScreenPt = pt;
             _dragLastTicks = nowT;
 
@@ -983,6 +1061,11 @@ internal sealed class ModeBadgeForm : Form
             if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
             DeleteDC(memDc);
             ReleaseDC(IntPtr.Zero, screenDc);
+            if (_orbGpuLiveActive && _orbBackBuffer is not null)
+            {
+                _orbBackBuffer.Dispose();
+                _orbBackBuffer = null;
+            }
         }
     }
 

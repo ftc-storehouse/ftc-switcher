@@ -31,14 +31,15 @@ internal static class True3DUpgradeTests
 
         // 2. Verify continuous Smile Arc, Asymmetric Smirk, Mouth Openness, and Independent L/R Wink deform real VRM vertices!
         Assert(GlbVrmModelLoader.TryLoadGlbOrVrm(models[0].FilePath, out var shino, out _) && shino is not null, "加载 Sendagaya Shino 失败");
-        var faceSub = shino!.SubMeshes.First(s => s.HasFaceMorphs);
+        var faceSubs = shino!.SubMeshes.Where(s => s.HasFaceMorphs).ToArray();
+        Assert(faceSubs.Length > 0, "Sendagaya Shino 应包含至少一个面部 BlendShape 子网格");
 
         Vector3[] Capture(Action<True3DAvatarConfig> mut)
         {
             var cfg = new True3DAvatarConfig { SmileArc = 0, MouthCornerLift = 0, SmileAsymmetry = 0, MouthOpenness = 0, LeftEyeClose = 0, RightEyeClose = 0 };
             mut(cfg);
             shino.ApplyExpressions(cfg);
-            return faceSub.WorkingVertices.Select(v => v.Pos).ToArray();
+            return faceSubs.SelectMany(s => s.WorkingVertices).Select(v => v.Pos).ToArray();
         }
 
         static float DiffEnergy(Vector3[] a, Vector3[] b)
@@ -1027,5 +1028,257 @@ internal static class True3DUpgradeTests
         BitConverter.TryWriteBytes(glb.AsSpan(binChunkOff + 4, 4), 0x004E4942u); // "BIN\0"
         bin.CopyTo(glb, binChunkOff + 8);
         return glb;
+    }
+
+    public static void RunV34FixRegressionsTest()
+    {
+        // 1. VRM 31x Vertex Compaction, Material Merging, ColliderGroups Parsing & Post-Upload CPU Buffer Release
+        var builtIns = True3DModelLibrary.ListAllModels().Where(m => m.IsBuiltIn).ToList();
+        Assert(builtIns.Count >= 1, "应包含内置 VRM 模型");
+        GlbVrmModelLoader.ClearModelCache();
+        Assert(GlbVrmModelLoader.TryGetCachedOrLoadGlbOrVrm(builtIns[0].FilePath, out var loaded, out var err) && loaded is not null,
+            $"加载内置 VRM 失败：{err}");
+
+        int totalVerts = loaded!.SubMeshes.Sum(s => s.BaseVertices.Length);
+        Assert(totalVerts > 5000 && totalVerts < 40_000,
+            $"VRM 顶点应已去重压缩到 <40,000（原为 793,030 重复顶点），当前={totalVerts}");
+        Assert(loaded.SubMeshes.Count >= 12 && loaded.SubMeshes.Count <= 30,
+            $"同材质非变形子网格应已合并，当前 SubMeshes={loaded.SubMeshes.Count}");
+        Assert(loaded.SubMeshes.Where(s => !s.HasFaceMorphs).All(s => ReferenceEquals(s.WorkingVertices, s.BaseVertices)),
+            "静态非变形子网格不应重复克隆 WorkingVertices");
+
+        var sk = loaded.Skeleton;
+        Assert(sk is not null && sk.ColliderGroups.Length >= 10, $"应解析 VRM colliderGroups，当前={sk?.ColliderGroups.Length}");
+        var skirtChains = sk!.SpringChains.Where(c => c.IsSkirt).ToArray();
+        Assert(skirtChains.Length >= 4, $"应识别裙摆 SpringBone 链，当前={skirtChains.Length}");
+        Assert(skirtChains.All(c => c.ColliderGroupIndices.Length >= 2), "裙摆链应绑定大腿碰撞体组");
+
+        // 2. Skirt Physics Stability Under Rapid Variable-dt Window Drag + Sitting Pose (Zero Spasm / Twitching)
+        var anim = new True3DSkeletonAnimator();
+        anim.BindSkeleton(sk);
+        float[] dts = [0.008f, 0.033f, 0.011f, 0.025f, 0.016f, 0.042f];
+        var prevDelta = new Dictionary<int, float>();
+        int reversals = 0;
+        float maxStepJump = 0f;
+
+        for (int f = 0; f < 90; f++)
+        {
+            float dt = dts[f % dts.Length];
+            if (f < 45)
+            {
+                float sign = (f % 10) < 5 ? 1f : -1f;
+                anim.ApplyDragImpulse(sign * 2200f, sign * 1200f, isDraggingWindow: true);
+            }
+            else if (f == 45)
+            {
+                anim.ApplyDragImpulse(0f, 0f, isDraggingWindow: false);
+            }
+
+            anim.EvaluateFrame(dt, 0f, 0f, springPhysicsEnabled: true);
+            foreach (var ch in skirtChains)
+            {
+                int rootNode = ch.NodeIndices[0];
+                var m = anim.GpuBoneMatricesTransposed;
+                // Inspect bone delta translation/rotation stability via finite values & smooth angular rate
+                int slot = Array.IndexOf(sk.PaletteToNode, rootNode);
+                if (slot < 0) continue;
+                var b = Matrix4x4.Transpose(m[slot]);
+                Assert(!float.IsNaN(b.M11) && !float.IsInfinity(b.M44), "裙摆骨骼矩阵不得出现 NaN/Inf");
+                float traceCos = Math.Clamp((b.M11 + b.M22 + b.M33 - 1f) * 0.5f, -1f, 1f);
+                float angDeg = MathF.Acos(traceCos) * (180f / MathF.PI);
+                if (prevDelta.TryGetValue(rootNode, out float prevAng))
+                {
+                    float diff = angDeg - prevAng;
+                    maxStepJump = MathF.Max(maxStepJump, MathF.Abs(diff));
+                    if (MathF.Abs(diff) > 14f) reversals++;
+                }
+                prevDelta[rootNode] = angDeg;
+            }
+        }
+        Assert(maxStepJump < 16f && reversals == 0,
+            $"拖动人物时裙摆角度单帧跳变过大（抽搐）：maxStepJump={maxStepJump:F2}°, largeReversals={reversals}");
+
+        // Switch to sit_edge and verify SeatAnchorV projection + post-upload CPU buffer release!
+        var recipe = True3DCatalog.BuildPresets()[0];
+        recipe.True3D!.ExternalModelPath = builtIns[0].FilePath;
+        recipe.True3D.CameraFraming = 1;
+        using (var renderer = new D3D11SceneRenderer(264, 304))
+        {
+            renderer.UpdateScene(recipe, 512);
+            var extLive = renderer.ActiveExternalModel!;
+            Assert(extLive.Textures.Count == 0, "上传 GPU 后活动实例 CPU 贴图数组应已释放");
+            Assert(extLive.SubMeshes.Where(s => !s.HasFaceMorphs).All(s => s.BaseVertices.Length == 0 && s.Indices.Length == 0),
+                "上传 GPU 后静态子网格 CPU 顶点与索引应已释放");
+
+            renderer.Animator.SetBaseClip(VrmaVmdMotionLoader.GetBuiltinOrDefault("sit_edge"), 0.05f);
+            for (int i = 0; i < 20; i++)
+                renderer.Animator.EvaluateFrame(0.016f, 0f, 0f, springPhysicsEnabled: true);
+            renderer.RenderFrame(new True3DCameraState(14f, 5f, 1f, 0.04f, ContactShadowAlpha: 0.32f), null, presentToSwapChain: false);
+
+            float seatV = renderer.SeatAnchorV;
+            float headV = renderer.HeadTopV;
+            Assert(seatV is >= 0.35f and <= 0.72f, $"坐姿大腿接触线 SeatAnchorV 应在画面中下部 [0.35..0.72]，当前={seatV:F3}");
+            Assert(headV is >= 0.02f and <= 0.40f, $"头顶投影 HeadTopV 应在 [0.02..0.40]，当前={headV:F3}");
+
+            // 3. Sit-on-Window-Top Alignment (Normal Window + Maximized Window!)
+            var wa = new Rectangle(0, 0, 2560, 1392);
+            var mon = new Rectangle(0, 0, 2560, 1440);
+            var orbSz = new Size(264, 304);
+
+            var normalWin = new Rectangle(400, 380, 1200, 800);
+            var sitNormal = ModeBadgeForm.CalculateDockedLocation(normalWin, wa, mon, orbSz, OrbDockMode.SitOnWindowTop, seatV, headV, 8);
+            float projectedSeatY = sitNormal.Y + orbSz.Height * seatV;
+            Assert(MathF.Abs(projectedSeatY - normalWin.Top) <= 2f,
+                $"普通窗口坐姿大腿应精准落在窗口顶边 Y={normalWin.Top}，当前={projectedSeatY:F1}");
+
+            var maxWin = new Rectangle(0, 0, 2560, 1392);
+            var sitMax = ModeBadgeForm.CalculateDockedLocation(maxWin, wa, mon, orbSz, OrbDockMode.SitOnWindowTop, seatV, headV, 8);
+            Assert(sitMax.Y < 100 && sitMax.Y + orbSz.Height * headV >= -8,
+                $"最大化窗口应停靠在活动窗口顶部且不裁切头顶，而非掉回任务栏，当前 Y={sitMax.Y}");
+        }
+
+        // 4. Context Menu Submenu Flush Positioning (Zero 89px Gap!)
+        using (var hostForm = new Form { Width = 200, Height = 200, StartPosition = FormStartPosition.Manual, Location = new Point(100, 100), ShowInTaskbar = false, Opacity = 0 })
+        using (var menu = new ContextMenuStrip())
+        {
+            var longItem = new ToolStripMenuItem("左键拖动改为移动悬浮球（关闭则左键360°旋转）");
+            var subItem = new ToolStripMenuItem("⚡ 动作与技能演武");
+            subItem.DropDownItems.Add(new ToolStripMenuItem("加载中…") { Enabled = false });
+            subItem.DropDownOpening += (_, _) =>
+            {
+                subItem.DropDownItems.Clear();
+                subItem.DropDownItems.Add(new ToolStripMenuItem("当前角色：罗罗诺亚·索隆（海贼王）") { Enabled = false });
+                subItem.DropDownItems.Add(new ToolStripSeparator());
+                subItem.DropDownItems.Add(new ToolStripMenuItem("⚔ 释放小技 / 连招：三刀流·炼狱鬼斩 (Ctrl+Shift+Q)"));
+                subItem.DropDownItems.Add(new ToolStripMenuItem("🔥 释放全屏奥义：阎王三刀流·三千世界 (Ctrl+Shift+R)"));
+                subItem.DropDownItems.Add(new ToolStripMenuItem("⛔ 立即停止当前特效与动作 (Esc)"));
+                if (subItem.DropDown is { } dd) ModernMenuStyling.RefreshDropDown(dd);
+            };
+            menu.Items.Add(longItem);
+            menu.Items.Add(subItem);
+            ModernMenuStyling.Apply(menu, SwitcherPalette.CloudCream, UiCornerStyle.CuteRound);
+
+            hostForm.Show();
+            menu.Show(new Point(220, 220));
+            Application.DoEvents();
+            subItem.ShowDropDown();
+            Application.DoEvents();
+
+            int gap = subItem.DropDown.Left - menu.Right;
+            int subH = subItem.DropDown.Height;
+            menu.Close();
+            hostForm.Close();
+
+            Assert(Math.Abs(gap) <= 6, $"动作子菜单应紧贴父菜单边缘（|gap|<=6px），当前 gap={gap}px");
+            Assert(subH >= 100, $"子菜单高度应正常展开而不被截断，当前 height={subH}px");
+            Console.Write($" [Verts={totalVerts} | SubMeshes={loaded.SubMeshes.Count} | MaxSkirtStep={maxStepJump:F2}° | MenuGap={gap}px]");
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public nuint PeakWorkingSetSize;
+        public nuint WorkingSetSize;
+        public nuint QuotaPeakPagedPoolUsage;
+        public nuint QuotaPagedPoolUsage;
+        public nuint QuotaPeakNonPagedPoolUsage;
+        public nuint QuotaNonPagedPoolUsage;
+        public nuint PagefileUsage;
+        public nuint PeakPagefileUsage;
+        public nuint PrivateUsage;
+        public nuint PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+
+    [System.Runtime.InteropServices.DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool GetProcessMemoryInfo(IntPtr hProcess, out PROCESS_MEMORY_COUNTERS_EX2 ppsmemCounters, uint cb);
+
+    /// <summary>
+    /// Profiles real live full SwitcherTrayContext + ModeBadgeForm + True3DLiveViewport + Sendagaya_Shino.vrm memory &amp; thread usage.
+    /// </summary>
+    public static int RunLiveOrbMemoryProfile()
+    {
+        static void Report(string stage)
+        {
+            using var proc = Process.GetCurrentProcess();
+            proc.Refresh();
+            double ws = proc.WorkingSet64 / (1024.0 * 1024.0);
+            double priv = proc.PrivateMemorySize64 / (1024.0 * 1024.0);
+            double privWs = -1;
+            if (GetProcessMemoryInfo(proc.Handle, out var pmc, (uint)System.Runtime.InteropServices.Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>()))
+                privWs = pmc.PrivateWorkingSetSize / (1024.0 * 1024.0);
+            double gc = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
+            Console.WriteLine($"[{stage,-28}] PrivWS={privWs,5:F2} MB | WS={ws,6:F2} MB | Commit={priv,6:F2} MB | GC={gc,5:F2} MB | Thr={proc.Threads.Count,2}");
+        }
+
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Report("0_Boot");
+
+        string tmpAppData = Path.Combine(Path.GetTempPath(), "ftc-live-ram-bench-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpAppData);
+        try
+        {
+            var settings = new SwitcherSettings
+            {
+                BadgeStyle = BadgeVisualMode.CuteOrb,
+                OrbMascot = OrbMascotKind.CustomAvatar,
+                OrbAlwaysVisible = true,
+                True3DPersistentGpuOrb = true,
+                True3DDesktopGiEnabled = true,
+                True3DTypingAuraEnabled = true,
+                True3DDockMode = 1,
+                CustomAvatar = True3DCatalog.BuildPresets()[0]
+            };
+            settings.CustomAvatar.True3D!.ExternalModelPath = "builtin:Sendagaya_Shino.vrm";
+            settings.TrySave(tmpAppData);
+
+            using var ctx = new SwitcherTrayContext(
+                codexHomeOverride: tmpAppData,
+                appDataOverride: tmpAppData,
+                antigravityHomeOverride: tmpAppData,
+                showPanelOnStartup: false,
+                openAccountManagerOnStartup: false);
+
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 2000)
+            {
+                Application.DoEvents();
+                Thread.Sleep(16);
+            }
+            Report("1_FullApp_LiveGpuOrb_2s");
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 4000)
+            {
+                Application.DoEvents();
+                Thread.Sleep(16);
+            }
+            Report("2_FullApp_Idle6s_Live3D");
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 6000)
+            {
+                Application.DoEvents();
+                Thread.Sleep(16);
+            }
+            Report("3_FullApp_Steady12s_Live3D");
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 6000)
+            {
+                Application.DoEvents();
+                Thread.Sleep(16);
+            }
+            Report("4_FullApp_Steady18s_Live3D");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpAppData, recursive: true); } catch { }
+        }
+        return 0;
     }
 }

@@ -1,4 +1,5 @@
 using System.Drawing.Imaging;
+using System.IO.MemoryMappedFiles;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -47,9 +48,9 @@ internal sealed class VrmSubMesh
     public VrmRegionTag Region { get; init; } = VrmRegionTag.Other;
     public bool HasFaceMorphs => MorphTargets.Count > 0;
 
-    public True3DVertex[] BaseVertices { get; init; } = Array.Empty<True3DVertex>();
-    public True3DVertex[] WorkingVertices { get; init; } = Array.Empty<True3DVertex>();
-    public uint[] Indices { get; init; } = Array.Empty<uint>();
+    public True3DVertex[] BaseVertices { get; set; } = Array.Empty<True3DVertex>();
+    public True3DVertex[] WorkingVertices { get; set; } = Array.Empty<True3DVertex>();
+    public uint[] Indices { get; set; } = Array.Empty<uint>();
     public List<VrmMorphTarget> MorphTargets { get; } = [];
 }
 
@@ -88,6 +89,7 @@ internal sealed class LoadedExternalModel
     public VrmSkeletonData? Skeleton { get; init; }
 
     private bool _hadExpression;
+    private readonly Dictionary<(int Mesh, int Target), (float Weight, float AsymBias)> _exprWeights = [];
 
     public LoadedExternalModel CreateLightweightInstance()
     {
@@ -142,6 +144,26 @@ internal sealed class LoadedExternalModel
     }
 
     /// <summary>
+    /// Drops CPU-side texture bytes and immutable vertex/index arrays on this live viewport instance
+    /// once D3D11 has uploaded them into GPU resources. Keeps only morph-driven face vertices (~200 KB).
+    /// </summary>
+    public void ReleaseUploadedCpuBuffers()
+    {
+        Textures.Clear();
+        Textures.TrimExcess();
+        for (int i = 0; i < SubMeshes.Count; i++)
+        {
+            var sm = SubMeshes[i];
+            sm.Indices = Array.Empty<uint>();
+            if (!sm.HasFaceMorphs)
+            {
+                sm.BaseVertices = Array.Empty<True3DVertex>();
+                sm.WorkingVertices = Array.Empty<True3DVertex>();
+            }
+        }
+    }
+
+    /// <summary>
     /// Evaluates continuous facial expression parameters (SmileArc, SmileAsymmetry, MouthOpenness,
     /// MouthCornerLift, Left/Right Eye Wink, BrowTilt, MouthOverlay Fang, Companion SmileDelta &amp; BlinkT)
     /// directly onto the real VRM / glTF morph targets!
@@ -161,8 +183,9 @@ internal sealed class LoadedExternalModel
         float browTilt = Math.Clamp(cfg.BrowTilt + browDelta, -45f, 45f) / 45f;                  // -1 sorrow .. +1 angry
         bool wantFang = cfg.MouthOverlay is True3DMouthOverlay.SingleFang or True3DMouthOverlay.TwinFangs;
 
-        // Build per-(mesh, target) weights with optional horizontal X asymmetry mask (-1 left only, +1 right only, 0 symmetric)
-        var weights = new Dictionary<(int Mesh, int Target), (float Weight, float AsymBias)>();
+        // Reuse per-instance weight map so blinking / expression frames allocate zero heap dictionaries!
+        var weights = _exprWeights;
+        weights.Clear();
 
         void AddSem(string semKey, float w, float asymBias = 0f)
         {
@@ -325,7 +348,7 @@ internal static class GlbVrmModelLoader
 
     private static readonly object ModelCacheGate = new();
     private static readonly List<(string CacheKey, LoadedExternalModel Model)> ModelLruCache = [];
-    private const int MaxCachedModels = 4;
+    private const int MaxCachedModels = 1;
 
     /// <summary>
     /// Thread-safe bounded LRU cache returning a lightweight per-viewport instance in &lt;0.1ms (10,000x faster than cold VRM reload!).
@@ -390,7 +413,7 @@ internal static class GlbVrmModelLoader
         lock (ModelCacheGate) ModelLruCache.Clear();
     }
 
-    public static bool TryLoadGlbOrVrm(string filePath, out LoadedExternalModel? model, out string error)
+    public static unsafe bool TryLoadGlbOrVrm(string filePath, out LoadedExternalModel? model, out string error)
     {
         model = null;
         error = string.Empty;
@@ -402,11 +425,20 @@ internal static class GlbVrmModelLoader
 
         try
         {
-            var bytes = File.ReadAllBytes(filePath);
-            if (bytes.Length < 20) { error = "文件过小，不是有效的 .glb/.vrm 文件。"; return false; }
+            long fileLen = new FileInfo(filePath).Length;
+            if (fileLen < 20 || fileLen > int.MaxValue) { error = "文件过小或过大，不是有效的 .glb/.vrm 文件。"; return false; }
 
-            uint magic = BitConverter.ToUInt32(bytes, 0);
-            uint version = BitConverter.ToUInt32(bytes, 4);
+            using var mmf = MemoryMappedFile.CreateFromFile(filePath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+            using var accessor = mmf.CreateViewAccessor(0, fileLen, MemoryMappedFileAccess.Read);
+            byte* basePtr = null;
+            accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
+            try
+            {
+            int totalBytesLen = (int)fileLen;
+            ReadOnlySpan<byte> allSpan = new(basePtr, totalBytesLen);
+
+            uint magic = BitConverter.ToUInt32(allSpan[..4]);
+            uint version = BitConverter.ToUInt32(allSpan.Slice(4, 4));
             if (magic != GlbMagic || version != 2)
             {
                 error = "仅支持标准二进制 glTF 2.0 (.glb) 或 VRM (.vrm) 文件。";
@@ -416,19 +448,19 @@ internal static class GlbVrmModelLoader
             int binOffset = -1, binLength = 0;
             ReadOnlySpan<byte> jsonSpan = default;
             int offset = 12;
-            while (offset + 8 <= bytes.Length)
+            while (offset + 8 <= totalBytesLen)
             {
-                int chunkLen = BitConverter.ToInt32(bytes, offset);
-                uint chunkType = BitConverter.ToUInt32(bytes, offset + 4);
+                int chunkLen = BitConverter.ToInt32(allSpan.Slice(offset, 4));
+                uint chunkType = BitConverter.ToUInt32(allSpan.Slice(offset + 4, 4));
                 offset += 8;
-                if (chunkLen < 0 || offset + chunkLen > bytes.Length) break;
-                if (chunkType == ChunkJson) jsonSpan = bytes.AsSpan(offset, chunkLen);
+                if (chunkLen < 0 || offset + chunkLen > totalBytesLen) break;
+                if (chunkType == ChunkJson) jsonSpan = allSpan.Slice(offset, chunkLen);
                 else if (chunkType == ChunkBin) { binOffset = offset; binLength = chunkLen; }
                 offset += chunkLen;
             }
 
             if (jsonSpan.IsEmpty || binOffset < 0 || binLength <= 0) { error = "GLB/VRM 缺少 JSON 或 BIN 数据块。"; return false; }
-            ReadOnlySpan<byte> binSpan = bytes.AsSpan(binOffset, binLength);
+            ReadOnlySpan<byte> binSpan = allSpan.Slice(binOffset, binLength);
 
             using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(jsonSpan).TrimEnd('\0'));
             var root = doc.RootElement;
@@ -604,8 +636,8 @@ internal static class GlbVrmModelLoader
                 }
             }
 
-            // Parse VRM 0.x secondaryAnimation & VRM 1.0 VRMC_springBone hair/skirt/ribbon physics chains
-            var springChains = ParseVrmSpringBoneChains(root, nodeCount, nodeChildren);
+            // Parse VRM 0.x secondaryAnimation & VRM 1.0 VRMC_springBone hair/skirt/ribbon physics chains + colliders
+            var (springChains, springColliderGroups) = ParseVrmSpringBoneChainsAndColliders(root, nodeCount, nodeChildren, nodeNames);
 
             // Build prioritized 128-slot GPU Bone Palette (Humanoid core -> SpringBones -> remaining skin joints!)
             var humanoidNodes = new int[(int)HumanoidBoneId.Count];
@@ -660,7 +692,7 @@ internal static class GlbVrmModelLoader
                 return paletteList.Count > 0 ? 0 : -1;
             }
 
-            // 4. Decode Referenced BaseColor Textures (cached by image index, max 1024px for face/eye, 512px for body/hair!)
+            // 4. Decode ONLY Referenced BaseColor / _MainTex Textures (skipping unused normal/emission/thumb PNGs!)
             var texturesEl = root.TryGetProperty("textures", out var tx) ? tx : default;
             var imagesEl = root.TryGetProperty("images", out var im) ? im : default;
             var materialsEl = root.TryGetProperty("materials", out var ml) ? ml : default;
@@ -668,40 +700,48 @@ internal static class GlbVrmModelLoader
             var decodedTexList = new List<VrmDecodedTexture>();
             var imageIdxToDecodedIdx = new Dictionary<int, int>();
 
-            // Pre-decode all embedded PNG/JPG textures in parallel across CPU cores (3-4x faster cold VRM load!)
-            var parallelDecodedImages = new VrmDecodedTexture?[imagesEl.ValueKind == JsonValueKind.Array ? imagesEl.GetArrayLength() : 0];
-            if (parallelDecodedImages.Length > 0)
+            int totalImageCount = imagesEl.ValueKind == JsonValueKind.Array ? imagesEl.GetArrayLength() : 0;
+            var parallelDecodedImages = new VrmDecodedTexture?[totalImageCount];
+            if (totalImageCount > 0)
             {
-                // Pre-scan which images are used by face/skin/eye materials (1024px) vs outfit/hair (512px)
-                var imageMaxDims = new int[parallelDecodedImages.Length];
+                var imageUsed = new bool[totalImageCount];
+                var imageMaxDims = new int[totalImageCount];
                 Array.Fill(imageMaxDims, 512);
                 if (materialsEl.ValueKind == JsonValueKind.Array && texturesEl.ValueKind == JsonValueKind.Array)
                 {
+                    int texCount = texturesEl.GetArrayLength();
                     int mCount = materialsEl.GetArrayLength();
                     for (int mi = 0; mi < mCount; mi++)
                     {
                         var mat = materialsEl[mi];
-                        string mn = mat.TryGetProperty("name", out var mne) ? (mne.GetString() ?? "") : "";
-                        var reg = ClassifyMaterialRegion(mn, mn);
-                        if (reg is VrmRegionTag.Skin or VrmRegionTag.Eye or VrmRegionTag.FaceDecal)
+                        int tIdx = -1;
+                        if (mat.TryGetProperty("pbrMetallicRoughness", out var pbr)
+                            && pbr.TryGetProperty("baseColorTexture", out var bct)
+                            && bct.TryGetProperty("index", out var bti))
+                            tIdx = bti.GetInt32();
+                        if (tIdx < 0 && vrm0MatProps.TryGetValue(mi, out var mp) && mp.MainTex >= 0)
+                            tIdx = mp.MainTex;
+                        if (tIdx >= 0 && tIdx < texCount && texturesEl[tIdx].TryGetProperty("source", out var se))
                         {
-                            int tIdx = -1;
-                            if (vrm0MatProps.TryGetValue(mi, out var mp) && mp.MainTex >= 0) tIdx = mp.MainTex;
-                            else if (mat.TryGetProperty("pbrMetallicRoughness", out var pbr) && pbr.TryGetProperty("baseColorTexture", out var bct) && bct.TryGetProperty("index", out var bti))
-                                tIdx = bti.GetInt32();
-                            if (tIdx >= 0 && tIdx < texturesEl.GetArrayLength() && texturesEl[tIdx].TryGetProperty("source", out var se))
+                            int ii = se.GetInt32();
+                            if (ii >= 0 && ii < totalImageCount)
                             {
-                                int ii = se.GetInt32();
-                                if (ii >= 0 && ii < imageMaxDims.Length) imageMaxDims[ii] = 1024;
+                                imageUsed[ii] = true;
+                                imageMaxDims[ii] = 512;
                             }
                         }
                     }
                 }
-
-                var jobs = new (int ImgIdx, int Offset, int Length, int MaxDim)[parallelDecodedImages.Length];
-                int jobCount = 0;
-                for (int ii = 0; ii < parallelDecodedImages.Length; ii++)
+                else
                 {
+                    Array.Fill(imageUsed, true);
+                }
+
+                var jobs = new (int ImgIdx, int Offset, int Length, int MaxDim)[totalImageCount];
+                int jobCount = 0;
+                for (int ii = 0; ii < totalImageCount; ii++)
+                {
+                    if (!imageUsed[ii]) continue;
                     if (imagesEl[ii].TryGetProperty("bufferView", out var bvEl))
                     {
                         var bv = bufferViews[bvEl.GetInt32()];
@@ -712,10 +752,13 @@ internal static class GlbVrmModelLoader
                     }
                 }
 
-                Parallel.For(0, jobCount, j =>
+                // Cap ThreadPool fan-out so loading a VRM never spawns dozens of idle OS worker threads
+                nint baseAddr = (nint)basePtr;
+                var parOpts = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 4) };
+                Parallel.For(0, jobCount, parOpts, j =>
                 {
                     var job = jobs[j];
-                    if (TryDecodeImageBytes(bytes, job.Offset, job.Length, job.MaxDim, out var rgba, out int w, out int h) && rgba is not null)
+                    if (TryDecodeImageBytes((byte*)baseAddr, totalBytesLen, job.Offset, job.Length, job.MaxDim, out var rgba, out int w, out int h) && rgba is not null)
                         parallelDecodedImages[job.ImgIdx] = new VrmDecodedTexture(rgba, w, h);
                 });
             }
@@ -775,6 +818,24 @@ internal static class GlbVrmModelLoader
                 int rigidFallbackSlot = hostNodeIdx >= 0 ? ResolvePaletteSlot(hostNodeIdx) : -1;
                 Matrix4x4 rigidTransform = nodeWorld * facingFix;
 
+                // Cache skinned vertex pools & morph delta accessors per unique accessor tuple inside this mesh!
+                // VRoid VRM files often share ONE 15K-vertex POSITION accessor across 46 hair primitives (31x duplication!).
+                var skinnedPoolCache = new Dictionary<(int Pos, int Nrm, int Uv, int J, int W), (Vector3[] Pos, Vector3[] Nrm, Vector2[]? Uvs, uint[] Bi0, uint[] Bi1, uint[] Bi2, uint[] Bi3, Vector4[] Bw, Matrix4x4[]? SkinRots, bool HasRawNrm)>();
+                var morphDeltaCache = new Dictionary<int, Vector3[]>();
+
+                // Batch identical-material non-morph primitives sharing the same vertex pool into 1 draw call!
+                var mergeBuckets = new Dictionary<(int Pos, int Nrm, int Uv, int J, int W, int MatIdx, int TexIdx, VrmAlphaMode Alpha, bool Dbl, int Rq, VrmRegionTag Reg), (string Name, int MatIdx, int TexIdx, Vector4 BaseF, Vector3 ShadeF, VrmAlphaMode Alpha, float Cutoff, bool Dbl, int Rq, VrmRegionTag Reg, (int Pos, int Nrm, int Uv, int J, int W) PoolKey, List<uint> Indices)>();
+
+                bool meshHasAnyTargets = false;
+                foreach (var pCheck in prims.EnumerateArray())
+                {
+                    if (pCheck.TryGetProperty("targets", out var tc) && tc.ValueKind == JsonValueKind.Array && tc.GetArrayLength() > 0)
+                    {
+                        meshHasAnyTargets = true;
+                        break;
+                    }
+                }
+
                 int primNum = 0;
                 foreach (var prim in prims.EnumerateArray())
                 {
@@ -782,23 +843,83 @@ internal static class GlbVrmModelLoader
                     if (!prim.TryGetProperty("attributes", out var attrs) || !attrs.TryGetProperty("POSITION", out var posAccEl))
                         continue;
 
-                    var rawPos = ReadVec3Accessor(binSpan, accessors[posAccEl.GetInt32()], bufferViews);
-                    if (rawPos.Length == 0) continue;
+                    int posAcc = posAccEl.GetInt32();
+                    int nrmAcc = attrs.TryGetProperty("NORMAL", out var nrmAccEl) ? nrmAccEl.GetInt32() : -1;
+                    int uvAcc = attrs.TryGetProperty("TEXCOORD_0", out var uvAccEl) ? uvAccEl.GetInt32() : -1;
+                    int jAcc = (jointsMat is not null && attrs.TryGetProperty("JOINTS_0", out var jEl)) ? jEl.GetInt32() : -1;
+                    int wAcc = (jointsMat is not null && jAcc >= 0 && attrs.TryGetProperty("WEIGHTS_0", out var wEl)) ? wEl.GetInt32() : -1;
+                    var poolKey = (posAcc, nrmAcc, uvAcc, jAcc, wAcc);
 
-                    var rawNrm = attrs.TryGetProperty("NORMAL", out var nrmAccEl)
-                        ? ReadVec3Accessor(binSpan, accessors[nrmAccEl.GetInt32()], bufferViews)
-                        : null;
-                    var uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccEl)
-                        ? ReadVec2Accessor(binSpan, accessors[uvAccEl.GetInt32()], bufferViews)
-                        : null;
-
-                    // Skinning attributes in the source bind pose.
-                    (ushort J0, ushort J1, ushort J2, ushort J3)[]? joints0 = null;
-                    Vector4[]? weights0 = null;
-                    if (jointsMat is not null && attrs.TryGetProperty("JOINTS_0", out var jEl) && attrs.TryGetProperty("WEIGHTS_0", out var wEl))
+                    if (!skinnedPoolCache.TryGetValue(poolKey, out var pool))
                     {
-                        joints0 = ReadJointsAccessor(binSpan, accessors[jEl.GetInt32()], bufferViews);
-                        weights0 = ReadWeightsAccessor(binSpan, accessors[wEl.GetInt32()], bufferViews);
+                        var rawPos = ReadVec3Accessor(binSpan, accessors[posAcc], bufferViews);
+                        if (rawPos.Length == 0) continue;
+                        var rawNrm = nrmAcc >= 0 ? ReadVec3Accessor(binSpan, accessors[nrmAcc], bufferViews) : null;
+                        var uvs = uvAcc >= 0 ? ReadVec2Accessor(binSpan, accessors[uvAcc], bufferViews) : null;
+                        (ushort J0, ushort J1, ushort J2, ushort J3)[]? joints0 = jAcc >= 0 ? ReadJointsAccessor(binSpan, accessors[jAcc], bufferViews) : null;
+                        var weights0 = wAcc >= 0 ? ReadWeightsAccessor(binSpan, accessors[wAcc], bufferViews) : null;
+
+                        int vLen = rawPos.Length;
+                        var pArr = new Vector3[vLen];
+                        var nArr = new Vector3[vLen];
+                        var bi0Arr = new uint[vLen];
+                        var bi1Arr = new uint[vLen];
+                        var bi2Arr = new uint[vLen];
+                        var bi3Arr = new uint[vLen];
+                        var bwArr = new Vector4[vLen];
+                        bool hasSkin = jointsMat is not null && joints0 is not null && weights0 is not null;
+                        var skinRots = (hasSkin && meshHasAnyTargets) ? new Matrix4x4[vLen] : null;
+
+                        for (int i = 0; i < vLen; i++)
+                        {
+                            Vector3 p, n;
+                            if (hasSkin && i < joints0!.Length && i < weights0!.Length)
+                            {
+                                var j = joints0[i];
+                                var w = weights0[i];
+                                float wSum = w.X + w.Y + w.Z + w.W;
+                                if (wSum < 1e-4f) { w = new Vector4(1, 0, 0, 0); wSum = 1f; }
+                                float nw0 = w.X / wSum, nw1 = w.Y / wSum, nw2 = w.Z / wSum, nw3 = w.W / wSum;
+                                Matrix4x4 m = default;
+                                if (nw0 > 0 && j.J0 < jointsMat!.Length) m += jointsMat[j.J0] * nw0;
+                                if (nw1 > 0 && j.J1 < jointsMat!.Length) m += jointsMat[j.J1] * nw1;
+                                if (nw2 > 0 && j.J2 < jointsMat!.Length) m += jointsMat[j.J2] * nw2;
+                                if (nw3 > 0 && j.J3 < jointsMat!.Length) m += jointsMat[j.J3] * nw3;
+                                m *= facingFix;
+                                if (skinRots is not null) skinRots[i] = m;
+                                p = Vector3.Transform(rawPos[i], m);
+                                n = rawNrm is not null && i < rawNrm.Length ? Vector3.TransformNormal(rawNrm[i], m) : Vector3.UnitZ;
+
+                                if (jointsNodes is not null && paletteList.Count > 0)
+                                {
+                                    int s0 = j.J0 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J0]) : 0;
+                                    int s1 = j.J1 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J1]) : s0;
+                                    int s2 = j.J2 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J2]) : s0;
+                                    int s3 = j.J3 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J3]) : s0;
+                                    bi0Arr[i] = (uint)Math.Max(0, s0);
+                                    bi1Arr[i] = (uint)Math.Max(0, s1);
+                                    bi2Arr[i] = (uint)Math.Max(0, s2);
+                                    bi3Arr[i] = (uint)Math.Max(0, s3);
+                                    bwArr[i] = new Vector4(nw0, nw1, nw2, nw3);
+                                }
+                            }
+                            else
+                            {
+                                p = Vector3.Transform(rawPos[i], rigidTransform);
+                                n = rawNrm is not null && i < rawNrm.Length ? Vector3.TransformNormal(rawNrm[i], rigidTransform) : Vector3.UnitZ;
+                                if (rigidFallbackSlot >= 0)
+                                {
+                                    bi0Arr[i] = (uint)rigidFallbackSlot;
+                                    bwArr[i] = new Vector4(1f, 0f, 0f, 0f);
+                                }
+                            }
+                            float nl = n.Length();
+                            pArr[i] = p;
+                            nArr[i] = nl > 1e-5f ? n / nl : Vector3.UnitZ;
+                        }
+
+                        pool = (pArr, nArr, uvs, bi0Arr, bi1Arr, bi2Arr, bi3Arr, bwArr, skinRots, rawNrm is not null);
+                        skinnedPoolCache[poolKey] = pool;
                     }
 
                     // Material resolution
@@ -848,7 +969,6 @@ internal static class GlbVrmModelLoader
                     }
 
                     var region = ClassifyMaterialRegion(matName, meshName);
-                    // VRoid HairBack is often marked BLEND but is solid opaque hair -> promote to MASK with depth-write so it never self-sorts inside out!
                     if (alphaMode == VrmAlphaMode.Blend && matName.Contains("HairBack", StringComparison.OrdinalIgnoreCase))
                     {
                         alphaMode = VrmAlphaMode.Mask;
@@ -860,102 +980,77 @@ internal static class GlbVrmModelLoader
 
                     int decodedTexIdx = ResolveTextureIndex(gltfTexIdx, region);
 
-                    // Transform vertices (skinned A-pose OR rigid node transform)
-                    var verts = new True3DVertex[rawPos.Length];
-                    var skinRots = jointsMat is not null && joints0 is not null && weights0 is not null ? new Matrix4x4[rawPos.Length] : null;
-                    float shaderMatType = region switch
+                    uint[] rawIndices;
+                    if (prim.TryGetProperty("indices", out var idxAccEl))
+                        rawIndices = ReadIndexAccessor(binSpan, accessors[idxAccEl.GetInt32()], bufferViews);
+                    else
                     {
-                        VrmRegionTag.Skin => True3DMatType.SkinFace,
-                        VrmRegionTag.Hair => True3DMatType.Hair,
-                        VrmRegionTag.Eye => True3DMatType.ExternalTextured,
-                        VrmRegionTag.FaceDecal => True3DMatType.ExternalTextured,
-                        _ => True3DMatType.Outfit
-                    };
-                    // Encode region tag cleanly into Meta.w (0..5) and mark ExternalTextured via Meta.x = 7 (or keep matType = 7 + region in Meta.y/w!)
-                    // Convention for external multi-material models:
-                    // Meta.x = 7.0 (ExternalTextured VRM/GLB shader path), Meta.y = 0 (rigid), Meta.z = region (0=Skin,1=Hair,2=Eye,3=FaceDecal,4=Outfit,5=Other), Meta.w = hasTexture (1 or 0)
+                        rawIndices = new uint[pool.Pos.Length];
+                        for (uint i = 0; i < (uint)pool.Pos.Length; i++) rawIndices[i] = i;
+                    }
+                    if (rawIndices.Length < 3) continue;
+                    totalTris += rawIndices.Length / 3;
+
+                    bool hasTargets = prim.TryGetProperty("targets", out var targetsEl) && targetsEl.ValueKind == JsonValueKind.Array && targetsEl.GetArrayLength() > 0;
+
+                    if (!hasTargets)
+                    {
+                        // Merge sibling non-morph primitives sharing identical material & pool into a single compacted draw call!
+                        var bKey = (posAcc, nrmAcc, uvAcc, jAcc, wAcc, matIdx, decodedTexIdx, alphaMode, doubleSided, renderQueue, region);
+                        if (!mergeBuckets.TryGetValue(bKey, out var bucket))
+                        {
+                            bucket = ($"{matName}_{primNum}", matIdx, decodedTexIdx, baseFactor, shadeFactor, alphaMode, alphaCutoff, doubleSided, renderQueue, region, poolKey, new List<uint>(rawIndices.Length));
+                            mergeBuckets[bKey] = bucket;
+                        }
+                        bucket.Indices.AddRange(rawIndices);
+                        continue;
+                    }
+
+                    // Morph-driven primitive (e.g. Face.baked): compact to ONLY referenced vertices & remap sparse morph deltas!
+                    int rawVCount = pool.Pos.Length;
+                    var oldToNew = new int[rawVCount];
+                    Array.Fill(oldToNew, -1);
+                    int compactCount = 0;
+                    for (int i = 0; i < rawIndices.Length; i++)
+                    {
+                        int oi = (int)rawIndices[i];
+                        if ((uint)oi < (uint)rawVCount && oldToNew[oi] < 0)
+                            oldToNew[oi] = compactCount++;
+                    }
+                    if (compactCount == 0) continue;
+
                     var vMeta = new Vector4(True3DMatType.ExternalTextured, True3DBoneGroup.Rigid, (float)region, decodedTexIdx >= 0 ? 1f : 0f);
                     var vCol = new Vector4(baseFactor.X, baseFactor.Y, baseFactor.Z, 1f);
-
-                    for (int i = 0; i < rawPos.Length; i++)
+                    var compactVerts = new True3DVertex[compactCount];
+                    for (int oi = 0; oi < rawVCount; oi++)
                     {
-                        Vector3 p, n;
-                        uint bi0 = 0, bi1 = 0, bi2 = 0, bi3 = 0;
-                        Vector4 bw = Vector4.Zero;
-                        if (skinRots is not null && i < joints0!.Length && i < weights0!.Length)
-                        {
-                            var j = joints0[i];
-                            var w = weights0[i];
-                            float wSum = w.X + w.Y + w.Z + w.W;
-                            if (wSum < 1e-4f) { w = new Vector4(1, 0, 0, 0); wSum = 1f; }
-                            float nw0 = w.X / wSum, nw1 = w.Y / wSum, nw2 = w.Z / wSum, nw3 = w.W / wSum;
-                            Matrix4x4 m = default;
-                            if (nw0 > 0 && j.J0 < jointsMat!.Length) m += jointsMat[j.J0] * nw0;
-                            if (nw1 > 0 && j.J1 < jointsMat!.Length) m += jointsMat[j.J1] * nw1;
-                            if (nw2 > 0 && j.J2 < jointsMat!.Length) m += jointsMat[j.J2] * nw2;
-                            if (nw3 > 0 && j.J3 < jointsMat!.Length) m += jointsMat[j.J3] * nw3;
-                            m *= facingFix;
-                            skinRots[i] = m;
-                            p = Vector3.Transform(rawPos[i], m);
-                            n = rawNrm is not null && i < rawNrm.Length ? Vector3.TransformNormal(rawNrm[i], m) : Vector3.UnitZ;
-
-                            if (jointsNodes is not null && paletteList.Count > 0)
-                            {
-                                int s0 = j.J0 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J0]) : 0;
-                                int s1 = j.J1 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J1]) : s0;
-                                int s2 = j.J2 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J2]) : s0;
-                                int s3 = j.J3 < jointsNodes.Length ? ResolvePaletteSlot(jointsNodes[j.J3]) : s0;
-                                bi0 = (uint)Math.Max(0, s0);
-                                bi1 = (uint)Math.Max(0, s1);
-                                bi2 = (uint)Math.Max(0, s2);
-                                bi3 = (uint)Math.Max(0, s3);
-                                bw = new Vector4(nw0, nw1, nw2, nw3);
-                            }
-                        }
-                        else
-                        {
-                            p = Vector3.Transform(rawPos[i], rigidTransform);
-                            n = rawNrm is not null && i < rawNrm.Length ? Vector3.TransformNormal(rawNrm[i], rigidTransform) : Vector3.UnitZ;
-                            if (rigidFallbackSlot >= 0)
-                            {
-                                bi0 = (uint)rigidFallbackSlot;
-                                bw = new Vector4(1f, 0f, 0f, 0f);
-                            }
-                        }
-                        float nl = n.Length();
-                        n = nl > 1e-5f ? n / nl : Vector3.UnitZ;
+                        int ni = oldToNew[oi];
+                        if (ni < 0) continue;
+                        var p = pool.Pos[oi];
                         minP = Vector3.Min(minP, p);
                         maxP = Vector3.Max(maxP, p);
-
-                        verts[i] = new True3DVertex
+                        compactVerts[ni] = new True3DVertex
                         {
                             Pos = p,
-                            Normal = n,
-                            UV = uvs is not null && i < uvs.Length ? uvs[i] : Vector2.Zero,
+                            Normal = pool.Nrm[oi],
+                            UV = pool.Uvs is not null && oi < pool.Uvs.Length ? pool.Uvs[oi] : Vector2.Zero,
                             Color = vCol,
                             Meta = vMeta,
-                            BoneIdx0 = bi0,
-                            BoneIdx1 = bi1,
-                            BoneIdx2 = bi2,
-                            BoneIdx3 = bi3,
-                            BoneWeights = bw
+                            BoneIdx0 = pool.Bi0[oi],
+                            BoneIdx1 = pool.Bi1[oi],
+                            BoneIdx2 = pool.Bi2[oi],
+                            BoneIdx3 = pool.Bi3[oi],
+                            BoneWeights = pool.Bw[oi]
                         };
                     }
 
-                    uint[] indices;
-                    if (prim.TryGetProperty("indices", out var idxAccEl))
-                        indices = ReadIndexAccessor(binSpan, accessors[idxAccEl.GetInt32()], bufferViews);
-                    else
+                    var compactIndices = new uint[rawIndices.Length];
+                    for (int i = 0; i < rawIndices.Length; i++)
                     {
-                        indices = new uint[rawPos.Length];
-                        for (uint i = 0; i < (uint)rawPos.Length; i++) indices[i] = i;
+                        int oi = (int)rawIndices[i];
+                        compactIndices[i] = (uint)((uint)oi < (uint)rawVCount ? oldToNew[oi] : 0);
                     }
-
-                    if (indices.Length < 3) continue;
-                    totalTris += indices.Length / 3;
-
-                    // Recompute normals if missing
-                    if (rawNrm is null) RecomputeNormals(verts, indices);
+                    if (!pool.HasRawNrm) RecomputeNormals(compactVerts, compactIndices);
 
                     var sm = new VrmSubMesh
                     {
@@ -970,40 +1065,111 @@ internal static class GlbVrmModelLoader
                         DoubleSided = doubleSided,
                         RenderQueue = renderQueue,
                         Region = region,
-                        BaseVertices = verts,
-                        WorkingVertices = (True3DVertex[])verts.Clone(),
-                        Indices = indices
+                        BaseVertices = compactVerts,
+                        WorkingVertices = (True3DVertex[])compactVerts.Clone(),
+                        Indices = compactIndices
                     };
 
-                    // Parse Sparse Morph Targets (BlendShapes!)
-                    if (prim.TryGetProperty("targets", out var targetsEl) && targetsEl.ValueKind == JsonValueKind.Array)
+                    var primTargetNames = ReadTargetNames(prim);
+                    var tNames = primTargetNames.Length > 0 ? primTargetNames : meshTargetNames;
+                    int tIdx = 0;
+                    foreach (var tgt in targetsEl.EnumerateArray())
                     {
-                        var primTargetNames = ReadTargetNames(prim);
-                        var tNames = primTargetNames.Length > 0 ? primTargetNames : meshTargetNames;
-                        int tIdx = 0;
-                        foreach (var tgt in targetsEl.EnumerateArray())
+                        string tName = tIdx < tNames.Length ? tNames[tIdx] : $"Target_{tIdx}";
+                        var sparse = new List<VrmSparseDelta>();
+                        if (tgt.TryGetProperty("POSITION", out var dpEl))
                         {
-                            string tName = tIdx < tNames.Length ? tNames[tIdx] : $"Target_{tIdx}";
-                            var sparse = new List<VrmSparseDelta>();
-                            if (tgt.TryGetProperty("POSITION", out var dpEl))
+                            int dpAcc = dpEl.GetInt32();
+                            if (!morphDeltaCache.TryGetValue(dpAcc, out var deltas))
                             {
-                                var deltas = ReadVec3Accessor(binSpan, accessors[dpEl.GetInt32()], bufferViews);
-                                for (int vi = 0; vi < deltas.Length && vi < rawPos.Length; vi++)
-                                {
-                                    if (deltas[vi].LengthSquared() < 1e-10f) continue;
-                                    Vector3 td = skinRots is not null
-                                        ? Vector3.TransformNormal(deltas[vi], skinRots[vi])
-                                        : Vector3.TransformNormal(deltas[vi], rigidTransform);
-                                    sparse.Add(new VrmSparseDelta(vi, td));
-                                }
+                                deltas = ReadVec3Accessor(binSpan, accessors[dpAcc], bufferViews);
+                                morphDeltaCache[dpAcc] = deltas;
                             }
-                            sm.MorphTargets.Add(new VrmMorphTarget { Name = tName, Deltas = sparse.ToArray() });
-                            tIdx++;
+                            int lim = Math.Min(deltas.Length, rawVCount);
+                            for (int vi = 0; vi < lim; vi++)
+                            {
+                                int ni = oldToNew[vi];
+                                if (ni < 0 || deltas[vi].LengthSquared() < 1e-10f) continue;
+                                Vector3 td = pool.SkinRots is not null
+                                    ? Vector3.TransformNormal(deltas[vi], pool.SkinRots[vi])
+                                    : Vector3.TransformNormal(deltas[vi], rigidTransform);
+                                sparse.Add(new VrmSparseDelta(ni, td));
+                            }
                         }
-                        totalMorphs = Math.Max(totalMorphs, sm.MorphTargets.Count);
+                        sm.MorphTargets.Add(new VrmMorphTarget { Name = tName, Deltas = sparse.ToArray() });
+                        tIdx++;
+                    }
+                    totalMorphs = Math.Max(totalMorphs, sm.MorphTargets.Count);
+                    subMeshes.Add(sm);
+                }
+
+                // Materialize merged non-morph submeshes compacted strictly to referenced vertices (31x less memory!)
+                foreach (var bucket in mergeBuckets.Values)
+                {
+                    var pool = skinnedPoolCache[bucket.PoolKey];
+                    int rawVCount = pool.Pos.Length;
+                    var oldToNew = new int[rawVCount];
+                    Array.Fill(oldToNew, -1);
+                    int compactCount = 0;
+                    var rawIdxList = bucket.Indices;
+                    for (int i = 0; i < rawIdxList.Count; i++)
+                    {
+                        int oi = (int)rawIdxList[i];
+                        if ((uint)oi < (uint)rawVCount && oldToNew[oi] < 0)
+                            oldToNew[oi] = compactCount++;
+                    }
+                    if (compactCount == 0) continue;
+
+                    var vMeta = new Vector4(True3DMatType.ExternalTextured, True3DBoneGroup.Rigid, (float)bucket.Reg, bucket.TexIdx >= 0 ? 1f : 0f);
+                    var vCol = new Vector4(bucket.BaseF.X, bucket.BaseF.Y, bucket.BaseF.Z, 1f);
+                    var compactVerts = new True3DVertex[compactCount];
+                    for (int oi = 0; oi < rawVCount; oi++)
+                    {
+                        int ni = oldToNew[oi];
+                        if (ni < 0) continue;
+                        var p = pool.Pos[oi];
+                        minP = Vector3.Min(minP, p);
+                        maxP = Vector3.Max(maxP, p);
+                        compactVerts[ni] = new True3DVertex
+                        {
+                            Pos = p,
+                            Normal = pool.Nrm[oi],
+                            UV = pool.Uvs is not null && oi < pool.Uvs.Length ? pool.Uvs[oi] : Vector2.Zero,
+                            Color = vCol,
+                            Meta = vMeta,
+                            BoneIdx0 = pool.Bi0[oi],
+                            BoneIdx1 = pool.Bi1[oi],
+                            BoneIdx2 = pool.Bi2[oi],
+                            BoneIdx3 = pool.Bi3[oi],
+                            BoneWeights = pool.Bw[oi]
+                        };
                     }
 
-                    subMeshes.Add(sm);
+                    var compactIndices = new uint[rawIdxList.Count];
+                    for (int i = 0; i < rawIdxList.Count; i++)
+                    {
+                        int oi = (int)rawIdxList[i];
+                        compactIndices[i] = (uint)((uint)oi < (uint)rawVCount ? oldToNew[oi] : 0);
+                    }
+                    if (!pool.HasRawNrm) RecomputeNormals(compactVerts, compactIndices);
+
+                    subMeshes.Add(new VrmSubMesh
+                    {
+                        Name = bucket.Name,
+                        MeshIndex = meshIdx,
+                        MaterialIndex = bucket.MatIdx,
+                        TextureIndex = bucket.TexIdx,
+                        BaseColorFactor = bucket.BaseF,
+                        ShadeColorFactor = bucket.ShadeF,
+                        AlphaMode = bucket.Alpha,
+                        AlphaCutoff = bucket.Cutoff,
+                        DoubleSided = bucket.Dbl,
+                        RenderQueue = bucket.Rq,
+                        Region = bucket.Reg,
+                        BaseVertices = compactVerts,
+                        WorkingVertices = compactVerts, // Zero clone for static non-morph geometry!
+                        Indices = compactIndices
+                    });
                 }
             }
 
@@ -1079,7 +1245,8 @@ internal static class GlbVrmModelLoader
                 {
                     var np = (sm.BaseVertices[i].Pos - normOrigin) * normScale;
                     sm.BaseVertices[i].Pos = np;
-                    sm.WorkingVertices[i].Pos = np;
+                    if (!ReferenceEquals(sm.WorkingVertices, sm.BaseVertices))
+                        sm.WorkingVertices[i].Pos = np;
                     normMinP = Vector3.Min(normMinP, np);
                     normMaxP = Vector3.Max(normMaxP, np);
                 }
@@ -1127,7 +1294,8 @@ internal static class GlbVrmModelLoader
                     RestWorldStage = restWorldStage,
                     InvRestWorldStage = invRestStage,
                     HumanoidNodes = humanoidNodes,
-                    SpringChains = springChains
+                    SpringChains = springChains,
+                    ColliderGroups = springColliderGroups
                 };
                 if (hasHumanoid && skeletonData.GetBoneNode(HumanoidBoneId.RightUpperArm) >= 0)
                 {
@@ -1192,6 +1360,12 @@ internal static class GlbVrmModelLoader
 
             model = result;
             return true;
+            }
+            finally
+            {
+                if (basePtr != null)
+                    accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+            }
         }
         catch (Exception ex)
         {
@@ -1354,14 +1528,14 @@ internal static class GlbVrmModelLoader
         }
     }
 
-    private static bool TryDecodeImageBytes(byte[] glbBytes, int absOffset, int length, int maxDim, out byte[]? rgba, out int w, out int h)
+    private static unsafe bool TryDecodeImageBytes(byte* glbBasePtr, int totalBytesLen, int absOffset, int length, int maxDim, out byte[]? rgba, out int w, out int h)
     {
         rgba = null; w = h = 0;
-        if (absOffset < 0 || length <= 0 || absOffset + length > glbBytes.Length) return false;
+        if (glbBasePtr == null || absOffset < 0 || length <= 0 || absOffset + length > totalBytesLen) return false;
         try
         {
-            using var ms = new MemoryStream(glbBytes, absOffset, length, writable: false);
-            using var raw = new Bitmap(ms);
+            using var ums = new UnmanagedMemoryStream(glbBasePtr + absOffset, length, length, FileAccess.Read);
+            using var raw = new Bitmap(ums);
             int tw = raw.Width, th = raw.Height;
             bool needScale = tw > maxDim || th > maxDim;
             if (needScale)
@@ -1590,111 +1764,245 @@ internal static class GlbVrmModelLoader
         return order;
     }
 
-    private static VrmSpringBoneChain[] ParseVrmSpringBoneChains(JsonElement root, int nodeCount, List<int>[] children)
+    private static (VrmSpringBoneChain[] Chains, VrmSpringColliderGroup[] ColliderGroups) ParseVrmSpringBoneChainsAndColliders(
+        JsonElement root, int nodeCount, List<int>[] children, string[] nodeNames)
     {
         var chains = new List<VrmSpringBoneChain>();
-        if (!root.TryGetProperty("extensions", out var exts)) return Array.Empty<VrmSpringBoneChain>();
+        var colliderGroups = new List<VrmSpringColliderGroup>();
+        if (!root.TryGetProperty("extensions", out var exts))
+            return (Array.Empty<VrmSpringBoneChain>(), Array.Empty<VrmSpringColliderGroup>());
 
-        // VRM 0.x: extensions.VRM.secondaryAnimation.boneGroups
-        if (exts.TryGetProperty("VRM", out var vrm0)
-            && vrm0.TryGetProperty("secondaryAnimation", out var sec)
-            && sec.TryGetProperty("boneGroups", out var groups)
-            && groups.ValueKind == JsonValueKind.Array)
+        static bool NameHasAny(string comment, int[] branch, string[] names, string a, string b)
         {
-            foreach (var grp in groups.EnumerateArray())
+            if (comment.Contains(a, StringComparison.OrdinalIgnoreCase) || comment.Contains(b, StringComparison.OrdinalIgnoreCase))
+                return true;
+            for (int i = 0; i < branch.Length; i++)
             {
-                float stiff = grp.TryGetProperty("stiffiness", out var st1) ? st1.GetSingle()
-                            : (grp.TryGetProperty("stiffness", out var st2) ? st2.GetSingle() : 0.7f);
-                float drag = grp.TryGetProperty("dragForce", out var dr) ? dr.GetSingle() : 0.42f;
-                float gravPow = grp.TryGetProperty("gravityPower", out var gp) ? gp.GetSingle() : 0.1f;
-                var gravDir = new Vector3(0f, -1f, 0f);
-                if (grp.TryGetProperty("gravityDir", out var gd) && gd.ValueKind == JsonValueKind.Object)
+                int idx = branch[i];
+                if (idx >= 0 && idx < names.Length)
                 {
-                    float gx = gd.TryGetProperty("x", out var x) ? x.GetSingle() : 0f;
-                    float gy = gd.TryGetProperty("y", out var y) ? y.GetSingle() : -1f;
-                    float gz = gd.TryGetProperty("z", out var z) ? z.GetSingle() : 0f;
-                    var v = new Vector3(gx, gy, gz);
-                    if (v.LengthSquared() > 1e-5f) gravDir = Vector3.Normalize(v);
-                }
-                float hitR = grp.TryGetProperty("hitRadius", out var hr) ? hr.GetSingle() : 0.025f;
-                string comment = grp.TryGetProperty("comment", out var cm) ? (cm.GetString() ?? "") : "";
-
-                if (!grp.TryGetProperty("bones", out var bonesEl) || bonesEl.ValueKind != JsonValueKind.Array)
-                    continue;
-                foreach (var bEl in bonesEl.EnumerateArray())
-                {
-                    int rootNode = bEl.GetInt32();
-                    if (rootNode < 0 || rootNode >= nodeCount) continue;
-                    CollectLinearBranches(rootNode, children, nodeCount, branch =>
-                    {
-                        if (branch.Length >= 2)
-                        {
-                            chains.Add(new VrmSpringBoneChain
-                            {
-                                NodeIndices = branch,
-                                Stiffness = Math.Clamp(stiff, 0.08f, 3.0f),
-                                DragForce = Math.Clamp(drag, 0.05f, 0.95f),
-                                GravityPower = Math.Clamp(gravPow, 0f, 1.5f),
-                                GravityDir = gravDir,
-                                HitRadius = Math.Clamp(hitR, 0.005f, 0.25f),
-                                Comment = comment
-                            });
-                        }
-                    });
+                    var n = names[idx];
+                    if (n.Contains(a, StringComparison.OrdinalIgnoreCase) || n.Contains(b, StringComparison.OrdinalIgnoreCase))
+                        return true;
                 }
             }
+            return false;
         }
 
-        // VRM 1.0: extensions.VRMC_springBone.springs
-        if (exts.TryGetProperty("VRMC_springBone", out var sb1)
-            && sb1.TryGetProperty("springs", out var springs)
-            && springs.ValueKind == JsonValueKind.Array)
+        // VRM 0.x: extensions.VRM.secondaryAnimation.colliderGroups & boneGroups
+        if (exts.TryGetProperty("VRM", out var vrm0)
+            && vrm0.TryGetProperty("secondaryAnimation", out var sec))
         {
-            foreach (var sp in springs.EnumerateArray())
+            int vrm0ColBase = colliderGroups.Count;
+            if (sec.TryGetProperty("colliderGroups", out var cgs) && cgs.ValueKind == JsonValueKind.Array)
             {
-                if (!sp.TryGetProperty("joints", out var joints) || joints.ValueKind != JsonValueKind.Array) continue;
-                var nodes = new List<int>();
-                float stiff = 0.7f, drag = 0.42f, gravPow = 0.1f, hitR = 0.025f;
-                var gravDir = new Vector3(0f, -1f, 0f);
-                foreach (var jt in joints.EnumerateArray())
+                foreach (var cg in cgs.EnumerateArray())
                 {
-                    if (!jt.TryGetProperty("node", out var ne)) continue;
-                    int ni = ne.GetInt32();
-                    if (ni < 0 || ni >= nodeCount) continue;
-                    if (nodes.Count == 0)
+                    int nodeIdx = cg.TryGetProperty("node", out var ne) ? ne.GetInt32() : -1;
+                    var cols = new List<VrmSpringCollider>();
+                    if (nodeIdx >= 0 && nodeIdx < nodeCount
+                        && cg.TryGetProperty("colliders", out var colArr) && colArr.ValueKind == JsonValueKind.Array)
                     {
-                        if (jt.TryGetProperty("stiffness", out var s)) stiff = s.GetSingle();
-                        if (jt.TryGetProperty("dragForce", out var d)) drag = d.GetSingle();
-                        if (jt.TryGetProperty("gravityPower", out var g)) gravPow = g.GetSingle();
-                        if (jt.TryGetProperty("hitRadius", out var r)) hitR = r.GetSingle();
-                        if (jt.TryGetProperty("gravityDir", out var gd) && gd.ValueKind == JsonValueKind.Array && gd.GetArrayLength() >= 3)
+                        foreach (var col in colArr.EnumerateArray())
                         {
-                            var v = new Vector3(gd[0].GetSingle(), gd[1].GetSingle(), gd[2].GetSingle());
-                            if (v.LengthSquared() > 1e-5f) gravDir = Vector3.Normalize(v);
+                            float r = col.TryGetProperty("radius", out var re) ? re.GetSingle() : 0.04f;
+                            var off = Vector3.Zero;
+                            if (col.TryGetProperty("offset", out var oe) && oe.ValueKind == JsonValueKind.Object)
+                            {
+                                float ox = oe.TryGetProperty("x", out var x) ? x.GetSingle() : 0f;
+                                float oy = oe.TryGetProperty("y", out var y) ? y.GetSingle() : 0f;
+                                float oz = oe.TryGetProperty("z", out var z) ? z.GetSingle() : 0f;
+                                off = new Vector3(ox, oy, oz);
+                            }
+                            if (r > 1e-4f)
+                                cols.Add(new VrmSpringCollider(nodeIdx, off, Math.Clamp(r, 0.005f, 0.35f)));
                         }
                     }
-                    nodes.Add(ni);
+                    colliderGroups.Add(new VrmSpringColliderGroup { Colliders = cols.ToArray() });
                 }
-                if (nodes.Count >= 2)
+            }
+
+            if (sec.TryGetProperty("boneGroups", out var groups) && groups.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var grp in groups.EnumerateArray())
                 {
-                    chains.Add(new VrmSpringBoneChain
+                    float stiff = grp.TryGetProperty("stiffiness", out var st1) ? st1.GetSingle()
+                                : (grp.TryGetProperty("stiffness", out var st2) ? st2.GetSingle() : 0.7f);
+                    float drag = grp.TryGetProperty("dragForce", out var dr) ? dr.GetSingle() : 0.42f;
+                    float gravPow = grp.TryGetProperty("gravityPower", out var gp) ? gp.GetSingle() : 0.1f;
+                    var gravDir = new Vector3(0f, -1f, 0f);
+                    if (grp.TryGetProperty("gravityDir", out var gd) && gd.ValueKind == JsonValueKind.Object)
                     {
-                        NodeIndices = nodes.ToArray(),
-                        Stiffness = Math.Clamp(stiff, 0.08f, 3.0f),
-                        DragForce = Math.Clamp(drag, 0.05f, 0.95f),
-                        GravityPower = Math.Clamp(gravPow, 0f, 1.5f),
-                        GravityDir = gravDir,
-                        HitRadius = Math.Clamp(hitR, 0.005f, 0.25f),
-                        Comment = sp.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "") : ""
-                    });
+                        float gx = gd.TryGetProperty("x", out var x) ? x.GetSingle() : 0f;
+                        float gy = gd.TryGetProperty("y", out var y) ? y.GetSingle() : -1f;
+                        float gz = gd.TryGetProperty("z", out var z) ? z.GetSingle() : 0f;
+                        var v = new Vector3(gx, gy, gz);
+                        if (v.LengthSquared() > 1e-5f) gravDir = Vector3.Normalize(v);
+                    }
+                    float hitR = grp.TryGetProperty("hitRadius", out var hr) ? hr.GetSingle() : 0.025f;
+                    string comment = grp.TryGetProperty("comment", out var cm) ? (cm.GetString() ?? "") : "";
+
+                    var cgIdxList = new List<int>();
+                    if (grp.TryGetProperty("colliderGroups", out var cgRefs) && cgRefs.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var cr in cgRefs.EnumerateArray())
+                        {
+                            int gi = vrm0ColBase + cr.GetInt32();
+                            if (gi >= 0 && gi < colliderGroups.Count) cgIdxList.Add(gi);
+                        }
+                    }
+                    var cgIndices = cgIdxList.ToArray();
+
+                    if (!grp.TryGetProperty("bones", out var bonesEl) || bonesEl.ValueKind != JsonValueKind.Array)
+                        continue;
+                    foreach (var bEl in bonesEl.EnumerateArray())
+                    {
+                        int rootNode = bEl.GetInt32();
+                        if (rootNode < 0 || rootNode >= nodeCount) continue;
+                        CollectLinearBranches(rootNode, children, nodeCount, branch =>
+                        {
+                            if (branch.Length >= 2)
+                            {
+                                bool isSkirt = NameHasAny(comment, branch, nodeNames, "skirt", "coat");
+                                bool isBust = !isSkirt && NameHasAny(comment, branch, nodeNames, "bust", "breast");
+                                chains.Add(new VrmSpringBoneChain
+                                {
+                                    NodeIndices = branch,
+                                    ColliderGroupIndices = cgIndices,
+                                    Stiffness = Math.Clamp(stiff, 0.08f, 3.0f),
+                                    DragForce = Math.Clamp(drag, 0.05f, 0.95f),
+                                    GravityPower = Math.Clamp(gravPow, 0f, 1.5f),
+                                    GravityDir = gravDir,
+                                    HitRadius = Math.Clamp(hitR, 0.005f, 0.25f),
+                                    Comment = comment,
+                                    IsSkirt = isSkirt,
+                                    IsBust = isBust
+                                });
+                            }
+                        });
+                    }
                 }
             }
         }
 
-        // Cap total simulated spring chains to 24 most prominent chains (keeps CPU cost < 0.04ms!)
+        // VRM 1.0: extensions.VRMC_springBone.colliders, colliderGroups & springs
+        if (exts.TryGetProperty("VRMC_springBone", out var sb1))
+        {
+            var rawVrm1Cols = new List<VrmSpringCollider>();
+            if (sb1.TryGetProperty("colliders", out var cols1) && cols1.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var cEl in cols1.EnumerateArray())
+                {
+                    int nodeIdx = cEl.TryGetProperty("node", out var ne) ? ne.GetInt32() : -1;
+                    var off = Vector3.Zero;
+                    var tail = Vector3.Zero;
+                    float r = 0.04f;
+                    bool isCap = false;
+                    if (cEl.TryGetProperty("shape", out var shape))
+                    {
+                        if (shape.TryGetProperty("sphere", out var sph))
+                        {
+                            if (sph.TryGetProperty("radius", out var re)) r = re.GetSingle();
+                            if (sph.TryGetProperty("offset", out var oe) && oe.ValueKind == JsonValueKind.Array && oe.GetArrayLength() >= 3)
+                                off = new Vector3(oe[0].GetSingle(), oe[1].GetSingle(), oe[2].GetSingle());
+                        }
+                        else if (shape.TryGetProperty("capsule", out var cap))
+                        {
+                            isCap = true;
+                            if (cap.TryGetProperty("radius", out var re)) r = re.GetSingle();
+                            if (cap.TryGetProperty("offset", out var oe) && oe.ValueKind == JsonValueKind.Array && oe.GetArrayLength() >= 3)
+                                off = new Vector3(oe[0].GetSingle(), oe[1].GetSingle(), oe[2].GetSingle());
+                            if (cap.TryGetProperty("tail", out var te) && te.ValueKind == JsonValueKind.Array && te.GetArrayLength() >= 3)
+                                tail = new Vector3(te[0].GetSingle(), te[1].GetSingle(), te[2].GetSingle());
+                        }
+                    }
+                    rawVrm1Cols.Add(new VrmSpringCollider(nodeIdx, off, Math.Clamp(r, 0.005f, 0.35f), tail, isCap));
+                }
+            }
+
+            int vrm1ColBase = colliderGroups.Count;
+            if (sb1.TryGetProperty("colliderGroups", out var cgs1) && cgs1.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var cg in cgs1.EnumerateArray())
+                {
+                    var list = new List<VrmSpringCollider>();
+                    if (cg.TryGetProperty("colliders", out var idxArr) && idxArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ci in idxArr.EnumerateArray())
+                        {
+                            int k = ci.GetInt32();
+                            if (k >= 0 && k < rawVrm1Cols.Count && rawVrm1Cols[k].NodeIndex >= 0 && rawVrm1Cols[k].NodeIndex < nodeCount)
+                                list.Add(rawVrm1Cols[k]);
+                        }
+                    }
+                    colliderGroups.Add(new VrmSpringColliderGroup { Colliders = list.ToArray() });
+                }
+            }
+
+            if (sb1.TryGetProperty("springs", out var springs) && springs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sp in springs.EnumerateArray())
+                {
+                    if (!sp.TryGetProperty("joints", out var joints) || joints.ValueKind != JsonValueKind.Array) continue;
+                    var nodes = new List<int>();
+                    float stiff = 0.7f, drag = 0.42f, gravPow = 0.1f, hitR = 0.025f;
+                    var gravDir = new Vector3(0f, -1f, 0f);
+                    foreach (var jt in joints.EnumerateArray())
+                    {
+                        if (!jt.TryGetProperty("node", out var ne)) continue;
+                        int ni = ne.GetInt32();
+                        if (ni < 0 || ni >= nodeCount) continue;
+                        if (nodes.Count == 0)
+                        {
+                            if (jt.TryGetProperty("stiffness", out var s)) stiff = s.GetSingle();
+                            if (jt.TryGetProperty("dragForce", out var d)) drag = d.GetSingle();
+                            if (jt.TryGetProperty("gravityPower", out var g)) gravPow = g.GetSingle();
+                            if (jt.TryGetProperty("hitRadius", out var r)) hitR = r.GetSingle();
+                            if (jt.TryGetProperty("gravityDir", out var gd) && gd.ValueKind == JsonValueKind.Array && gd.GetArrayLength() >= 3)
+                            {
+                                var v = new Vector3(gd[0].GetSingle(), gd[1].GetSingle(), gd[2].GetSingle());
+                                if (v.LengthSquared() > 1e-5f) gravDir = Vector3.Normalize(v);
+                            }
+                        }
+                        nodes.Add(ni);
+                    }
+                    var cgIdxList = new List<int>();
+                    if (sp.TryGetProperty("colliderGroups", out var cgRefs) && cgRefs.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var cr in cgRefs.EnumerateArray())
+                        {
+                            int gi = vrm1ColBase + cr.GetInt32();
+                            if (gi >= 0 && gi < colliderGroups.Count) cgIdxList.Add(gi);
+                        }
+                    }
+                    if (nodes.Count >= 2)
+                    {
+                        var arr = nodes.ToArray();
+                        string comment = sp.TryGetProperty("name", out var nm) ? (nm.GetString() ?? "") : "";
+                        bool isSkirt = NameHasAny(comment, arr, nodeNames, "skirt", "coat");
+                        bool isBust = !isSkirt && NameHasAny(comment, arr, nodeNames, "bust", "breast");
+                        chains.Add(new VrmSpringBoneChain
+                        {
+                            NodeIndices = arr,
+                            ColliderGroupIndices = cgIdxList.ToArray(),
+                            Stiffness = Math.Clamp(stiff, 0.08f, 3.0f),
+                            DragForce = Math.Clamp(drag, 0.05f, 0.95f),
+                            GravityPower = Math.Clamp(gravPow, 0f, 1.5f),
+                            GravityDir = gravDir,
+                            HitRadius = Math.Clamp(hitR, 0.005f, 0.25f),
+                            Comment = comment,
+                            IsSkirt = isSkirt,
+                            IsBust = isBust
+                        });
+                    }
+                }
+            }
+        }
+
+        // Cap total simulated spring chains to 24 most prominent chains (keeps skirt + primary hair chains first!)
         if (chains.Count > 24)
-            chains = chains.OrderByDescending(c => c.NodeIndices.Length).Take(24).ToList();
-        return chains.ToArray();
+            chains = chains.OrderByDescending(c => c.IsSkirt ? 100 : c.NodeIndices.Length).Take(24).ToList();
+        return (chains.ToArray(), colliderGroups.ToArray());
     }
 
     private static void CollectLinearBranches(int startNode, List<int>[] children, int nodeCount, Action<int[]> onBranch)

@@ -56,9 +56,10 @@ internal sealed partial class True3DSkeletonAnimator
     public readonly Matrix4x4[] GpuBoneMatricesTransposed = new Matrix4x4[VrmSkeletonData.MaxGpuBones];
     private readonly Matrix4x4[] _boneDeltaRaw = new Matrix4x4[VrmSkeletonData.MaxGpuBones];
 
-    // SpringBone per-chain Verlet particle state
+    // SpringBone per-chain frame-rate-independent damped spring state
     private Vector3[][] _springCurTip = Array.Empty<Vector3[]>();
-    private Vector3[][] _springPrevTip = Array.Empty<Vector3[]>();
+    private Vector3[][] _springTipVel = Array.Empty<Vector3[]>();
+    private Vector3[][] _springPrevHead = Array.Empty<Vector3[]>();
     private float[][] _springSegLen = Array.Empty<float[]>();
     private Vector3[][] _springRestDirLocal = Array.Empty<Vector3[]>();
     private bool _springInitialized;
@@ -77,11 +78,12 @@ internal sealed partial class True3DSkeletonAnimator
     private bool _overlayUpperOnly;
     private float _overlaySpeedMul = 1f;
 
-    // Interactive LookAt IK & Drag Pendulum Inertia
+    // Interactive LookAt IK & Drag Pendulum Inertia (critically damped, zero skirt spasm)
     private float _lookX, _lookY, _targetLookX, _targetLookY;
-    private float _dragSwingX, _dragSwingVelX;
-    private float _dragSwingZ, _dragSwingVelZ;
+    private float _dragSwingX, _dragSwingVelX, _dragTargetX;
+    private float _dragSwingZ, _dragSwingVelZ, _dragTargetZ;
     private float _dragAirborne;
+    private bool _isWindowDragging;
     private float _musicBeatEnergy;
     private float _typingEnergy;
 
@@ -107,8 +109,10 @@ internal sealed partial class True3DSkeletonAnimator
     public Matrix4x4 LeftHandWorld { get; private set; } = Matrix4x4.CreateTranslation(-0.25f, -0.05f, 0.08f);
     public Vector3 RightWeaponTipWorld { get; private set; } = new(0.25f, 0.35f, 0.15f);
     public Vector3 FootContactWorld { get; private set; } = new(0f, -1.15f, 0f);
+    public Vector3 SeatContactWorld { get; private set; } = new(0f, -0.58f, 0.08f);
     public float ActiveSmileDelta { get; private set; }
-    public bool HasActiveMotion => _skel is not null && (_overlayClip is not null || _skillActive || _baseClip.Id != "idle_breath" || _dragAirborne > 0.02f || MathF.Abs(_lookX) > 0.01f || MathF.Abs(_lookY) > 0.01f || _musicBeatEnergy > 0.04f);
+    public bool HasActiveMotion => _skel is not null && (_overlayClip is not null || _skillActive || _baseClip.Id != "idle_breath" || _dragAirborne > 0.02f || MathF.Abs(_dragSwingX) > 0.004f || MathF.Abs(_dragSwingZ) > 0.004f || MathF.Abs(_lookX) > 0.01f || MathF.Abs(_lookY) > 0.01f || _musicBeatEnergy > 0.04f);
+    public bool NeedsHighRefresh => _skel is not null && (_overlayClip is not null || _skillActive || _isWindowDragging || _dragAirborne > 0.02f || MathF.Abs(_dragSwingX) > 0.008f || MathF.Abs(_dragSwingZ) > 0.008f || _musicBeatEnergy > 0.04f);
     public string CurrentBaseClipId => _baseClip.Id;
     public string? CurrentOverlayClipId => _overlayClip?.Id;
     public int ComboStep => _comboStep;
@@ -152,14 +156,16 @@ internal sealed partial class True3DSkeletonAnimator
 
         int chCount = skeleton.SpringChains.Length;
         _springCurTip = new Vector3[chCount][];
-        _springPrevTip = new Vector3[chCount][];
+        _springTipVel = new Vector3[chCount][];
+        _springPrevHead = new Vector3[chCount][];
         _springSegLen = new float[chCount][];
         _springRestDirLocal = new Vector3[chCount][];
         for (int c = 0; c < chCount; c++)
         {
             int n = skeleton.SpringChains[c].NodeIndices.Length;
             _springCurTip[c] = new Vector3[n];
-            _springPrevTip[c] = new Vector3[n];
+            _springTipVel[c] = new Vector3[n];
+            _springPrevHead[c] = new Vector3[n];
             _springSegLen[c] = new float[n];
             _springRestDirLocal[c] = new Vector3[n];
         }
@@ -252,16 +258,20 @@ internal sealed partial class True3DSkeletonAnimator
 
     public void ApplyDragImpulse(float velPxPerSecX, float velPxPerSecY, bool isDraggingWindow)
     {
+        _isWindowDragging = isDraggingWindow;
         if (isDraggingWindow)
         {
             _dragAirborne = 1f;
-            _dragSwingVelX = Math.Clamp(_dragSwingVelX - velPxPerSecX * 0.0045f, -12f, 12f);
-            _dragSwingVelZ = Math.Clamp(_dragSwingVelZ + velPxPerSecY * 0.0032f, -9f, 9f);
+            // Low-pass filtered gentle target lean (never accumulates unboundedly across WM_MOUSEMOVE bursts!)
+            float tx = Math.Clamp(-velPxPerSecX * 0.00014f, -0.18f, 0.18f);
+            float tz = Math.Clamp(velPxPerSecY * 0.00011f, -0.14f, 0.14f);
+            _dragTargetX = _dragTargetX * 0.65f + tx * 0.35f;
+            _dragTargetZ = _dragTargetZ * 0.65f + tz * 0.35f;
         }
-        else if (_dragAirborne > 0.35f)
+        else
         {
-            // Trigger soft downward landing bounce impulse on release!
-            _dragSwingVelZ += 4.2f;
+            _dragTargetX = 0f;
+            _dragTargetZ = 0f;
         }
     }
 
@@ -382,13 +392,24 @@ internal sealed partial class True3DSkeletonAnimator
         _lookX += (_targetLookX - _lookX) * lk;
         _lookY += (_targetLookY - _lookY) * lk;
 
-        // Damped harmonic spring for drag pendulum swing
-        float springK = 52f, dampC = 7.5f;
-        _dragSwingVelX += (-springK * _dragSwingX - dampC * _dragSwingVelX) * dt;
-        _dragSwingX = Math.Clamp(_dragSwingX + _dragSwingVelX * dt, -0.75f, 0.75f);
-        _dragSwingVelZ += (-springK * _dragSwingZ - dampC * _dragSwingVelZ) * dt;
-        _dragSwingZ = Math.Clamp(_dragSwingZ + _dragSwingVelZ * dt, -0.55f, 0.55f);
-        _dragAirborne = MathF.Max(0f, _dragAirborne - dt * 4.5f);
+        // Critically-damped harmonic spring for gentle drag lean (zeta ~ 1.12 -> zero bounce/oscillation)
+        if (!_isWindowDragging)
+        {
+            _dragTargetX = 0f;
+            _dragTargetZ = 0f;
+        }
+        else
+        {
+            float targetDecay = MathF.Exp(-6.5f * dt);
+            _dragTargetX *= targetDecay;
+            _dragTargetZ *= targetDecay;
+        }
+        const float springK = 42f, dampC = 14.5f;
+        _dragSwingVelX += (springK * (_dragTargetX - _dragSwingX) - dampC * _dragSwingVelX) * dt;
+        _dragSwingX = Math.Clamp(_dragSwingX + _dragSwingVelX * dt, -0.22f, 0.22f);
+        _dragSwingVelZ += (springK * (_dragTargetZ - _dragSwingZ) - dampC * _dragSwingVelZ) * dt;
+        _dragSwingZ = Math.Clamp(_dragSwingZ + _dragSwingVelZ * dt, -0.18f, 0.18f);
+        _dragAirborne = _isWindowDragging ? MathF.Min(1f, _dragAirborne + dt * 8f) : MathF.Max(0f, _dragAirborne - dt * 5.5f);
 
         // 4. Evaluate full VRM Skeleton Hierarchy -> Delta-from-Rest-A-Pose BoneCB[128]
         if (_skel is not null)
@@ -458,22 +479,21 @@ internal sealed partial class True3DSkeletonAnimator
                 float roll = -_lookX * 0.08f;
                 bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromYawPitchRoll(yaw, pitch, roll));
             }
-            else if (boneId == HumanoidBoneId.Hips && (MathF.Abs(_dragSwingX) > 0.005f || MathF.Abs(_dragSwingZ) > 0.005f))
+            else if (boneId == HumanoidBoneId.Hips && (MathF.Abs(_dragSwingX) > 0.003f || MathF.Abs(_dragSwingZ) > 0.003f))
             {
-                // Dragged pendulum inertia tilt
-                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromYawPitchRoll(0f, _dragSwingZ * 0.45f, _dragSwingX * 0.55f));
+                // Gentle critically-damped lean while moving the character (keeps skirt completely stable)
+                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromYawPitchRoll(0f, _dragSwingZ * 0.16f, _dragSwingX * 0.22f));
             }
-            else if ((boneId == HumanoidBoneId.LeftUpperLeg || boneId == HumanoidBoneId.RightUpperLeg) && _dragAirborne > 0.05f)
+            else if ((boneId == HumanoidBoneId.LeftUpperLeg || boneId == HumanoidBoneId.RightUpperLeg) && _dragAirborne > 0.05f && _baseClip.Id != "sit_edge")
             {
-                // Dangling legs when lifted by mouse!
-                float sign = boneId == HumanoidBoneId.LeftUpperLeg ? -1f : 1f;
-                float legSwing = _dragSwingX * 0.72f + sign * 0.14f * _dragAirborne;
-                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromYawPitchRoll(0f, -0.22f * _dragAirborne + _dragSwingZ * 0.5f, legSwing));
+                // Subtle follow-through sway without kicking legs backward through the skirt
+                float legSwing = _dragSwingX * 0.10f;
+                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromYawPitchRoll(0f, _dragSwingZ * 0.08f, legSwing));
             }
             else if ((boneId == HumanoidBoneId.LeftUpperArm || boneId == HumanoidBoneId.RightUpperArm) && _dragAirborne > 0.05f)
             {
                 float sign = boneId == HumanoidBoneId.LeftUpperArm ? -1f : 1f;
-                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, sign * 0.42f * _dragAirborne));
+                bRot = Quaternion.Normalize(bRot * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, sign * 0.10f * _dragAirborne));
             }
 
             // Apply local rotation onto RestLocalR
@@ -547,14 +567,38 @@ internal sealed partial class True3DSkeletonAnimator
             var pfR = (_worldMats[rFoot] * stageX).Translation;
             FootContactWorld = new Vector3((pfL.X + pfR.X) * 0.5f, MathF.Min(pfL.Y, pfR.Y) - 0.04f, (pfL.Z + pfR.Z) * 0.5f);
         }
+
+        int lThighN = sk.GetBoneNode(HumanoidBoneId.LeftUpperLeg);
+        int rThighN = sk.GetBoneNode(HumanoidBoneId.RightUpperLeg);
+        int hipsN = sk.GetBoneNode(HumanoidBoneId.Hips);
+        if (lThighN >= 0 && rThighN >= 0)
+        {
+            var ptL = (_worldMats[lThighN] * stageX).Translation;
+            var ptR = (_worldMats[rThighN] * stageX).Translation;
+            float thighPad = 0.085f * sk.NormScale;
+            float seatY = (ptL.Y + ptR.Y) * 0.5f - thighPad;
+            if (hipsN >= 0)
+                seatY = MathF.Min(seatY, (_worldMats[hipsN] * stageX).Translation.Y - thighPad);
+            SeatContactWorld = new Vector3((ptL.X + ptR.X) * 0.5f, seatY, (ptL.Z + ptR.Z) * 0.5f + 0.06f * sk.NormScale);
+        }
+        else if (hipsN >= 0)
+        {
+            var hp = (_worldMats[hipsN] * stageX).Translation;
+            SeatContactWorld = new Vector3(hp.X, hp.Y - 0.09f * sk.NormScale, hp.Z + 0.05f * sk.NormScale);
+        }
     }
 
     private void StepSpringBones(VrmSkeletonData sk, float dt, float orbitSwayX, float orbitSwayZ)
     {
-        var wind = new Vector3(
-            orbitSwayX * 0.55f + _dragSwingX * 0.65f + MathF.Sin(_baseTimeSec * 2.1f) * 0.04f,
+        float signVrm = sk.IsVrm0 ? -1f : 1f;
+        var baseWind = new Vector3(
+            signVrm * (orbitSwayX * 0.35f + _dragSwingX * 0.40f) + MathF.Sin(_baseTimeSec * 2.1f) * 0.025f,
             0f,
-            orbitSwayZ * 0.45f + _dragSwingZ * 0.45f + MathF.Cos(_baseTimeSec * 1.7f) * 0.03f);
+            signVrm * (orbitSwayZ * 0.28f + _dragSwingZ * 0.30f) + MathF.Cos(_baseTimeSec * 1.7f) * 0.02f);
+
+        // Fixed max substep <= 1/60s keeps spring integration unconditionally stable across 15Hz..360Hz and drag hitches
+        int substeps = dt > 0.018f ? (dt > 0.036f ? 3 : 2) : 1;
+        float h = dt / substeps;
 
         for (int c = 0; c < sk.SpringChains.Length; c++)
         {
@@ -571,8 +615,9 @@ internal sealed partial class True3DSkeletonAnimator
                     var p1 = _worldMats[nxt].Translation;
                     float segLen = MathF.Max(0.01f, Vector3.Distance(p0, p1));
                     _springSegLen[c][k] = segLen;
+                    _springPrevHead[c][k] = p0;
                     _springCurTip[c][k] = p1;
-                    _springPrevTip[c][k] = p1;
+                    _springTipVel[c][k] = Vector3.Zero;
                     if (Matrix4x4.Invert(_worldMats[cur], out var invW))
                     {
                         var ld = Vector3.TransformNormal(p1 - p0, invW);
@@ -586,7 +631,21 @@ internal sealed partial class True3DSkeletonAnimator
                 continue;
             }
 
-            float dtSq = dt * dt;
+            // Skirt & Bust are critically/over-damped with high root carry so moving/dragging NEVER causes twitching or flipping!
+            float carryRatio = chain.IsBust ? 0.96f : (chain.IsSkirt ? 0.93f : 0.65f);
+            float windScale = chain.IsBust ? 0.02f : (chain.IsSkirt ? 0.08f : 0.45f);
+            float omega = chain.IsBust
+                ? 18f + MathF.Sqrt(chain.Stiffness) * 6f
+                : (chain.IsSkirt ? 15f + MathF.Sqrt(chain.Stiffness) * 6f : 8.5f + MathF.Sqrt(chain.Stiffness) * 7f);
+            float dampRate = chain.IsBust
+                ? 2.4f * omega
+                : (chain.IsSkirt
+                    ? 2.25f * omega
+                    : (1.25f + Math.Clamp(chain.DragForce, 0.15f, 0.95f) * 0.85f) * omega);
+            float dampMul = MathF.Exp(-dampRate * h);
+            float omegaSq = omega * omega;
+            Vector3 extAccel = (chain.GravityDir * (chain.GravityPower * (chain.IsSkirt ? 0.55f : 1.4f)) + baseWind * windScale);
+
             for (int k = 0; k < nodes.Length - 1; k++)
             {
                 int cur = nodes[k];
@@ -605,26 +664,122 @@ internal sealed partial class True3DSkeletonAnimator
                 if (restDirW.LengthSquared() < 1e-6f) restDirW = -Vector3.UnitY;
                 else restDirW = Vector3.Normalize(restDirW);
 
+                Vector3 restTip = headPos + restDirW * segLen;
                 Vector3 curTip = _springCurTip[c][k];
-                Vector3 prevTip = _springPrevTip[c][k];
-                Vector3 vel = (curTip - prevTip) * (1f - chain.DragForce);
-                Vector3 nextTip = curTip + vel
-                    + restDirW * (chain.Stiffness * dtSq * 22f)
-                    + (chain.GravityDir * chain.GravityPower + wind) * (dtSq * 4.5f);
+                Vector3 vel = _springTipVel[c][k];
 
-                // Length constraint + angle clamp (keeps hair/skirts natural and never exploding!)
-                Vector3 dir = nextTip - headPos;
-                float dLen = dir.Length();
-                dir = dLen > 1e-5f ? dir / dLen : restDirW;
-                if (Vector3.Dot(dir, restDirW) < 0.35f)
-                    dir = Vector3.Normalize(Vector3.Lerp(restDirW, dir, 0.55f));
-                nextTip = headPos + dir * segLen;
+                // Carry most of the root bone's translation so pose changes / window drags don't inject shock impulses
+                Vector3 headDelta = headPos - _springPrevHead[c][k];
+                _springPrevHead[c][k] = headPos;
+                if (headDelta.LengthSquared() > 0.25f)
+                {
+                    // Large discontinuity (action reset / teleport): reset calmly to rest pose
+                    curTip = restTip;
+                    vel = Vector3.Zero;
+                }
+                else
+                {
+                    curTip += headDelta * carryRatio;
+                }
 
-                _springPrevTip[c][k] = curTip;
-                _springCurTip[c][k] = nextTip;
+                float maxSpeed = segLen * (chain.IsSkirt ? 4.5f : (chain.IsBust ? 3.5f : 9.0f));
+                float maxSpeedSq = maxSpeed * maxSpeed;
+                // Constant anti-inversion cone floor: generous for collider-driven skirts so thigh colliders
+                // smoothly lift the front skirt over seated thighs without ever fighting or oscillating against minDot!
+                float minDot = chain.IsBust ? 0.92f
+                    : (chain.IsSkirt ? -0.35f : 0.42f);
+
+                for (int sub = 0; sub < substeps; sub++)
+                {
+                    Vector3 disp = restTip - curTip;
+                    vel += (disp * omegaSq + extAccel * segLen * 4.0f) * h;
+                    vel *= dampMul;
+
+                    float vSq = vel.LengthSquared();
+                    if (vSq > maxSpeedSq) vel *= maxSpeed / MathF.Sqrt(vSq);
+
+                    Vector3 nextTip = curTip + vel * h;
+
+                    // 1. Resolve VRM 0.x / 1.0 colliderGroups in stage-scaled coordinates (keeps skirt draped cleanly over thighs!)
+                    if (chain.ColliderGroupIndices.Length > 0 && sk.ColliderGroups.Length > 0)
+                    {
+                        for (int gi = 0; gi < chain.ColliderGroupIndices.Length; gi++)
+                        {
+                            int gIdx = chain.ColliderGroupIndices[gi];
+                            if ((uint)gIdx >= (uint)sk.ColliderGroups.Length) continue;
+                            var cols = sk.ColliderGroups[gIdx].Colliders;
+                            for (int ci = 0; ci < cols.Length; ci++)
+                            {
+                                var col = cols[ci];
+                                if ((uint)col.NodeIndex >= (uint)_worldMats.Length) continue;
+                                var cMat = _worldMats[col.NodeIndex];
+                                Vector3 cCenter = Vector3.Transform(col.Offset, cMat);
+                                if (col.IsCapsule)
+                                {
+                                    Vector3 cTail = Vector3.Transform(col.TailOffset, cMat);
+                                    Vector3 ab = cTail - cCenter;
+                                    float abLenSq = ab.LengthSquared();
+                                    if (abLenSq > 1e-8f)
+                                    {
+                                        float tCap = Math.Clamp(Vector3.Dot(nextTip - cCenter, ab) / abLenSq, 0f, 1f);
+                                        cCenter += ab * tCap;
+                                    }
+                                }
+                                Vector3 diff = nextTip - cCenter;
+                                // _worldMats is in raw glTF meters (StageTransform is applied later), so col.Radius + HitRadius are 1:1 meters!
+                                float minDist = col.Radius + chain.HitRadius;
+                                float dSq = diff.LengthSquared();
+                                if (dSq < minDist * minDist)
+                                {
+                                    Vector3 pushN = dSq > 1e-8f ? diff / MathF.Sqrt(dSq) : restDirW;
+                                    nextTip = cCenter + pushN * minDist;
+                                    float vn = Vector3.Dot(vel, pushN);
+                                    if (vn < 0f) vel -= pushN * vn;
+                                    vel *= 0.65f;
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Length projection + constant anti-inversion cone clamp
+                    Vector3 dir = nextTip - headPos;
+                    float dLen = dir.Length();
+                    dir = dLen > 1e-5f ? dir / dLen : restDirW;
+
+                    float dot = Vector3.Dot(dir, restDirW);
+                    if (dot < minDot)
+                    {
+                        Vector3 perp = dir - restDirW * dot;
+                        float pLen = perp.Length();
+                        if (pLen > 1e-5f)
+                        {
+                            Vector3 perpN = perp / pLen;
+                            float sinMax = MathF.Sqrt(MathF.Max(0f, 1f - minDot * minDot));
+                            dir = Vector3.Normalize(restDirW * minDot + perpN * sinMax);
+                            float vp = Vector3.Dot(vel, perpN);
+                            if (vp > 0f) vel -= perpN * vp;
+                        }
+                        else
+                        {
+                            dir = restDirW;
+                        }
+                        vel *= 0.55f;
+                    }
+
+                    // Remove radial velocity along bone axis so length constraint stays silent
+                    vel -= dir * Vector3.Dot(vel, dir);
+                    curTip = headPos + dir * segLen;
+                }
+
+                _springCurTip[c][k] = curTip;
+                _springTipVel[c][k] = vel;
+
+                Vector3 finalDir = curTip - headPos;
+                float fLen = finalDir.Length();
+                finalDir = fLen > 1e-5f ? finalDir / fLen : restDirW;
 
                 // Rotate cur node from restDirW to simulated dir
-                Quaternion deltaQ = FromToRotation(restDirW, dir);
+                Quaternion deltaQ = FromToRotation(restDirW, finalDir);
                 Matrix4x4 rotMat = Matrix4x4.CreateFromQuaternion(deltaQ);
                 var moved = curBaseWorld;
                 moved.Translation = Vector3.Zero;
@@ -632,7 +787,7 @@ internal sealed partial class True3DSkeletonAnimator
                 moved.Translation = headPos;
                 _worldMats[cur] = moved;
 
-                // Propagate into child node immediately so multi-segment hair flows seamlessly
+                // Propagate into child node immediately so multi-segment chains flow seamlessly
                 Matrix4x4 childLoc = Matrix4x4.CreateScale(sk.BindLocalS[nxt])
                     * Matrix4x4.CreateFromQuaternion(_localRots[nxt])
                     * Matrix4x4.CreateTranslation(_localPos[nxt]);

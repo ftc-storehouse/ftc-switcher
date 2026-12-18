@@ -23,14 +23,49 @@ internal static class ProcessMemoryTrimmer
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessWorkingSetSizeEx(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize, uint flags);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public nuint PeakWorkingSetSize;
+        public nuint WorkingSetSize;
+        public nuint QuotaPeakPagedPoolUsage;
+        public nuint QuotaPagedPoolUsage;
+        public nuint QuotaPeakNonPagedPoolUsage;
+        public nuint QuotaNonPagedPoolUsage;
+        public nuint PagefileUsage;
+        public nuint PeakPagefileUsage;
+        public nuint PrivateUsage;
+        public nuint PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessMemoryInfo(IntPtr hProcess, out PROCESS_MEMORY_COUNTERS_EX2 ppsmemCounters, uint cb);
+
     private static long _lastTrimTick;
 
     public static long GetCurrentWorkingSetBytes()
     {
         try
         {
+            if (GetProcessMemoryInfo(GetCurrentProcess(), out var pmc, (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>()))
+                return (long)pmc.WorkingSetSize;
             using var p = Process.GetCurrentProcess();
             return p.WorkingSet64;
+        }
+        catch { return 0; }
+    }
+
+    public static long GetCurrentPrivateWorkingSetBytes()
+    {
+        try
+        {
+            if (GetProcessMemoryInfo(GetCurrentProcess(), out var pmc, (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>()))
+                return (long)pmc.PrivateWorkingSetSize;
+            return GetCurrentWorkingSetBytes();
         }
         catch { return 0; }
     }
@@ -52,6 +87,10 @@ internal static class ProcessMemoryTrimmer
             SwitcherSettings.ClearLoadCache();
             AnimePortraitLibrary.TrimToActivePortraitOnly();
             UiPaintCache.TrimTransientResources();
+            True3D.GlbVrmModelLoader.ClearModelCache();
+            True3D.True3DStaticCache.ClearMemoryOnly();
+            True3D.ProceduralVfxAtlas.ReleaseCache();
+            True3D.D3D11Native.ClearMemoryBytecodeCache();
 
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
