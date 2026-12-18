@@ -26,6 +26,13 @@ sealed class WsEvent {
     data class PtyOutput(val ptyId: String, val data: String, val seq: Long) : WsEvent()
     data class PtyExit(val ptyId: String, val exitCode: Int) : WsEvent()
     data class PtyScrollback(val ptyId: String, val data: String) : WsEvent()
+    data class PtySnapshot(val payload: PtySnapshotPayload) : WsEvent()
+    data class AuthScopesList(val payload: AuthScopesListPayload) : WsEvent()
+    data class AuthScopeIssued(val payload: AuthScopeIssuedPayload) : WsEvent()
+    data class AuthScopeRevoked(val payload: AuthScopeRevokedPayload) : WsEvent()
+    data class VirtualDisplayStatus(val payload: VirtualDisplayStatusPayload) : WsEvent()
+    data class VirtualDisplayEmergencyRestore(val payload: VirtualDisplayEmergencyRestorePayload) : WsEvent()
+    data class StreamTransportStatus(val payload: StreamTransportStatusPayload) : WsEvent()
     data class StreamStats(val stats: ScreenStreamStats) : WsEvent()
     data class StreamWindows(val windows: List<StreamableWindowInfo>) : WsEvent()
     data class ClipboardData(val success: Boolean, val text: String, val message: String) : WsEvent()
@@ -388,6 +395,48 @@ class FtcWebSocketClient(
                 )
             }
 
+            "pty_snapshot" -> {
+                runCatching { FtcJson.decodeFromJsonElement<PtySnapshotPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.PtySnapshot(it))
+                }
+            }
+
+            "auth_scopes_list" -> {
+                runCatching { FtcJson.decodeFromJsonElement<AuthScopesListPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.AuthScopesList(it))
+                }
+            }
+
+            "auth_scope_issued" -> {
+                runCatching { FtcJson.decodeFromJsonElement<AuthScopeIssuedPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.AuthScopeIssued(it))
+                }
+            }
+
+            "auth_scope_revoked" -> {
+                runCatching { FtcJson.decodeFromJsonElement<AuthScopeRevokedPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.AuthScopeRevoked(it))
+                }
+            }
+
+            "vdisplay_status" -> {
+                runCatching { FtcJson.decodeFromJsonElement<VirtualDisplayStatusPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.VirtualDisplayStatus(it))
+                }
+            }
+
+            "vdisplay_emergency_restore" -> {
+                runCatching { FtcJson.decodeFromJsonElement<VirtualDisplayEmergencyRestorePayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.VirtualDisplayEmergencyRestore(it))
+                }
+            }
+
+            "stream_transport_status" -> {
+                runCatching { FtcJson.decodeFromJsonElement<StreamTransportStatusPayload>(data) }.getOrNull()?.let {
+                    _events.tryEmit(WsEvent.StreamTransportStatus(it))
+                }
+            }
+
             "stream_stats" -> {
                 runCatching { FtcJson.decodeFromJsonElement<ScreenStreamStats>(data) }.getOrNull()?.let {
                     _events.tryEmit(WsEvent.StreamStats(it))
@@ -467,9 +516,45 @@ class FtcWebSocketClient(
         })
 
     fun sendPtyAttach(ptyId: String) = sendCommand("pty_attach", buildJsonObject { put("ptyId", ptyId) })
+    fun sendPtySnapshot(ptyId: String) = sendCommand("pty_snapshot", buildJsonObject { put("ptyId", ptyId) })
     fun sendPtyInput(ptyId: String, data: String) = sendCommand("pty_input", buildJsonObject { put("ptyId", ptyId); put("data", data) })
     fun sendPtyResize(ptyId: String, cols: Int, rows: Int) = sendCommand("pty_resize", buildJsonObject { put("ptyId", ptyId); put("cols", cols); put("rows", rows) })
     fun sendPtyClose(ptyId: String) = sendCommand("pty_close", buildJsonObject { put("ptyId", ptyId) })
+
+    // SR-2 / SR-3 Scoped Ed25519 Auth, Virtual Privacy Display & Iroh Transport commands
+    fun requestAuthScopesList() = sendCommand("auth_scopes_list")
+
+    fun issueAuthScopeToken(
+        scope: String,
+        ttlSeconds: Long = 3600L,
+        subjectLabel: String? = null,
+        subjectPublicKey: String? = null,
+        capabilities: Long? = null
+    ) = sendCommand("auth_scope_issue", buildJsonObject {
+        put("scope", scope)
+        put("ttlSeconds", ttlSeconds)
+        if (!subjectLabel.isNullOrBlank()) put("subjectLabel", subjectLabel)
+        if (!subjectPublicKey.isNullOrBlank()) put("subjectPublicKey", subjectPublicKey)
+        if (capabilities != null) put("capabilities", capabilities)
+    })
+
+    fun revokeAuthScope(
+        scope: String,
+        tokenId: String? = null,
+        revokeAll: Boolean = false,
+        reason: String? = null,
+        subjectPublicKey: String? = null
+    ) = sendCommand("auth_scope_revoke", buildJsonObject {
+        put("scope", scope)
+        if (!tokenId.isNullOrBlank()) put("tokenId", tokenId)
+        if (revokeAll) put("revokeAll", true)
+        if (!reason.isNullOrBlank()) put("reason", reason)
+        if (!subjectPublicKey.isNullOrBlank()) put("subjectPublicKey", subjectPublicKey)
+    })
+
+    fun requestVirtualDisplayStatus() = sendCommand("vdisplay_status")
+    fun triggerVirtualDisplayEmergencyRestore() = sendCommand("vdisplay_emergency_restore")
+    fun requestStreamTransportStatus() = sendCommand("stream_transport_status")
 
     fun sendStreamListWindows() = sendCommand("stream_list_windows")
     fun sendStreamStart(mode: String = "desktop", hwnd: Long = 0L, fps: Int = 60, maxWidth: Int = 1280, bitrateKbps: Int = 2500) =
