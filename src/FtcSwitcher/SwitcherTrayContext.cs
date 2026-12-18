@@ -483,7 +483,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (_syncingStartupCheck) return;
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath)) exePath = Application.ExecutablePath;
-        var ok = SwitcherSettings.SetRunAtStartup(enabled, exePath, out var msg, preferElevatedTask: true);
+        var ok = SwitcherSettings.SetRunAtStartup(enabled, exePath, out var msg, preferElevatedTask: _settings.AlwaysRunAsAdministrator);
         SyncStartupCheckFromRegistry();
         NotifyBalloon("开机极速自启", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning, 3000);
     }
