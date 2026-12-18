@@ -59,6 +59,7 @@ internal static class TestProgram
         if (args is ["--test-sync-sr0"]) return CloudSyncSr0Tests.RunCli();
         if (args is ["--test-stage-host"]) return StageHostContractTests.RunCli();
         if (args is ["--test-stage-dawn"]) return StageDawnPerformanceTests.RunCli();
+        if (args is ["--test-stage-ext"]) return StageExtensionsTests.RunCli();
         if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
         if (args is ["--test-stream-sr1"]) return StreamHostSr1Tests.RunCli();
         if (args is ["--test-remote-sr2"]) return RemoteEvolutionTests.RunCli();

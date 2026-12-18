@@ -301,15 +301,27 @@ internal sealed class StageHostForm : Form
 
     private async Task InitializeWebView2Async(bool forceHwnd)
     {
-        Directory.CreateDirectory(_options.UserDataFolder);
+        // T-22: When a validated --shared-env-dir is supplied, share CoreWebView2Environment (GPU/Network process)
+        // with Forge while keeping a dedicated InPrivate zero-credential profile + strict CSP / virtual-host sandbox.
+        string effectiveUserDataFolder = _options.EffectiveUserDataFolder;
+        Directory.CreateDirectory(effectiveUserDataFolder);
         var envOptions = new CoreWebView2EnvironmentOptions
         {
-            AdditionalBrowserArguments = "--disable-background-timer-throttling --autoplay-policy=no-user-gesture-required"
+            AdditionalBrowserArguments = "--disable-background-timer-throttling --autoplay-policy=no-user-gesture-required",
+            AllowSingleSignOnUsingOSPrimaryAccount = false
         };
         _environment = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: null,
-            userDataFolder: _options.UserDataFolder,
+            userDataFolder: effectiveUserDataFolder,
             options: envOptions);
+
+        CoreWebView2ControllerOptions? sharedSandboxControllerOptions = null;
+        if (_options.UsingSharedEnvironment)
+        {
+            sharedSandboxControllerOptions = _environment.CreateCoreWebView2ControllerOptions();
+            sharedSandboxControllerOptions.ProfileName = "ftc-stage-sandbox";
+            sharedSandboxControllerOptions.IsInPrivateModeEnabled = true;
+        }
 
         // P-08 #6 / T-08: Prefer CoreWebView2CompositionController (DirectComposition zero-copy visual tree);
         // cleanly fall back to transparent HWND controller if unavailable or disabled.
@@ -320,7 +332,9 @@ internal sealed class StageHostForm : Form
                 CoreWebView2CompositionController? comp = null;
                 try
                 {
-                    comp = await _environment.CreateCoreWebView2CompositionControllerAsync(Handle);
+                    comp = sharedSandboxControllerOptions is not null
+                        ? await _environment.CreateCoreWebView2CompositionControllerAsync(Handle, sharedSandboxControllerOptions)
+                        : await _environment.CreateCoreWebView2CompositionControllerAsync(Handle);
                     comp.RootVisualTarget = dcomp.GetRootVisualObject();
                     dcomp.Commit();
                     _dcomp = dcomp;
@@ -353,7 +367,9 @@ internal sealed class StageHostForm : Form
 
         if (_controller is null)
         {
-            _controller = await _environment.CreateCoreWebView2ControllerAsync(Handle);
+            _controller = sharedSandboxControllerOptions is not null
+                ? await _environment.CreateCoreWebView2ControllerAsync(Handle, sharedSandboxControllerOptions)
+                : await _environment.CreateCoreWebView2ControllerAsync(Handle);
             _supportsComposition = false;
             _displayPath = "hwnd";
         }
