@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://stage.local; connect-src 'self' blob: https://stage.local; img-src 'self' data: blob: https://stage.local; style-src 'self' https://stage.local; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <title>FTC Switcher StageHost</title>
+  <link rel="stylesheet" href="https://stage.local/styles.css" />
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <script type="module" src="https://stage.local/main.bundle.js"></script>
+</body>
+</html>

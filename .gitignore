@@ -11,4 +11,6 @@ oauth-clients.json
 *auth*.json
 tools/stage-probe/web/node_modules/
 tools/stage-probe/web/dist/
+src/FtcSwitcher.StageHost/web/node_modules/
+src/FtcSwitcher.StageHost/web/dist/
 
