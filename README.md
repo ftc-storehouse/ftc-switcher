@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.4.0
+# ⚡ FTC Switcher v3.5.0
 
 **面向 Windows 的全能 AI 编程工作台伴侣**  
 OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功德神环活体伴侣（300Hz+ / <10MB 内存）· 6 扇区毛玻璃轮盘 · 全平台 Context Beam 交接 · 截图即诊 AI 速解 · AI 编程战报卡片 · 样式工坊社区精选广场
 
-[![Version](https://img.shields.io/badge/Version-3.4.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.5.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#核心架构与性能表现)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#核心架构与性能表现)
@@ -20,6 +20,12 @@ OpenAI Codex &amp; Google Antigravity 多账号无感热切 · 裸眼 3D/4D 功�
 </div>
 
 ---
+
+## v3.5.0 · Project AETHER & 云同步/远控架构演进
+
+[下载 Windows x64 便携包](https://github.com/ftc-storehouse/ftc-switcher/releases/download/v3.5.0/FtcSwitcher-v3.5.0-win-x64.zip) · [架构方案与家用机验收记录](docs/superpowers/plans/aether/reports/aether-wave5-summary.md)
+
+完整解压后运行 `FtcSwitcher.exe`（默认继续保留原有原生渲染链，保障既有流畅体验与主进程 `< 10 MB` 待机红线），保留同级的 `models` 文件夹。便携包自带 .NET 10 桌面运行时。单独试看《一羽破晓》可双击 `Preview.cmd`；新引入的 Project AETHER 控制中心、创作工坊 (Forge)、独立 `--stream-host` AV1 串流、Argon2id + CAS/CRDT 云同步、Android SR-2/SR-3 协议与纯 Rust 独立 `ftc-iroh-sidecar` 侧车均已就位（实验性 WebView2 `StageHost` 舞台动作平滑度仍在持续打磨，默认不替代原生桌面渲染）。
 
 ## v3.4.0 · 一羽破晓
 

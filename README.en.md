@@ -1,11 +1,11 @@
 <div align="center">
 
-# ⚡ FTC Switcher v3.4.0
+# ⚡ FTC Switcher v3.5.0
 
 **All-in-One Windows Companion for AI Coding Workflows**  
 OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divine Halo Companion (300Hz+ / &lt;10 MB Idle RAM) · 6-Sector Frosted Radial Wheel · Universal Context Beam Handoff · OCR AI Quick-Diagnose · AI Coding Battle Cards · Style Studio Community Plaza
 
-[![Version](https://img.shields.io/badge/Version-3.4.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
+[![Version](https://img.shields.io/badge/Version-3.5.0-6366f1?style=flat-square)](https://github.com/ftc-storehouse/ftc-switcher/releases)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0--windows-512bd4?style=flat-square)](https://dotnet.microsoft.com/)
 [![Zero Dependencies](https://img.shields.io/badge/NuGet%20Deps-0%20Zero--Dependency-10b981?style=flat-square)](#architecture--performance)
 [![Idle Memory](https://img.shields.io/badge/Idle%20RAM-%3C%2010%20MB-06b6d4?style=flat-square)](#architecture--performance)
@@ -20,6 +20,12 @@ OpenAI Codex &amp; Google Antigravity Hot-Switching · Naked-Eye 3D/4D Apex Divi
 </div>
 
 ---
+
+## v3.5.0 · Project AETHER & Cloud/Remote Evolution
+
+[Download the portable Windows x64 build](https://github.com/ftc-storehouse/ftc-switcher/releases/download/v3.5.0/FtcSwitcher-v3.5.0-win-x64.zip) · [Architecture & Validation Summary (Chinese)](docs/superpowers/plans/aether/reports/aether-wave5-summary.md)
+
+Extract the entire ZIP and run `FtcSwitcher.exe` (keeps the existing native default renderer intact so baseline smoothness and `< 10 MB` main-process idle RAM are preserved), keeping the `models` folder beside the executable. The portable build includes the .NET 10 desktop runtime. Run `Preview.cmd` for the standalone Dawn preview. Highlights include the isolated `--stream-host` AV1/HEVC/WGC streaming process (resolving the v3.4.0 post-stream RAM > 10 MB issue), Argon2id 2SKD + WebDAV/S3/R2 + FastCDC/BLAKE3 CAS + CRDT cloud sync, Android SR-2/SR-3 client updates, pure-Rust `ftc-iroh-sidecar`, and opt-in Project AETHER Control Center / Forge Workshop (experimental WebView2 `StageHost` motion polish remains opt-in and does not replace the default renderer).
 
 ## v3.4.0 · Dawn
 
