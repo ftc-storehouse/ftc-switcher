@@ -21,6 +21,8 @@ export function createFxaaPassMaterial() {
       uResolution: { value: new THREE.Vector2(1 / 512, 1 / 608) },
       uFxaaEnabled: { value: 1.0 },
       uEncodeSrgb: { value: 1.0 },
+      uFlashOverlay: { value: 0.0 },
+      uSilhouetteContrast: { value: 0.0 },
     },
     vertexShader: FULLSCREEN_VERTEX,
     fragmentShader: /* glsl */ `
@@ -28,6 +30,8 @@ export function createFxaaPassMaterial() {
       uniform vec2 uResolution;
       uniform float uFxaaEnabled;
       uniform float uEncodeSrgb;
+      uniform float uFlashOverlay;
+      uniform float uSilhouetteContrast;
       varying vec2 vUv;
 
       float fxaaLuma(vec4 rgba) {
@@ -46,6 +50,14 @@ export function createFxaaPassMaterial() {
         if (a <= 1e-4) return vec4(0.0);
         vec3 straight = premulLinear.rgb / a;
         vec3 outRgb = uEncodeSrgb > 0.5 ? linearChannelToSrgb(straight) : straight;
+        if (uSilhouetteContrast > 0.001) {
+          float lum = dot(outRgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 sil = mix(vec3(0.05, 0.08, 0.16), vec3(0.96, 0.98, 1.0), smoothstep(0.32, 0.82, lum));
+          outRgb = mix(outRgb, sil, clamp(uSilhouetteContrast, 0.0, 0.75));
+        }
+        if (uFlashOverlay > 0.001) {
+          outRgb = mix(outRgb, vec3(1.0, 0.97, 0.90), clamp(uFlashOverlay, 0.0, 0.78));
+        }
         outRgb = clamp(outRgb, vec3(0.0), vec3(1.0));
         return vec4(outRgb * a, a);
       }
@@ -252,4 +264,70 @@ export function createAdditiveParticleMaterials() {
   });
 
   return { darkUnderlayMaterial, lumaParticleMaterial };
+}
+
+/**
+ * Depth-tested premultiplied wind/slash arc ribbon shader for 《一羽破晓》 & Q combo.
+ * Shares the single-sample Z-Buffer (depthTest: true, depthWrite: false) and applies
+ * Luminance-to-Alpha + subtle dark border underlay so arcs remain crisp on #FFFFFF windows.
+ */
+export function createDawnSlashArcMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 0 },
+      uPrimaryColor: { value: new THREE.Color('#63D9E7') },
+      uAccentColor: { value: new THREE.Color('#E9C782') },
+      uLumaToAlpha: { value: 1.0 },
+      uDarkUnderlayStrength: { value: 0.45 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uPrimaryColor;
+      uniform vec3 uAccentColor;
+      uniform float uLumaToAlpha;
+      uniform float uDarkUnderlayStrength;
+      varying vec2 vUv;
+
+      void main() {
+        if (uIntensity <= 0.005) discard;
+        float arcEdge = 1.0 - abs(vUv.y * 2.0 - 1.0);
+        float core = pow(clamp(arcEdge, 0.0, 1.0), 2.1);
+        float taper = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.76, 1.0, vUv.x));
+        float flow = 0.72 + 0.28 * sin(vUv.x * 16.0 - uTime * 9.0);
+        float energy = core * taper * flow * uIntensity;
+        if (energy <= 0.008) discard;
+
+        vec3 col = mix(uPrimaryColor, uAccentColor, smoothstep(0.28, 0.85, core));
+        vec3 darkRim = vec3(0.06, 0.11, 0.22) * (1.0 - core) * uDarkUnderlayStrength * taper * uIntensity;
+        vec3 combined = col * energy + darkRim;
+        float luma = dot(combined, vec3(0.2126, 0.7152, 0.0722));
+        float peak = max(combined.r, max(combined.g, combined.b));
+        float alpha = uLumaToAlpha > 0.5
+          ? clamp(max(max(luma, peak), energy * 0.85), 0.0, 0.95)
+          : clamp(energy * 0.85, 0.0, 0.95);
+        gl_FragColor = vec4(min(combined, vec3(alpha)), alpha);
+      }
+    `,
+    side: THREE.DoubleSide,
+    depthTest: true,
+    depthWrite: false,
+    transparent: true,
+    premultipliedAlpha: true,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendEquationAlpha: THREE.AddEquation,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+  });
 }

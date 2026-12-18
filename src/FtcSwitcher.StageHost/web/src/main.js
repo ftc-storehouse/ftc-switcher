@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin } from '@pixiv/three-vrm';
-import { createFxaaPassMaterial, createAdditiveParticleMaterials } from './shaders.js';
+import { createFxaaPassMaterial, createAdditiveParticleMaterials, createDawnSlashArcMaterial } from './shaders.js';
 import { AsyncHitMaskReader } from './hitMask.js';
 import { NprController } from './npr.js';
+import { SmearFrameController, createSmearBladeMaterial } from './smearShader.js';
+import { HrtfSpatialAudioSynth } from './hrtfAudio.js';
+import { DawnPerformanceDirector, parseControlCommand } from './dawnPerformance.js';
 
 const canvas = document.getElementById('stage');
 
@@ -65,6 +68,15 @@ fxaaScene.add(fxaaQuad);
 
 const hitMaskReader = new AsyncHitMaskReader(renderer, 16, 500);
 const nprController = new NprController();
+const smearController = new SmearFrameController({ enabled: true, strength: 0.85 });
+const hrtfAudio = new HrtfSpatialAudioSynth({ muted: false });
+const dawnDirector = new DawnPerformanceDirector({
+  tier: 2,
+  onCancel: () => {
+    hrtfAudio.cancel();
+    smearController.reset();
+  },
+});
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
@@ -117,6 +129,49 @@ function buildFallbackAvatar() {
 const fallback = buildFallbackAvatar();
 scene.add(fallback.group);
 nprController.attach(fallback.group);
+smearController.attach(fallback.group);
+
+// 《一羽破晓》 & Q combo 3D stage props (hidden while idle; share single-sample Z-Buffer).
+const dawnStageGroup = new THREE.Group();
+dawnStageGroup.name = 'dawn_performance_props';
+dawnStageGroup.visible = false;
+scene.add(dawnStageGroup);
+
+const featherGeo = new THREE.PlaneGeometry(0.11, 0.34, 2, 6);
+const featherMat = new THREE.MeshStandardMaterial({
+  color: 0xf5f4ef,
+  emissive: 0x3b2c14,
+  roughness: 0.35,
+  side: THREE.DoubleSide,
+});
+const featherMesh = new THREE.Mesh(featherGeo, featherMat);
+featherMesh.name = 'dawn_feather_prop';
+featherMesh.visible = false;
+dawnStageGroup.add(featherMesh);
+
+const bladeGeo = new THREE.BoxGeometry(0.036, 0.96, 0.012, 2, 16, 1);
+bladeGeo.translate(0, 0.48, 0);
+const bladeMat = createSmearBladeMaterial(smearController.uniforms);
+const bladeMesh = new THREE.Mesh(bladeGeo, bladeMat);
+bladeMesh.name = 'dawn_smear_blade';
+bladeMesh.renderOrder = 3;
+bladeMesh.visible = false;
+dawnStageGroup.add(bladeMesh);
+
+const windArcGeo = new THREE.CylinderGeometry(0.78, 0.78, 0.22, 36, 1, true, -Math.PI * 0.45, Math.PI * 0.9);
+const windArcBackMat = createDawnSlashArcMaterial();
+const windArcFrontMat = createDawnSlashArcMaterial();
+const windArcBackMesh = new THREE.Mesh(windArcGeo, windArcBackMat);
+windArcBackMesh.position.set(0, 0.94, -0.06);
+windArcBackMesh.renderOrder = -1;
+windArcBackMesh.visible = false;
+const windArcFrontMesh = new THREE.Mesh(windArcGeo, windArcFrontMat);
+windArcFrontMesh.position.set(0, 0.94, 0.06);
+windArcFrontMesh.rotation.y = Math.PI;
+windArcFrontMesh.renderOrder = 4;
+windArcFrontMesh.visible = false;
+dawnStageGroup.add(windArcBackMesh);
+dawnStageGroup.add(windArcFrontMesh);
 
 // Additive VFX particle ring sharing single-sample Z-Buffer with Luminance-to-Alpha + white-backdrop dark underlay (P-08 #3).
 const vfxGroup = new THREE.Group();
@@ -288,6 +343,7 @@ async function loadVrmFromSafeRelativePath(relPath) {
     scene.add(vrm.scene);
     nprController.attach(vrm.scene);
     nprController.applyOptions(renderOpts);
+    smearController.attach(vrm.scene);
   } catch (err) {
     if (loadingModelKey === trimmed) loadingModelKey = null;
     if (gen !== loadGeneration) return;
@@ -304,6 +360,20 @@ function applyRenderOptions(opts) {
   lumaParticleMaterial.uniforms.uLumaToAlpha.value = renderOpts.lumaToAlphaEnabled ? 1.0 : 0.0;
   darkUnderlayMaterial.uniforms.uDarkUnderlayEnabled.value = renderOpts.darkUnderlayEnabled ? 1.0 : 0.0;
   darkUnderlayMaterial.uniforms.uDarkUnderlayStrength.value = Math.max(0, Math.min(1, Number(renderOpts.darkUnderlayStrength) || 0.55));
+  bladeMat.uniforms.uLumaToAlpha.value = renderOpts.lumaToAlphaEnabled ? 1.0 : 0.0;
+  windArcBackMat.uniforms.uLumaToAlpha.value = renderOpts.lumaToAlphaEnabled ? 1.0 : 0.0;
+  windArcFrontMat.uniforms.uLumaToAlpha.value = renderOpts.lumaToAlphaEnabled ? 1.0 : 0.0;
+  smearController.setSteppedAnimation(renderOpts.steppedAnimationEnabled, renderOpts.steppedAnimationFps);
+  if (opts.tier !== undefined) dawnDirector.setTier(opts.tier);
+  if (opts.reducedFlash !== undefined) dawnDirector.setReducedFlash(opts.reducedFlash);
+  if (opts.smearEnabled !== undefined) {
+    dawnDirector.setSmearOptions({ enabled: opts.smearEnabled });
+    smearController.setEnabled(opts.smearEnabled);
+  }
+  if (opts.audioMuted !== undefined) {
+    dawnDirector.setAudioMuted(opts.audioMuted);
+    hrtfAudio.setMuted(opts.audioMuted);
+  }
   if (renderOpts.transparentBackdrop) {
     renderer.setClearColor(0x000000, 0);
   } else {
@@ -342,6 +412,99 @@ function computeP95(samples) {
   return sorted[idx];
 }
 
+const defaultKeyColor = new THREE.Color(0xfff8ee);
+const defaultRimColor = new THREE.Color(0x74d8ff);
+
+function updateDawnPerformance(dtSec) {
+  const tierPolicy = dawnDirector.tierPolicy;
+  const active = dawnDirector.active && !dawnDirector.cancelled && tierPolicy.realtimePerformanceEnabled;
+  if (!active) {
+    dawnStageGroup.visible = false;
+    featherMesh.visible = false;
+    bladeMesh.visible = false;
+    windArcBackMesh.visible = false;
+    windArcFrontMesh.visible = false;
+    fxaaMaterial.uniforms.uFlashOverlay.value = 0.0;
+    fxaaMaterial.uniforms.uSilhouetteContrast.value = 0.0;
+    keyLight.color.copy(defaultKeyColor);
+    keyLight.intensity = 1.9;
+    rimLight.color.copy(defaultRimColor);
+    rimLight.intensity = 0.95;
+    vfxGroup.visible = tierPolicy.maxParticles > 0;
+    particleGeo.setDrawRange(0, Math.min(PARTICLE_COUNT, tierPolicy.maxParticles));
+    smearController.setVelocity(0, 0, 0, null, 0);
+    return null;
+  }
+
+  vfxGroup.visible = tierPolicy.maxParticles > 0;
+
+  const firedEvents = dawnDirector.advanceUs(Math.round(dtSec * 1_000_000));
+  const sample = dawnDirector.sample();
+
+  hrtfAudio.setNormalizedScreenPosition(sample.audio.panNormX, sample.audio.panNormY);
+  if (!sample.audio.muted) {
+    for (const ev of firedEvents) {
+      if (ev.isAudio && ev.targetRef) {
+        hrtfAudio.playCue(ev.targetRef, {
+          normX: ev.normX ?? sample.audio.panNormX,
+          normY: ev.normY ?? sample.audio.panNormY,
+        });
+      }
+    }
+  }
+
+  dawnStageGroup.visible = true;
+  featherMesh.visible = sample.vfx.featherVisible;
+  if (sample.vfx.featherVisible) {
+    featherMesh.position.set(sample.vfx.featherPos[0], sample.vfx.featherPos[1], sample.vfx.featherPos[2]);
+    featherMesh.rotation.set(0.2, totalElapsed * 1.6, -0.55 + Math.sin(totalElapsed * 5.0) * 0.25);
+  }
+
+  bladeMesh.visible = sample.weapon.visible;
+  if (sample.weapon.visible) {
+    const p = sample.weapon.pivotWorld;
+    const tip = sample.weapon.tipWorld;
+    bladeMesh.position.set(p[0], p[1], p[2]);
+    bladeMesh.rotation.set(0.18, 0.22, Math.atan2(tip[1] - p[1], tip[0] - p[0]) - Math.PI * 0.5);
+    bladeMat.uniforms.uTrailMix.value = sample.weapon.bladeTrail;
+  }
+
+  const arcIntensity = Math.max(sample.vfx.windArcIntensity, sample.vfx.slashIntensity);
+  windArcBackMesh.visible = sample.vfx.splitFrontBackArc && arcIntensity > 0.01;
+  windArcFrontMesh.visible = (sample.vfx.splitFrontBackArc || sample.vfx.depthVfxEnabled) && arcIntensity > 0.01;
+  windArcBackMesh.rotation.y = totalElapsed * 2.4;
+  windArcFrontMesh.rotation.y = Math.PI + totalElapsed * 2.8;
+  windArcBackMat.uniforms.uTime.value = totalElapsed;
+  windArcFrontMat.uniforms.uTime.value = totalElapsed;
+  windArcBackMat.uniforms.uIntensity.value = arcIntensity * 0.72;
+  windArcFrontMat.uniforms.uIntensity.value = arcIntensity;
+
+  const drawCount = Math.max(0, Math.min(PARTICLE_COUNT, sample.vfx.maxParticles));
+  particleGeo.setDrawRange(0, drawCount);
+  lumaParticleMaterial.uniforms.uScale.value = Math.max(0.1, sample.vfx.particleScale);
+  darkUnderlayMaterial.uniforms.uScale.value = 1.48 * Math.max(0.1, sample.vfx.particleScale);
+
+  keyLight.color.set(sample.lighting.keyLightHex);
+  keyLight.intensity = 1.9 * sample.lighting.exposure;
+  rimLight.color.set(sample.lighting.rimLightHex);
+  rimLight.intensity = 0.95 * (0.85 + 0.45 * sample.vfx.wingSpread);
+
+  fxaaMaterial.uniforms.uFlashOverlay.value = sample.lighting.flashIntensity;
+  fxaaMaterial.uniforms.uSilhouetteContrast.value = sample.isHitStop ? (sample.reducedFlash ? 0.35 : 0.65) : 0.0;
+
+  smearController.setEnabled(sample.smear.enabled);
+  smearController.setStrength(sample.smear.strength);
+  smearController.setVelocity(
+    sample.smear.velocity[0],
+    sample.smear.velocity[1],
+    sample.smear.velocity[2],
+    sample.smear.pivot,
+    boneAccumulator
+  );
+
+  return sample;
+}
+
 function renderFrame(nowMs) {
   if (disposed || runState >= 2) {
     rafId = 0;
@@ -377,10 +540,18 @@ function renderFrame(nowMs) {
     stepSkeleton(dt);
   }
 
+  const perfSample = updateDawnPerformance(dt);
+
   // Camera & VFX stay smooth at full display refresh rate.
-  const zoom = Math.max(0.4, Math.min(2.5, liveState.zoom || 1));
-  camera.position.set(liveState.swayX * 0.15, 0.96, 3.65 / zoom);
-  camera.lookAt(0, liveState.targetY || 0.86, 0);
+  const zoom = Math.max(0.32, Math.min(3.4, perfSample ? perfSample.camera.zoom : (liveState.zoom || 1)));
+  const shakeAmt = perfSample ? perfSample.camera.effectiveCameraShake : 0;
+  const shakeX = shakeAmt > 0 ? Math.sin(totalElapsed * 79.0) * shakeAmt * 0.08 : 0;
+  const shakeY = shakeAmt > 0 ? Math.cos(totalElapsed * 97.0) * shakeAmt * 0.06 : 0;
+  const camX = (perfSample ? perfSample.camera.offsetX : liveState.swayX * 0.15) + shakeX;
+  const camTargetY = (perfSample ? (0.86 + perfSample.camera.targetY * 0.25) : (liveState.targetY || 0.86)) + shakeY;
+  camera.position.set(camX, 0.96 + shakeY, 3.65 / zoom);
+  camera.lookAt(0, camTargetY, 0);
+  camera.rotation.z = perfSample ? THREE.MathUtils.degToRad(perfSample.camera.rollDeg) : 0;
 
   vfxGroup.rotation.y = totalElapsed * 1.45;
   darkUnderlayMaterial.uniforms.uTime.value = totalElapsed;
@@ -438,6 +609,11 @@ function renderFrame(nowMs) {
       gpuFrameMsP95: 0,
       vrmLoaded,
       vrmError,
+      performance: {
+        ...dawnDirector.getTelemetry(),
+        smear: smearController.getTelemetry(),
+        audio: hrtfAudio.getTelemetry(),
+      },
     });
   }
 }
@@ -458,12 +634,23 @@ function handleHostMessage(msg) {
     case 'runState':
       runState = Math.max(0, Math.min(3, Number(msg.runState) || 0));
       if (runState >= 2) {
+        hrtfAudio.cancel();
         if (rafId !== 0) {
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
         if (runState === 3) {
           disposed = true;
+          dawnDirector.cancel();
+          hrtfAudio.dispose();
+          smearController.dispose();
+          featherGeo.dispose();
+          featherMat.dispose();
+          bladeGeo.dispose();
+          bladeMat.dispose();
+          windArcGeo.dispose();
+          windArcBackMat.dispose();
+          windArcFrontMat.dispose();
           hitMaskReader.dispose();
           nprController.dispose();
           sceneTarget.dispose();
@@ -484,16 +671,35 @@ function handleHostMessage(msg) {
       }
       break;
     case 'hideImmediate':
-      // Cancel any in-flight model load immediately (hide takes precedence over loading).
+      // Cancel any in-flight model load & active performance immediately (hide takes precedence).
       loadGeneration += 1;
       loadingModelKey = null;
+      dawnDirector.cancel();
+      hrtfAudio.cancel();
+      smearController.reset();
       break;
-    case 'control':
+    case 'control': {
+      const parsed = parseControlCommand(msg);
+      if (parsed) {
+        if (parsed.muted !== undefined) hrtfAudio.setMuted(parsed.muted);
+        if (parsed.screenX !== undefined || parsed.screenY !== undefined) {
+          hrtfAudio.setNormalizedScreenPosition(
+            parsed.screenX ?? hrtfAudio.screenPosition.normX,
+            parsed.screenY ?? hrtfAudio.screenPosition.normY
+          );
+        }
+        if (parsed.smearEnabled !== undefined) smearController.setEnabled(parsed.smearEnabled);
+        if (parsed.smearStrength !== undefined) smearController.setStrength(parsed.smearStrength);
+        dawnDirector.applyControlCommand(parsed);
+        fxaaMaterial.uniforms.uFxaaEnabled.value =
+          (renderOpts.fxaaEnabled && dawnDirector.tierPolicy.fxaaEnabled) ? 1.0 : 0.0;
+      }
       if (msg.command && msg.command.cancel && !msg.command.motionId) {
         loadGeneration += 1;
         loadingModelKey = null;
       }
       break;
+    }
   }
 }
 
