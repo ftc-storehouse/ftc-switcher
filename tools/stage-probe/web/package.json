@@ -1,0 +1,22 @@
+{
+  "name": "ftc-stage-probe-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated WebView2 transparent stage probe for FTC Switcher Project AETHER P0 render gate",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "effekseerWebGL": {
+    "version": "1.80.8",
+    "source": "https://github.com/effekseer/Effekseer/releases/tag/1808",
+    "asset": "EffekseerForWebGL1.80.8.zip",
+    "license": "MIT"
+  }
+}
