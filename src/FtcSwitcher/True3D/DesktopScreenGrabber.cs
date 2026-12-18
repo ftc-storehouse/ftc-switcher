@@ -21,25 +21,77 @@ internal static unsafe class DesktopScreenGrabber
 {
     private static readonly Guid IID_IDXGIOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
     private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+    private static readonly Guid CLSID_ShellWindows = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
+    private static readonly Guid SID_STopLevelBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
+    private static readonly Guid IID_IShellBrowser = new("000214E2-0000-0000-C000-000000000046");
 
-    private const uint LVM_FIRST = 0x1000;
-    private const uint LVM_GETITEMCOUNT = LVM_FIRST + 4;
-    private const uint LVM_GETITEMRECT = LVM_FIRST + 14;
-    private const int LVIR_BOUNDS = 0;
-
-    private const uint PROCESS_VM_OPERATION = 0x0008;
-    private const uint PROCESS_VM_READ = 0x0010;
-    private const uint PROCESS_VM_WRITE = 0x0020;
-    private const uint MEM_COMMIT = 0x1000;
-    private const uint MEM_RESERVE = 0x2000;
-    private const uint MEM_RELEASE = 0x8000;
-    private const uint PAGE_READWRITE = 0x04;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT { public int Left, Top, Right, Bottom; }
+    private const int SWC_DESKTOP = 8;
+    private const int SWFO_NEEDDISPATCH = 1;
+    private const uint SVGIO_ALLVIEW = 0x2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X, Y; }
+
+    [ComImport, Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface IShellWindows
+    {
+        int Count { get; }
+        [return: MarshalAs(UnmanagedType.IDispatch)]
+        object Item(object index);
+        [return: MarshalAs(UnmanagedType.IUnknown)]
+        object _NewEnum();
+        void Register([MarshalAs(UnmanagedType.IDispatch)] object pid, int hwnd, int swClass, out int plCookie);
+        void RegisterPending(int lThreadId, ref object pvarloc, ref object pvarlocRoot, int swClass, out int plCookie);
+        void Revoke(int lCookie);
+        void OnNavigate(int lCookie, ref object pvarloc);
+        void OnActivated(int lCookie, [MarshalAs(UnmanagedType.VariantBool)] bool fActive);
+        [return: MarshalAs(UnmanagedType.IDispatch)]
+        object? FindWindowSW(ref object pvarloc, ref object pvarlocRoot, int swClass, out int pHWND, int swfwOptions);
+    }
+
+    [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IServiceProviderCom
+    {
+        [PreserveSig]
+        int QueryService(ref Guid guidService, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppvObject);
+    }
+
+    [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellBrowser
+    {
+        [PreserveSig] int GetWindow(out IntPtr phwnd);
+        [PreserveSig] int ContextSensitiveHelp(int fEnterMode);
+        [PreserveSig] int InsertMenusSB(IntPtr hmenuShared, IntPtr lpMenuWidths);
+        [PreserveSig] int SetMenuSB(IntPtr hmenuShared, IntPtr holemenuRes, IntPtr hwndActiveObject);
+        [PreserveSig] int RemoveMenusSB(IntPtr hmenuShared);
+        [PreserveSig] int SetStatusTextSB([MarshalAs(UnmanagedType.LPWStr)] string? pszStatusText);
+        [PreserveSig] int EnableModelessSB(int fEnable);
+        [PreserveSig] int TranslateAcceleratorSB(IntPtr pmsg, ushort wID);
+        [PreserveSig] int BrowseObject(IntPtr pidl, uint wFlags);
+        [PreserveSig] int GetViewStateStream(uint grfMode, out IntPtr ppStrm);
+        [PreserveSig] int GetControlWindow(uint id, out IntPtr phwnd);
+        [PreserveSig] int SendControlMsg(uint id, uint uMsg, IntPtr wParam, IntPtr lParam, out IntPtr pret);
+        [PreserveSig] int QueryActiveShellView([MarshalAs(UnmanagedType.IUnknown)] out object? ppshv);
+    }
+
+    [ComImport, Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFolderView
+    {
+        [PreserveSig] int GetCurrentViewMode(out uint pViewMode);
+        [PreserveSig] int SetCurrentViewMode(uint viewMode);
+        [PreserveSig] int GetFolder(ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int Item(int iItemIndex, out IntPtr ppidl);
+        [PreserveSig] int ItemCount(uint uFlags, out int pcItems);
+        [PreserveSig] int Items(uint uFlags, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int GetSelectionMarkedItem(out int piItem);
+        [PreserveSig] int GetFocusedItem(out int piItem);
+        [PreserveSig] int GetItemPosition(IntPtr pidl, out POINT ppt);
+        [PreserveSig] int GetSpacing(ref POINT ppt);
+        [PreserveSig] int GetDefaultSpacing(out POINT ppt);
+        [PreserveSig] int GetAutoArrange();
+        [PreserveSig] int SelectItem(int iItem, uint dwFlags);
+        [PreserveSig] int SelectAndPositionItems(uint cidl, IntPtr apidl, IntPtr apt, uint dwFlags);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DXGI_OUTDUPL_FRAME_INFO
@@ -66,12 +118,6 @@ internal static unsafe class DesktopScreenGrabber
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll")]
     private static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
 
     [DllImport("user32.dll")]
@@ -79,24 +125,6 @@ internal static unsafe class DesktopScreenGrabber
 
     [DllImport("user32.dll")]
     private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr lpAddress, nuint dwSize, uint flAllocationType, uint flProtect);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr lpAddress, nuint dwSize, uint dwFreeType);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool WriteProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, IntPtr lpBuffer, nuint nSize, out nuint lpNumberOfBytesWritten);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, IntPtr lpBuffer, nuint nSize, out nuint lpNumberOfBytesRead);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
 
     /// <summary>
     /// Captures the target monitor into a GPU ID3D11Texture2D + SRV (zero-copy DXGI Desktop Duplication first,
@@ -116,9 +144,9 @@ internal static unsafe class DesktopScreenGrabber
         int w = Math.Max(64, monitorBounds.Width);
         int h = Math.Max(64, monitorBounds.Height);
 
-        // Fast Path A: True zero-copy GPU DXGI Desktop Duplication (primary monitor when bounds == 0,0)
-        if (dxgiDevice != IntPtr.Zero && monitorBounds.Left == 0 && monitorBounds.Top == 0
-            && TryCaptureViaDxgiDuplication(device, ctx, dxgiDevice, w, h, out texOut, out srvOut))
+        // Fast Path A: True zero-copy GPU DXGI Desktop Duplication matched strictly to target monitorBounds
+        if (dxgiDevice != IntPtr.Zero
+            && TryCaptureViaDxgiDuplication(device, ctx, dxgiDevice, monitorBounds, w, h, out texOut, out srvOut))
         {
             return true;
         }
@@ -181,7 +209,7 @@ internal static unsafe class DesktopScreenGrabber
     }
 
     private static bool TryCaptureViaDxgiDuplication(
-        IntPtr device, IntPtr ctx, IntPtr dxgiDevice, int expectedW, int expectedH,
+        IntPtr device, IntPtr ctx, IntPtr dxgiDevice, Rectangle monitorBounds, int expectedW, int expectedH,
         out IntPtr texOut, out IntPtr srvOut)
     {
         texOut = IntPtr.Zero;
@@ -190,8 +218,18 @@ internal static unsafe class DesktopScreenGrabber
         bool frameAcquired = false;
         try
         {
+            var adapters = DxgiAdapterSelector.EnumerateAdapters();
+            var target = DxgiAdapterSelector.SelectCaptureTarget(adapters, monitorBounds);
+            if (target is null) return false;
+
             if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(void***)dxgiDevice)[7])(dxgiDevice, &adapter) < 0 || adapter == IntPtr.Zero) return false;
-            if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(void***)adapter)[7])(adapter, 0, &output) < 0 || output == IntPtr.Zero) return false;
+            if (!DxgiAdapterSelector.TryGetAdapterLuid(adapter, out long devLuid)) return false;
+
+            // Never capture across mismatched GPUs; fall back cleanly to GDI instead of grabbing another display
+            var targetAdapter = adapters[target.Value.AdapterIndex];
+            if (targetAdapter.Luid != devLuid) return false;
+
+            if (((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(void***)adapter)[7])(adapter, (uint)target.Value.OutputIndex, &output) < 0 || output == IntPtr.Zero) return false;
             if (D3D11Native.QueryInterface(output, IID_IDXGIOutput1, out output1) < 0 || output1 == IntPtr.Zero) return false;
             if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(void***)output1)[22])(output1, device, &dupl) < 0 || dupl == IntPtr.Zero) return false;
 
@@ -240,8 +278,147 @@ internal static unsafe class DesktopScreenGrabber
     }
 
     /// <summary>
+    /// Reads visible desktop icon rectangles strictly via official read-only Windows Shell COM
+    /// (<c>IShellWindows</c> -> <c>IShellBrowser</c> -> <c>IFolderView::GetItemPosition</c>).
+    /// Never opens <c>explorer.exe</c> or touches cross-process memory; returns <c>false</c> on any failure.
+    /// </summary>
+    internal static bool TryReadDesktopIconRectsViaShellCom(
+        IntPtr listViewHwnd,
+        Rectangle monitorBounds,
+        int maxItems,
+        List<Rectangle> rectsOut)
+    {
+        if (listViewHwnd == IntPtr.Zero || maxItems <= 0 || rectsOut is null)
+            return false;
+
+        var collected = new List<Rectangle>();
+        bool succeeded = false;
+
+        void ExecuteSta()
+        {
+            object? shellWindowsObj = null;
+            object? desktopDisp = null;
+            object? browserObj = null;
+            object? shellViewObj = null;
+            try
+            {
+                var swType = Type.GetTypeFromCLSID(CLSID_ShellWindows);
+                if (swType is null) return;
+                shellWindowsObj = Activator.CreateInstance(swType);
+                if (shellWindowsObj is not IShellWindows shellWindows) return;
+
+                object loc = Type.Missing;
+                object root = Type.Missing;
+                desktopDisp = shellWindows.FindWindowSW(ref loc, ref root, SWC_DESKTOP, out _, SWFO_NEEDDISPATCH);
+                if (desktopDisp is not IServiceProviderCom serviceProvider) return;
+
+                Guid sid = SID_STopLevelBrowser;
+                Guid iidBrowser = IID_IShellBrowser;
+                if (serviceProvider.QueryService(ref sid, ref iidBrowser, out browserObj) < 0 || browserObj is not IShellBrowser shellBrowser)
+                    return;
+
+                if (shellBrowser.QueryActiveShellView(out shellViewObj) < 0 || shellViewObj is not IFolderView folderView)
+                    return;
+
+                if (folderView.ItemCount(SVGIO_ALLVIEW, out int count) < 0 || count <= 0)
+                    return;
+
+                var spacing = new POINT();
+                int iconW = 76;
+                int iconH = 88;
+                if (folderView.GetSpacing(ref spacing) >= 0 && spacing.X >= 32 && spacing.Y >= 32)
+                {
+                    iconW = Math.Clamp(spacing.X - 8, 48, 160);
+                    iconH = Math.Clamp(spacing.Y - 8, 56, 160);
+                }
+                else if (folderView.GetDefaultSpacing(out var defSpacing) >= 0 && defSpacing.X >= 32 && defSpacing.Y >= 32)
+                {
+                    iconW = Math.Clamp(defSpacing.X - 8, 48, 160);
+                    iconH = Math.Clamp(defSpacing.Y - 8, 56, 160);
+                }
+
+                int cap = Math.Min(count, Math.Max(maxItems, 160));
+                for (int i = 0; i < cap; i++)
+                {
+                    IntPtr pidl = IntPtr.Zero;
+                    try
+                    {
+                        if (folderView.Item(i, out pidl) < 0 || pidl == IntPtr.Zero)
+                            continue;
+                        if (folderView.GetItemPosition(pidl, out var pt) < 0)
+                            continue;
+
+                        ClientToScreen(listViewHwnd, ref pt);
+                        var screenRc = new Rectangle(pt.X, pt.Y, iconW, iconH);
+                        if (!monitorBounds.Contains(screenRc))
+                            continue;
+
+                        var midPt = new POINT { X = screenRc.Left + iconW / 2, Y = screenRc.Top + iconH / 2 };
+                        IntPtr topWnd = WindowFromPoint(midPt);
+                        if (topWnd != listViewHwnd && !IsChild(listViewHwnd, topWnd))
+                            continue;
+
+                        collected.Add(screenRc);
+                    }
+                    finally
+                    {
+                        if (pidl != IntPtr.Zero)
+                            Marshal.FreeCoTaskMem(pidl);
+                    }
+                }
+
+                succeeded = collected.Count > 0;
+            }
+            catch
+            {
+                succeeded = false;
+            }
+            finally
+            {
+                ReleaseComQuietly(shellViewObj);
+                ReleaseComQuietly(browserObj);
+                ReleaseComQuietly(desktopDisp);
+                ReleaseComQuietly(shellWindowsObj);
+            }
+        }
+
+        try
+        {
+            var staThread = new Thread(ExecuteSta)
+            {
+                IsBackground = true,
+                Name = "ShellFolderViewReader"
+            };
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            if (!staThread.Join(250))
+                return false;
+
+            if (succeeded && collected.Count > 0)
+            {
+                rectsOut.AddRange(collected);
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    private static void ReleaseComQuietly(object? obj)
+    {
+        if (obj is not null && Marshal.IsComObject(obj))
+        {
+            try { Marshal.FinalReleaseComObject(obj); } catch { }
+        }
+    }
+
+    /// <summary>
     /// 100% READ-ONLY discovery of visible desktop file/folder icon rectangles near impactCenter!
-    /// Never deletes, renames, or modifies any file on disk.
+    /// Never deletes, renames, or modifies any file on disk, and never injects memory into explorer.exe.
     /// Automatically falls back to live screen UI slices when the desktop is covered by an IDE/browser!
     /// </summary>
     public static List<DesktopTargetRect> CollectReadOnlyTargets(
@@ -250,71 +427,27 @@ internal static unsafe class DesktopScreenGrabber
     {
         var results = new List<DesktopTargetRect>(maxTargets);
 
-        // 1. Try reading real visible desktop icons from SysListView32 (strictly read-only LVM_GETITEMRECT!)
+        // 1. Try reading real visible desktop icons via official COM IFolderView (strictly read-only, zero injection)
         try
         {
             IntPtr listView = FindDesktopListViewHwnd();
-            if (listView != IntPtr.Zero)
+            var rawRects = new List<Rectangle>();
+            if (listView != IntPtr.Zero && TryReadDesktopIconRectsViaShellCom(listView, monitorBounds, 160, rawRects))
             {
-                int count = (int)SendMessage(listView, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero);
-                if (count > 0)
+                var candidates = new List<(Rectangle Rect, double DistSq)>(rawRects.Count);
+                foreach (var screenRc in rawRects)
                 {
-                    _ = GetWindowThreadProcessId(listView, out uint explorerPid);
-                    IntPtr hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, explorerPid);
-                    if (hProc != IntPtr.Zero)
-                    {
-                        IntPtr remoteMem = VirtualAllocEx(hProc, IntPtr.Zero, (nuint)Marshal.SizeOf<RECT>(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-                        try
-                        {
-                            if (remoteMem != IntPtr.Zero)
-                            {
-                                var candidates = new List<(Rectangle Rect, double DistSq)>();
-                                int cap = Math.Min(count, 160);
-                                for (int i = 0; i < cap; i++)
-                                {
-                                    var req = new RECT { Left = LVIR_BOUNDS };
-                                    if (!WriteProcessMemory(hProc, remoteMem, (IntPtr)(&req), (nuint)sizeof(RECT), out _))
-                                        continue;
-                                    if (SendMessage(listView, LVM_GETITEMRECT, (IntPtr)i, remoteMem) == IntPtr.Zero)
-                                        continue;
-                                    RECT rc;
-                                    if (!ReadProcessMemory(hProc, remoteMem, (IntPtr)(&rc), (nuint)sizeof(RECT), out _))
-                                        continue;
+                    double dx = (screenRc.Left + screenRc.Width / 2.0) - impactCenterScreen.X;
+                    double dy = (screenRc.Top + screenRc.Height / 2.0) - impactCenterScreen.Y;
+                    candidates.Add((screenRc, dx * dx + dy * dy));
+                }
 
-                                    var pt = new POINT { X = rc.Left, Y = rc.Top };
-                                    ClientToScreen(listView, ref pt);
-                                    int rw = rc.Right - rc.Left;
-                                    int rh = rc.Bottom - rc.Top;
-                                    if (rw < 24 || rh < 24 || rw > 240 || rh > 240) continue;
-
-                                    var screenRc = new Rectangle(pt.X, pt.Y, rw, rh);
-                                    if (!monitorBounds.Contains(screenRc)) continue;
-
-                                    // Check that this desktop icon is ACTUALLY visible (not buried under a fullscreen IDE!)
-                                    var midPt = new POINT { X = screenRc.Left + rw / 2, Y = screenRc.Top + rh / 2 };
-                                    IntPtr topWnd = WindowFromPoint(midPt);
-                                    if (topWnd != listView && !IsChild(listView, topWnd)) continue;
-
-                                    double dx = midPt.X - impactCenterScreen.X;
-                                    double dy = midPt.Y - impactCenterScreen.Y;
-                                    candidates.Add((screenRc, dx * dx + dy * dy));
-                                }
-
-                                candidates.Sort((a, b) => a.DistSq.CompareTo(b.DistSq));
-                                for (int i = 0; i < candidates.Count && results.Count < maxTargets; i++)
-                                {
-                                    var r = candidates[i].Rect;
-                                    var bg = SampleSurroundingBackdrop(r, monitorBounds, probeBgra, probeW, probeH);
-                                    results.Add(new DesktopTargetRect(r, bg, IsRealDesktopIcon: true));
-                                }
-                            }
-                        }
-                        finally
-                        {
-                            if (remoteMem != IntPtr.Zero) VirtualFreeEx(hProc, remoteMem, 0, MEM_RELEASE);
-                            CloseHandle(hProc);
-                        }
-                    }
+                candidates.Sort((a, b) => a.DistSq.CompareTo(b.DistSq));
+                for (int i = 0; i < candidates.Count && results.Count < maxTargets; i++)
+                {
+                    var r = candidates[i].Rect;
+                    var bg = SampleSurroundingBackdrop(r, monitorBounds, probeBgra, probeW, probeH);
+                    results.Add(new DesktopTargetRect(r, bg, IsRealDesktopIcon: true));
                 }
             }
         }

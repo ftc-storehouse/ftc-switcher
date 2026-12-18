@@ -54,7 +54,35 @@ internal static class TestProgram
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args is ["--render-v5-proof",_,..]) return PerformanceProofs.Run(args);
+        if (args is ["--test-p0"]) return P0FoundationTests.RunCli();
+        if (args is ["--test-governor-signals"]) return GovernorAndSignalsTests.RunCli();
+        if (args is ["--test-sync-sr0"]) return CloudSyncSr0Tests.RunCli();
+        if (args is ["--test-sync-crdt-wire"]) return SyncCrdtWiringTests.RunCli();
+        if (args is ["--test-stage-host"]) return StageHostContractTests.RunCli();
+        if (args is ["--test-stage-dawn"]) return StageDawnPerformanceTests.RunCli();
+        if (args is ["--test-stage-ext"]) return StageExtensionsTests.RunCli();
+        if (args is ["--test-stage-driver"]) return StagePerformanceDriverTests.RunCli();
+        if (args is ["--bench-stream-ram"]) return P0FoundationTests.RunStreamIdleRamBenchmarkCli();
+        if (args is ["--test-stream-sr1"]) return StreamHostSr1Tests.RunCli();
+        if (args is ["--test-remote-sr2"]) return RemoteEvolutionTests.RunCli();
+        if (args is ["--test-remote-wire"]) return RemoteRuntimeWiringTests.RunCli();
+        if (args is ["--test-iroh-live"]) return IrohSidecarLiveTests.RunCli();
         if (args is ["--bench-live-ram"]) return True3DUpgradeTests.RunLiveOrbMemoryProfile();
+        if (args is ["--test-motion-timeline"]) return MotionTimelineTests.RunCli();
+        if (args is ["--test-cas-sr2"]) return CasSyncSr2Tests.RunCli();
+        if (args is ["--test-forge-core"]) return ForgeCoreTests.RunCli();
+        if (args is ["--test-forge-ui"]) return ForgeWorkshopUiTests.RunCli();
+        if (args is ["--test-spatial-2d"]) return SpatialAnd2DTests.RunCli();
+        if (args is ["--test-retarget-audit"]) return CharacterRetargetTests.RunCli();
+        if (args is ["--test-agent-acp"]) return AgentAcpAdapterTests.RunCli();
+        if (args is ["--test-watch-draft"]) return WatchAndDraftTests.RunCli();
+        if (args is ["--test-voice-p5"]) return VoicePipelineTests.RunCli();
+        if (args is ["--test-memory-crdt"]) return MemoryCrdtGovTests.RunCli();
+        if (args is ["--test-virtual-display"]) return VirtualDisplaySr3Tests.RunCli();
+        if (args is ["--test-release-gate"]) return ReleaseReadinessTests.RunCli();
+        if (args is ["--test-p6-extensions"]) return OptionalExtensionsTests.RunCli();
+        if (args is ["--test-aether-ui"]) return AetherControlCenterTests.RunCli();
+        if (args is ["--test-companion-runtime"]) return CompanionRuntimeOrchestratorTests.RunCli();
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
@@ -224,6 +252,7 @@ internal static class TestProgram
         Run("V3.4 修复回归：裙摆无抽搐物理与大腿碰撞、子菜单零间距紧贴、坐活动窗口顶边投影、VRM 31x 顶点压缩", True3DUpgradeTests.RunV34FixRegressionsTest);
         Run("合规治理 1：v4 迁移、低频/被动/手动刷新、冷却抖动、重置窗口跳过与 429 指数退避", QuotaGovernanceTests.RunComplianceThrottlingAndGuardTest);
         Run("合规治理 2：去请求放大(3→1)、去沙箱域名、403/invalid_grant 熔断解锁、零在线缓存切号与官方 agy 解析", QuotaGovernanceTests.RunAmplificationCircuitBreakerAndOfficialCliTest);
+        Run("P0 地基门禁：去跨进程注入、降权自启、DXGI 分离、多会话事件归并器与舞台契约校准", P0FoundationTests.Run);
         Run("集成：真实 codex CLI 校验切换后的配置", RealCodexCliValidatesSwitchedConfig);
 
         Console.WriteLine();

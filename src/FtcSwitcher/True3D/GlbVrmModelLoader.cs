@@ -54,6 +54,41 @@ internal sealed class VrmSubMesh
     public List<VrmMorphTarget> MorphTargets { get; } = [];
 }
 
+internal sealed record VrmExpressionGroupInfo(
+    string Name,
+    string PresetName,
+    int BindCount,
+    IReadOnlyList<string> TargetNames);
+
+internal sealed record VrmSkinWeightAudit(
+    int SkinIndex,
+    int TotalJointCount,
+    int WeightedJointCount,
+    int MaxWeightedJointIndex,
+    int WeightedJointsAtOrAbovePaletteLimitCount,
+    IReadOnlyList<string> WeightedJointsAtOrAbovePaletteLimit);
+
+internal sealed record VrmBoneWeightAudit(
+    int MaxGpuBones,
+    int SkinCount,
+    int MaxSkinJointCount,
+    int TotalUniqueSkinJointCount,
+    int UniqueWeightedJointCount,
+    int UnweightedSkinJointCount,
+    int PaletteAllocatedCount,
+    int Priority1HumanoidAllocatedCount,
+    int Priority2SpringNonTipAllocatedCount,
+    int Priority3WeightedSkinAllocatedCount,
+    int OverflowedWeightedJointCount,
+    IReadOnlyList<string> OverflowedWeightedJointNames,
+    int WeightedJointsAtOrAbovePaletteLimitRawCount,
+    int MaxWeightedJointRawIndex,
+    IReadOnlyList<VrmSkinWeightAudit> Skins)
+{
+    public bool HasWeightedOverflow => OverflowedWeightedJointCount > 0;
+    public bool FitsWithoutWeightedLoss => OverflowedWeightedJointCount == 0 && UniqueWeightedJointCount <= MaxGpuBones;
+}
+
 internal sealed class LoadedExternalModel
 {
     public string FilePath { get; init; } = string.Empty;
@@ -65,12 +100,17 @@ internal sealed class LoadedExternalModel
     public bool HasHumanoidSkeleton { get; init; }
     public int TotalTriangles { get; init; }
     public int TotalMorphTargets { get; init; }
+    public int MaxMorphTargetsPerPrimitive { get; init; }
 
     public List<VrmDecodedTexture> Textures { get; } = [];
     public List<VrmSubMesh> SubMeshes { get; } = [];
 
     // Semantic VRM BlendShape bindings: key -> list of (meshIndex, targetIndex, weightScale)
     public Dictionary<string, List<(int MeshIndex, int TargetIndex, float Scale)>> SemanticMorphs { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Read-only VRM expression groups & GPU bone-weight palette audit statistics
+    public IReadOnlyList<VrmExpressionGroupInfo> ExpressionGroups { get; init; } = Array.Empty<VrmExpressionGroupInfo>();
+    public VrmBoneWeightAudit? BoneWeightAudit { get; init; }
 
     // Auto-detected framing & artifact mounting anchors in normalized stage coordinates!
     public Vector3 HeadCenter { get; init; } = new(0f, 0.24f, 0f);
@@ -104,6 +144,9 @@ internal sealed class LoadedExternalModel
             HasHumanoidSkeleton = HasHumanoidSkeleton,
             TotalTriangles = TotalTriangles,
             TotalMorphTargets = TotalMorphTargets,
+            MaxMorphTargetsPerPrimitive = MaxMorphTargetsPerPrimitive,
+            ExpressionGroups = ExpressionGroups,
+            BoneWeightAudit = BoneWeightAudit,
             HeadCenter = HeadCenter,
             BustTarget = BustTarget,
             FullBodyTarget = FullBodyTarget,
@@ -639,7 +682,23 @@ internal static class GlbVrmModelLoader
             // Parse VRM 0.x secondaryAnimation & VRM 1.0 VRMC_springBone hair/skirt/ribbon physics chains + colliders
             var (springChains, springColliderGroups) = ParseVrmSpringBoneChainsAndColliders(root, nodeCount, nodeChildren, nodeNames);
 
-            // Build prioritized 128-slot GPU Bone Palette (Humanoid core -> SpringBones -> remaining skin joints!)
+            // Collect Mesh-to-Node/Skin instances early so we can audit real weighted joints (weight > 0) before GPU palette allocation!
+            var meshInstances = new List<(int NodeIdx, int MeshIdx, int SkinIdx, Matrix4x4 NodeWorld)>();
+            for (int n = 0; n < nodeCount; n++)
+            {
+                if (nodeMesh[n] >= 0)
+                    meshInstances.Add((n, nodeMesh[n], nodeSkin[n], bindWorld[n]));
+            }
+            if (meshInstances.Count == 0)
+            {
+                for (int m = 0; m < meshes.GetArrayLength(); m++)
+                    meshInstances.Add((-1, m, -1, Matrix4x4.Identity));
+            }
+
+            // Build prioritized 128-slot GPU Bone Palette:
+            // Priority 1: Mapped Humanoid bones (core pose lossless)
+            // Priority 2: VRM SpringBone non-tip chains (secondary motion protected)
+            // Priority 3: Weighted skin joints ONLY (weight > 0) so unweighted joints never crowd out 128 GPU bone slots!
             var humanoidNodes = new int[(int)HumanoidBoneId.Count];
             Array.Fill(humanoidNodes, -1);
             foreach (var kv in humanBones)
@@ -648,36 +707,17 @@ internal static class GlbVrmModelLoader
                     humanoidNodes[(int)hId] = kv.Value;
             }
 
-            var paletteList = new List<int>(VrmSkeletonData.MaxGpuBones);
-            var nodeToPalette = new int[nodeCount];
-            Array.Fill(nodeToPalette, -1);
-
-            void TryAllocatePalette(int nIdx)
-            {
-                if (nIdx < 0 || nIdx >= nodeCount || nodeToPalette[nIdx] >= 0 || paletteList.Count >= VrmSkeletonData.MaxGpuBones)
-                    return;
-                nodeToPalette[nIdx] = paletteList.Count;
-                paletteList.Add(nIdx);
-            }
-
-            // Priority 1: All mapped Humanoid bones so core pose is 100% lossless
-            for (int h = 0; h < humanoidNodes.Length; h++)
-            {
-                int hn = humanoidNodes[h];
-                if (hn >= 0) TryAllocatePalette(hn);
-            }
-            // Priority 2: VRM SpringBone hair/skirt/ribbon chains (for silky dynamic secondary motion!)
-            foreach (var ch in springChains)
-            {
-                // Tip-only nodes do not rotate; spending slots on them starves other chains.
-                for (int k = 0; k + 1 < ch.NodeIndices.Length; k++) TryAllocatePalette(ch.NodeIndices[k]);
-            }
-            // Priority 3: All skin joint nodes (up to 128 total; overflow gracefully folds to nearest allocated ancestor!)
-            foreach (var jArr in skinJointNodes)
-            {
-                foreach (int jn in jArr)
-                    TryAllocatePalette(jn);
-            }
+            var (paletteList, nodeToPalette, boneWeightAudit) = AllocateCompactedBonePalette(
+                nodeCount,
+                nodeNames,
+                humanoidNodes,
+                springChains,
+                skinJointNodes,
+                meshInstances,
+                meshes,
+                accessors,
+                bufferViews,
+                binSpan);
 
             int ResolvePaletteSlot(int nodeIdx)
             {
@@ -783,20 +823,7 @@ internal static class GlbVrmModelLoader
                 return idx;
             }
 
-            // 5. Collect Mesh-to-Node/Skin instances (walk nodes referencing meshes; fallback to all meshes if scene has no nodes)
-            var meshInstances = new List<(int NodeIdx, int MeshIdx, int SkinIdx, Matrix4x4 NodeWorld)>();
-            for (int n = 0; n < nodeCount; n++)
-            {
-                if (nodeMesh[n] >= 0)
-                    meshInstances.Add((n, nodeMesh[n], nodeSkin[n], bindWorld[n]));
-            }
-            if (meshInstances.Count == 0)
-            {
-                for (int m = 0; m < meshes.GetArrayLength(); m++)
-                    meshInstances.Add((-1, m, -1, Matrix4x4.Identity));
-            }
-
-            // VRM 0.x faces -Z, so rotate 180° around Y to face +Z toward our camera!
+            // 5. VRM 0.x faces -Z, so rotate 180° around Y to face +Z toward our camera!
             Matrix4x4 facingFix = isVrm0 ? Matrix4x4.CreateRotationY(MathF.PI) : Matrix4x4.Identity;
 
             var subMeshes = new List<VrmSubMesh>();
@@ -1330,6 +1357,8 @@ internal static class GlbVrmModelLoader
             var extHalf = (normMaxP - normMinP) * 0.5f;
             float boundRadius = MathF.Max(0.55f, extHalf.Length());
 
+            var expressionGroups = ExtractExpressionGroups(root, meshes);
+
             var result = new LoadedExternalModel
             {
                 FilePath = filePath,
@@ -1341,6 +1370,9 @@ internal static class GlbVrmModelLoader
                 HasHumanoidSkeleton = hasHumanoid,
                 TotalTriangles = totalTris,
                 TotalMorphTargets = totalMorphs,
+                MaxMorphTargetsPerPrimitive = totalMorphs,
+                ExpressionGroups = expressionGroups,
+                BoneWeightAudit = boneWeightAudit,
                 HeadCenter = headCenter,
                 BustTarget = bustTarget,
                 FullBodyTarget = fullTarget,
@@ -2025,5 +2057,624 @@ internal static class GlbVrmModelLoader
             path.RemoveAt(path.Count - 1);
         }
         Dfs(startNode);
+    }
+
+    internal static bool TryExtractGlbChunks(
+        ReadOnlySpan<byte> allSpan,
+        out ReadOnlySpan<byte> jsonSpan,
+        out ReadOnlySpan<byte> binSpan,
+        out string error)
+    {
+        jsonSpan = default;
+        binSpan = default;
+        error = string.Empty;
+
+        if (allSpan.Length < 20)
+        {
+            error = "文件过小，不是有效的 .glb/.vrm 文件。";
+            return false;
+        }
+
+        uint magic = BitConverter.ToUInt32(allSpan[..4]);
+        uint version = BitConverter.ToUInt32(allSpan.Slice(4, 4));
+        if (magic != GlbMagic || version != 2)
+        {
+            error = "仅支持标准二进制 glTF 2.0 (.glb) 或 VRM (.vrm) 文件。";
+            return false;
+        }
+
+        int binOffset = -1;
+        int binLength = 0;
+        int offset = 12;
+        while (offset + 8 <= allSpan.Length)
+        {
+            int chunkLen = BitConverter.ToInt32(allSpan.Slice(offset, 4));
+            uint chunkType = BitConverter.ToUInt32(allSpan.Slice(offset + 4, 4));
+            offset += 8;
+            if (chunkLen < 0 || offset + chunkLen > allSpan.Length) break;
+            if (chunkType == ChunkJson) jsonSpan = allSpan.Slice(offset, chunkLen);
+            else if (chunkType == ChunkBin) { binOffset = offset; binLength = chunkLen; }
+            offset += chunkLen;
+        }
+
+        if (jsonSpan.IsEmpty)
+        {
+            error = "GLB/VRM 缺少 JSON 数据块。";
+            return false;
+        }
+
+        binSpan = (binOffset >= 0 && binLength > 0)
+            ? allSpan.Slice(binOffset, binLength)
+            : ReadOnlySpan<byte>.Empty;
+        return true;
+    }
+
+    /// <summary>
+    /// Fast strictly read-only GPU bone-weight &amp; 128-slot palette compaction audit directly from a .vrm/.glb file
+    /// without decoding textures or building render meshes.
+    /// </summary>
+    public static bool TryAuditBoneWeights(string filePath, out VrmBoneWeightAudit? audit, out string error)
+    {
+        audit = null;
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            error = "3D 模型文件不存在。";
+            return false;
+        }
+
+        try
+        {
+            var bytes = File.ReadAllBytes(filePath);
+            return TryAuditBoneWeights(bytes, out audit, out error);
+        }
+        catch (Exception ex)
+        {
+            error = $"审计骨骼权重失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    public static bool TryAuditBoneWeights(ReadOnlySpan<byte> glbBytes, out VrmBoneWeightAudit? audit, out string error)
+    {
+        audit = null;
+        if (!TryExtractGlbChunks(glbBytes, out var jsonSpan, out var binSpan, out error))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(jsonSpan).TrimEnd('\0'));
+            var root = doc.RootElement;
+            audit = AuditBoneWeightsFromRoot(root, binSpan, out _, out _);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"解析骨骼权重失败：{ex.Message}";
+            return false;
+        }
+    }
+
+    internal static VrmBoneWeightAudit AuditBoneWeightsFromRoot(
+        JsonElement root,
+        ReadOnlySpan<byte> binSpan,
+        out int[] humanoidNodes,
+        out int[] paletteToNode)
+    {
+        int nodeCount = root.TryGetProperty("nodes", out var nodesEl) && nodesEl.ValueKind == JsonValueKind.Array
+            ? nodesEl.GetArrayLength()
+            : 0;
+        var nodeNames = new string[nodeCount];
+        var nodeChildren = new List<int>[nodeCount];
+        var nodeMesh = new int[nodeCount];
+        var nodeSkin = new int[nodeCount];
+        Array.Fill(nodeMesh, -1);
+        Array.Fill(nodeSkin, -1);
+
+        for (int i = 0; i < nodeCount; i++)
+        {
+            nodeChildren[i] = [];
+            var n = nodesEl[i];
+            nodeNames[i] = n.TryGetProperty("name", out var nmEl) ? (nmEl.GetString() ?? $"Node_{i}") : $"Node_{i}";
+            if (n.TryGetProperty("mesh", out var mEl)) nodeMesh[i] = mEl.GetInt32();
+            if (n.TryGetProperty("skin", out var sEl)) nodeSkin[i] = sEl.GetInt32();
+            if (n.TryGetProperty("children", out var chEl) && chEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var c in chEl.EnumerateArray())
+                {
+                    int ci = c.GetInt32();
+                    if (ci >= 0 && ci < nodeCount)
+                        nodeChildren[i].Add(ci);
+                }
+            }
+        }
+
+        bool isVrm1 = false;
+        var humanBones = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("extensions", out var exts))
+        {
+            if (exts.TryGetProperty("VRM", out var vrm0)
+                && vrm0.TryGetProperty("humanoid", out var hum)
+                && hum.TryGetProperty("humanBones", out var hbs)
+                && hbs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var hb in hbs.EnumerateArray())
+                {
+                    if (hb.TryGetProperty("bone", out var bn) && hb.TryGetProperty("node", out var nd) && nd.GetInt32() >= 0)
+                        humanBones[bn.GetString() ?? ""] = nd.GetInt32();
+                }
+            }
+            else if (exts.TryGetProperty("VRMC_vrm", out var vrm1)
+                && vrm1.TryGetProperty("humanoid", out var hum1)
+                && hum1.TryGetProperty("humanBones", out var hbs1)
+                && hbs1.ValueKind == JsonValueKind.Object)
+            {
+                isVrm1 = true;
+                foreach (var prop in hbs1.EnumerateObject())
+                {
+                    if (prop.Value.TryGetProperty("node", out var nd) && nd.GetInt32() >= 0)
+                        humanBones[prop.Name] = nd.GetInt32();
+                }
+            }
+        }
+
+        humanoidNodes = new int[(int)HumanoidBoneId.Count];
+        Array.Fill(humanoidNodes, -1);
+        foreach (var kv in humanBones)
+        {
+            if (VrmSkeletonData.TryMapVrmBoneName(kv.Key, out var hId, isVrm1) && kv.Value >= 0 && kv.Value < nodeCount)
+                humanoidNodes[(int)hId] = kv.Value;
+        }
+
+        var skinJointNodes = new List<int[]>();
+        if (root.TryGetProperty("skins", out var skinsEl) && skinsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var sk in skinsEl.EnumerateArray())
+            {
+                if (sk.TryGetProperty("joints", out var jEl) && jEl.ValueKind == JsonValueKind.Array)
+                    skinJointNodes.Add(jEl.EnumerateArray().Select(j => j.GetInt32()).ToArray());
+                else
+                    skinJointNodes.Add(Array.Empty<int>());
+            }
+        }
+
+        var (springChains, _) = ParseVrmSpringBoneChainsAndColliders(root, nodeCount, nodeChildren, nodeNames);
+
+        var meshInstances = new List<(int NodeIdx, int MeshIdx, int SkinIdx, Matrix4x4 NodeWorld)>();
+        for (int n = 0; n < nodeCount; n++)
+        {
+            if (nodeMesh[n] >= 0)
+                meshInstances.Add((n, nodeMesh[n], nodeSkin[n], Matrix4x4.Identity));
+        }
+
+        var meshesEl = root.TryGetProperty("meshes", out var mProp) && mProp.ValueKind == JsonValueKind.Array ? mProp : default;
+        var accessorsEl = root.TryGetProperty("accessors", out var aProp) && aProp.ValueKind == JsonValueKind.Array ? aProp : default;
+        var bufferViewsEl = root.TryGetProperty("bufferViews", out var bvProp) && bvProp.ValueKind == JsonValueKind.Array ? bvProp : default;
+
+        var (paletteList, _, audit) = AllocateCompactedBonePalette(
+            nodeCount,
+            nodeNames,
+            humanoidNodes,
+            springChains,
+            skinJointNodes,
+            meshInstances,
+            meshesEl,
+            accessorsEl,
+            bufferViewsEl,
+            binSpan);
+
+        paletteToNode = paletteList.ToArray();
+        return audit;
+    }
+
+    internal static (List<int> PaletteList, int[] NodeToPalette, VrmBoneWeightAudit Audit) AllocateCompactedBonePalette(
+        int nodeCount,
+        string[] nodeNames,
+        int[] humanoidNodes,
+        VrmSpringBoneChain[] springChains,
+        List<int[]> skinJointNodes,
+        List<(int NodeIdx, int MeshIdx, int SkinIdx, Matrix4x4 NodeWorld)> meshInstances,
+        JsonElement meshes,
+        JsonElement accessors,
+        JsonElement bufferViews,
+        ReadOnlySpan<byte> binSpan)
+    {
+        var paletteList = new List<int>(VrmSkeletonData.MaxGpuBones);
+        var nodeToPalette = new int[nodeCount];
+        Array.Fill(nodeToPalette, -1);
+
+        var weightedNodeMask = new bool[nodeCount];
+        var weightedNodeTotalWeight = new double[nodeCount];
+        var skinUsedJointIndices = new HashSet<int>[skinJointNodes.Count];
+        for (int si = 0; si < skinJointNodes.Count; si++)
+            skinUsedJointIndices[si] = [];
+
+        var allUniqueSkinNodes = new HashSet<int>();
+        int maxSkinJointCount = 0;
+        for (int si = 0; si < skinJointNodes.Count; si++)
+        {
+            var jArr = skinJointNodes[si];
+            if (jArr.Length > maxSkinJointCount) maxSkinJointCount = jArr.Length;
+            for (int k = 0; k < jArr.Length; k++)
+            {
+                int jn = jArr[k];
+                if ((uint)jn < (uint)nodeCount)
+                    allUniqueSkinNodes.Add(jn);
+            }
+        }
+
+        if (skinJointNodes.Count > 0
+            && meshes.ValueKind == JsonValueKind.Array
+            && accessors.ValueKind == JsonValueKind.Array
+            && bufferViews.ValueKind == JsonValueKind.Array
+            && !binSpan.IsEmpty)
+        {
+            int meshCount = meshes.GetArrayLength();
+            int accCount = accessors.GetArrayLength();
+            var scannedPairs = new HashSet<(int SkinIdx, int JointsAcc, int WeightsAcc)>();
+
+            foreach (var (_, meshIdx, skinIdx, _) in meshInstances)
+            {
+                if ((uint)skinIdx >= (uint)skinJointNodes.Count || (uint)meshIdx >= (uint)meshCount)
+                    continue;
+                var meshEl = meshes[meshIdx];
+                if (!meshEl.TryGetProperty("primitives", out var prims) || prims.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                var jointsNodes = skinJointNodes[skinIdx];
+                var skinUsed = skinUsedJointIndices[skinIdx];
+
+                foreach (var prim in prims.EnumerateArray())
+                {
+                    if (!prim.TryGetProperty("attributes", out var attrs) || attrs.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    ScanPrimitiveJointWeightSet(attrs, "JOINTS_0", "WEIGHTS_0", skinIdx, jointsNodes, accCount, accessors, bufferViews, binSpan, scannedPairs, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+                    ScanPrimitiveJointWeightSet(attrs, "JOINTS_1", "WEIGHTS_1", skinIdx, jointsNodes, accCount, accessors, bufferViews, binSpan, scannedPairs, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+                }
+            }
+        }
+
+        bool TryAllocatePalette(int nIdx)
+        {
+            if ((uint)nIdx >= (uint)nodeCount || nodeToPalette[nIdx] >= 0 || paletteList.Count >= VrmSkeletonData.MaxGpuBones)
+                return false;
+            nodeToPalette[nIdx] = paletteList.Count;
+            paletteList.Add(nIdx);
+            return true;
+        }
+
+        // Priority 1: All mapped Humanoid bones so core pose is 100% lossless
+        int p1Allocated = 0;
+        for (int h = 0; h < humanoidNodes.Length; h++)
+        {
+            int hn = humanoidNodes[h];
+            if (hn >= 0 && TryAllocatePalette(hn))
+                p1Allocated++;
+        }
+
+        // Priority 2: VRM SpringBone non-tip chains (for silky dynamic secondary motion)
+        int p2Allocated = 0;
+        foreach (var ch in springChains)
+        {
+            // Tip-only nodes do not rotate; spending slots on them starves other chains.
+            for (int k = 0; k + 1 < ch.NodeIndices.Length; k++)
+            {
+                if (TryAllocatePalette(ch.NodeIndices[k]))
+                    p2Allocated++;
+            }
+        }
+
+        // Priority 3 (P1 compaction): ONLY allocate skin joints with actual vertex weight > 0.
+        // Unweighted tip/helper joints never crowd out the 128-slot GPU bone palette!
+        var weightedCandidates = new List<int>(nodeCount);
+        for (int n = 0; n < nodeCount; n++)
+        {
+            if (weightedNodeMask[n] && nodeToPalette[n] < 0)
+                weightedCandidates.Add(n);
+        }
+        weightedCandidates.Sort((a, b) =>
+        {
+            int cmp = weightedNodeTotalWeight[b].CompareTo(weightedNodeTotalWeight[a]);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+
+        int p3Allocated = 0;
+        for (int i = 0; i < weightedCandidates.Count; i++)
+        {
+            if (TryAllocatePalette(weightedCandidates[i]))
+                p3Allocated++;
+        }
+
+        int uniqueWeightedCount = 0;
+        var overflowedWeightedNames = new List<string>();
+        for (int n = 0; n < nodeCount; n++)
+        {
+            if (!weightedNodeMask[n]) continue;
+            uniqueWeightedCount++;
+            if (nodeToPalette[n] < 0)
+                overflowedWeightedNames.Add(n < nodeNames.Length ? nodeNames[n] : $"Node_{n}");
+        }
+
+        int unweightedSkinJointCount = 0;
+        foreach (int sn in allUniqueSkinNodes)
+        {
+            if (!weightedNodeMask[sn])
+                unweightedSkinJointCount++;
+        }
+
+        var skinAudits = new List<VrmSkinWeightAudit>(skinJointNodes.Count);
+        int rawOverLimitTotal = 0;
+        int maxWeightedRawIndex = -1;
+        for (int si = 0; si < skinJointNodes.Count; si++)
+        {
+            var jArr = skinJointNodes[si];
+            var used = skinUsedJointIndices[si];
+            int maxIdx = -1;
+            var overNames = new List<string>();
+            foreach (int jIdx in used.OrderBy(x => x))
+            {
+                if (jIdx > maxIdx) maxIdx = jIdx;
+                if (jIdx >= VrmSkeletonData.MaxGpuBones && jIdx < jArr.Length)
+                {
+                    int nIdx = jArr[jIdx];
+                    overNames.Add((uint)nIdx < (uint)nodeNames.Length ? nodeNames[nIdx] : $"Node_{nIdx}");
+                }
+            }
+            if (maxIdx > maxWeightedRawIndex) maxWeightedRawIndex = maxIdx;
+            rawOverLimitTotal += overNames.Count;
+            skinAudits.Add(new VrmSkinWeightAudit(
+                SkinIndex: si,
+                TotalJointCount: jArr.Length,
+                WeightedJointCount: used.Count,
+                MaxWeightedJointIndex: maxIdx,
+                WeightedJointsAtOrAbovePaletteLimitCount: overNames.Count,
+                WeightedJointsAtOrAbovePaletteLimit: overNames));
+        }
+
+        var audit = new VrmBoneWeightAudit(
+            MaxGpuBones: VrmSkeletonData.MaxGpuBones,
+            SkinCount: skinJointNodes.Count,
+            MaxSkinJointCount: maxSkinJointCount,
+            TotalUniqueSkinJointCount: allUniqueSkinNodes.Count,
+            UniqueWeightedJointCount: uniqueWeightedCount,
+            UnweightedSkinJointCount: unweightedSkinJointCount,
+            PaletteAllocatedCount: paletteList.Count,
+            Priority1HumanoidAllocatedCount: p1Allocated,
+            Priority2SpringNonTipAllocatedCount: p2Allocated,
+            Priority3WeightedSkinAllocatedCount: p3Allocated,
+            OverflowedWeightedJointCount: overflowedWeightedNames.Count,
+            OverflowedWeightedJointNames: overflowedWeightedNames,
+            WeightedJointsAtOrAbovePaletteLimitRawCount: rawOverLimitTotal,
+            MaxWeightedJointRawIndex: maxWeightedRawIndex,
+            Skins: skinAudits);
+
+        return (paletteList, nodeToPalette, audit);
+    }
+
+    private static void ScanPrimitiveJointWeightSet(
+        JsonElement attrs,
+        string jointsAttrName,
+        string weightsAttrName,
+        int skinIdx,
+        int[] jointsNodes,
+        int accCount,
+        JsonElement accessors,
+        JsonElement bufferViews,
+        ReadOnlySpan<byte> binSpan,
+        HashSet<(int SkinIdx, int JointsAcc, int WeightsAcc)> scannedPairs,
+        HashSet<int> skinUsed,
+        bool[] weightedNodeMask,
+        double[] weightedNodeTotalWeight)
+    {
+        if (!attrs.TryGetProperty(jointsAttrName, out var jAccEl) || !attrs.TryGetProperty(weightsAttrName, out var wAccEl))
+            return;
+
+        int jAccIdx = jAccEl.GetInt32();
+        int wAccIdx = wAccEl.GetInt32();
+        if ((uint)jAccIdx >= (uint)accCount || (uint)wAccIdx >= (uint)accCount)
+            return;
+        if (!scannedPairs.Add((skinIdx, jAccIdx, wAccIdx)))
+            return;
+
+        var jAcc = accessors[jAccIdx];
+        var wAcc = accessors[wAccIdx];
+        if (!jAcc.TryGetProperty("bufferView", out var jBvEl) || !wAcc.TryGetProperty("bufferView", out var wBvEl))
+            return;
+
+        int jBvIdx = jBvEl.GetInt32();
+        int wBvIdx = wBvEl.GetInt32();
+        int bvCount = bufferViews.GetArrayLength();
+        if ((uint)jBvIdx >= (uint)bvCount || (uint)wBvIdx >= (uint)bvCount)
+            return;
+
+        int count = Math.Min(jAcc.GetProperty("count").GetInt32(), wAcc.GetProperty("count").GetInt32());
+        int jComp = jAcc.GetProperty("componentType").GetInt32();
+        int wComp = wAcc.GetProperty("componentType").GetInt32();
+        var jBv = bufferViews[jBvIdx];
+        var wBv = bufferViews[wBvIdx];
+
+        int jOff = (jBv.TryGetProperty("byteOffset", out var jbo) ? jbo.GetInt32() : 0) + (jAcc.TryGetProperty("byteOffset", out var jao) ? jao.GetInt32() : 0);
+        int wOff = (wBv.TryGetProperty("byteOffset", out var wbo) ? wbo.GetInt32() : 0) + (wAcc.TryGetProperty("byteOffset", out var wao) ? wao.GetInt32() : 0);
+
+        int jElemSize = jComp == 5121 ? 4 : 8;
+        int wElemSize = wComp == 5126 ? 16 : (wComp == 5123 ? 8 : 4);
+        int jStride = jBv.TryGetProperty("byteStride", out var jbs) ? Math.Max(jbs.GetInt32(), jElemSize) : jElemSize;
+        int wStride = wBv.TryGetProperty("byteStride", out var wbs) ? Math.Max(wbs.GetInt32(), wElemSize) : wElemSize;
+
+        int nodeCount = weightedNodeMask.Length;
+        for (int i = 0; i < count; i++)
+        {
+            int jp = jOff + i * jStride;
+            int wp = wOff + i * wStride;
+            if (jp < 0 || wp < 0 || jp + jElemSize > binSpan.Length || wp + wElemSize > binSpan.Length)
+                break;
+
+            int j0, j1, j2, j3;
+            if (jComp == 5121)
+            {
+                j0 = binSpan[jp];
+                j1 = binSpan[jp + 1];
+                j2 = binSpan[jp + 2];
+                j3 = binSpan[jp + 3];
+            }
+            else
+            {
+                j0 = BitConverter.ToUInt16(binSpan.Slice(jp, 2));
+                j1 = BitConverter.ToUInt16(binSpan.Slice(jp + 2, 2));
+                j2 = BitConverter.ToUInt16(binSpan.Slice(jp + 4, 2));
+                j3 = BitConverter.ToUInt16(binSpan.Slice(jp + 6, 2));
+            }
+
+            float w0, w1, w2, w3;
+            if (wComp == 5126)
+            {
+                w0 = BitConverter.ToSingle(binSpan.Slice(wp, 4));
+                w1 = BitConverter.ToSingle(binSpan.Slice(wp + 4, 4));
+                w2 = BitConverter.ToSingle(binSpan.Slice(wp + 8, 4));
+                w3 = BitConverter.ToSingle(binSpan.Slice(wp + 12, 4));
+            }
+            else if (wComp == 5123)
+            {
+                w0 = BitConverter.ToUInt16(binSpan.Slice(wp, 2)) / 65535f;
+                w1 = BitConverter.ToUInt16(binSpan.Slice(wp + 2, 2)) / 65535f;
+                w2 = BitConverter.ToUInt16(binSpan.Slice(wp + 4, 2)) / 65535f;
+                w3 = BitConverter.ToUInt16(binSpan.Slice(wp + 6, 2)) / 65535f;
+            }
+            else
+            {
+                w0 = binSpan[wp] / 255f;
+                w1 = binSpan[wp + 1] / 255f;
+                w2 = binSpan[wp + 2] / 255f;
+                w3 = binSpan[wp + 3] / 255f;
+            }
+
+            RecordWeightedLane(j0, w0, jointsNodes, nodeCount, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+            RecordWeightedLane(j1, w1, jointsNodes, nodeCount, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+            RecordWeightedLane(j2, w2, jointsNodes, nodeCount, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+            RecordWeightedLane(j3, w3, jointsNodes, nodeCount, skinUsed, weightedNodeMask, weightedNodeTotalWeight);
+        }
+    }
+
+    private static void RecordWeightedLane(
+        int jointIdx,
+        float weight,
+        int[] jointsNodes,
+        int nodeCount,
+        HashSet<int> skinUsed,
+        bool[] weightedNodeMask,
+        double[] weightedNodeTotalWeight)
+    {
+        if (!float.IsFinite(weight) || weight <= 0f || (uint)jointIdx >= (uint)jointsNodes.Length)
+            return;
+        skinUsed.Add(jointIdx);
+        int nodeIdx = jointsNodes[jointIdx];
+        if ((uint)nodeIdx < (uint)nodeCount)
+        {
+            weightedNodeMask[nodeIdx] = true;
+            weightedNodeTotalWeight[nodeIdx] += weight;
+        }
+    }
+
+    internal static IReadOnlyList<VrmExpressionGroupInfo> ExtractExpressionGroups(JsonElement root, JsonElement meshes)
+    {
+        var groups = new List<VrmExpressionGroupInfo>();
+        if (!root.TryGetProperty("extensions", out var exts))
+            return groups;
+
+        string ResolveTargetName(int meshIdx, int targetIdx)
+        {
+            if (meshes.ValueKind == JsonValueKind.Array && (uint)meshIdx < (uint)meshes.GetArrayLength())
+            {
+                var meshEl = meshes[meshIdx];
+                var mNames = ReadTargetNames(meshEl);
+                if ((uint)targetIdx < (uint)mNames.Length && !string.IsNullOrWhiteSpace(mNames[targetIdx]))
+                    return mNames[targetIdx];
+                if (meshEl.TryGetProperty("primitives", out var prims) && prims.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var p in prims.EnumerateArray())
+                    {
+                        var pNames = ReadTargetNames(p);
+                        if ((uint)targetIdx < (uint)pNames.Length && !string.IsNullOrWhiteSpace(pNames[targetIdx]))
+                            return pNames[targetIdx];
+                    }
+                }
+            }
+            return $"Target_{targetIdx}";
+        }
+
+        // VRM 0.x blendShapeMaster.blendShapeGroups
+        if (exts.TryGetProperty("VRM", out var vrm0)
+            && vrm0.TryGetProperty("blendShapeMaster", out var bsm)
+            && bsm.TryGetProperty("blendShapeGroups", out var grpArr)
+            && grpArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var g in grpArr.EnumerateArray())
+            {
+                string name = g.TryGetProperty("name", out var ne) ? (ne.GetString() ?? string.Empty) : string.Empty;
+                string preset = g.TryGetProperty("presetName", out var pe) ? (pe.GetString() ?? string.Empty) : string.Empty;
+                var targets = new List<string>();
+                int bindCount = 0;
+                if (g.TryGetProperty("binds", out var binds) && binds.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var b in binds.EnumerateArray())
+                    {
+                        bindCount++;
+                        int mIdx = b.TryGetProperty("mesh", out var me) ? me.GetInt32() : -1;
+                        int tIdx = b.TryGetProperty("index", out var ie) ? ie.GetInt32() : -1;
+                        if (tIdx >= 0)
+                            targets.Add(ResolveTargetName(mIdx, tIdx));
+                    }
+                }
+                groups.Add(new VrmExpressionGroupInfo(
+                    Name: string.IsNullOrWhiteSpace(name) ? preset : name,
+                    PresetName: preset,
+                    BindCount: bindCount,
+                    TargetNames: targets));
+            }
+        }
+
+        // VRM 1.0 VRMC_vrm.expressions (preset + custom)
+        if (exts.TryGetProperty("VRMC_vrm", out var vrm1)
+            && vrm1.TryGetProperty("expressions", out var exprs))
+        {
+            void AddVrm1Section(string propName, bool isPreset)
+            {
+                if (!exprs.TryGetProperty(propName, out var sec) || sec.ValueKind != JsonValueKind.Object)
+                    return;
+                foreach (var p in sec.EnumerateObject())
+                {
+                    var targets = new List<string>();
+                    int bindCount = 0;
+                    if (p.Value.TryGetProperty("morphTargetBinds", out var binds) && binds.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var b in binds.EnumerateArray())
+                        {
+                            bindCount++;
+                            int nodeIdx = b.TryGetProperty("node", out var ne) ? ne.GetInt32() : -1;
+                            int tIdx = b.TryGetProperty("index", out var ie) ? ie.GetInt32() : -1;
+                            int meshIdx = root.TryGetProperty("nodes", out var nds)
+                                && nds.ValueKind == JsonValueKind.Array
+                                && (uint)nodeIdx < (uint)nds.GetArrayLength()
+                                && nds[nodeIdx].TryGetProperty("mesh", out var me)
+                                ? me.GetInt32()
+                                : -1;
+                            if (tIdx >= 0)
+                                targets.Add(ResolveTargetName(meshIdx, tIdx));
+                        }
+                    }
+                    groups.Add(new VrmExpressionGroupInfo(
+                        Name: p.Name,
+                        PresetName: isPreset ? p.Name : "custom",
+                        BindCount: bindCount,
+                        TargetNames: targets));
+                }
+            }
+
+            AddVrm1Section("preset", isPreset: true);
+            AddVrm1Section("custom", isPreset: false);
+        }
+
+        return groups;
     }
 }

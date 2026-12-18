@@ -113,7 +113,7 @@ internal static class QuotaGovernanceTests
         QuotaRequestGuard.ResetForTest();
         try
         {
-            var t0 = new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+            var t0 = DateTime.UtcNow;
             QuotaRequestGuard.UtcNowProvider = () => t0;
             QuotaRequestGuard.JitterUnitProvider = () => 0.0;
 
@@ -259,8 +259,10 @@ internal static class QuotaGovernanceTests
             AssertEq(0, failoverHttpCalls);
 
             // 7. Official agy.exe usage --json parser + stable per-account installation_id + identity verification cache
+            var weeklyResetIso = t0.AddDays(3).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            var fiveHourResetIso = t0.AddHours(4).ToString("yyyy-MM-ddTHH:mm:ssZ");
             var officialJson = "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[" +
-                "{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"name\":\"Weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.34,\"reset_time\":\"2026-12-21T01:15:58Z\"},{\"id\":\"gemini-5h\",\"name\":\"5h\",\"window\":\"5h\",\"remaining_fraction\":0.66,\"reset_time\":\"2026-12-18T17:41:34Z\"}]}," +
+                $"{{\"name\":\"Gemini Models\",\"buckets\":[{{\"id\":\"gemini-weekly\",\"name\":\"Weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.34,\"reset_time\":\"{weeklyResetIso}\"}},{{\"id\":\"gemini-5h\",\"name\":\"5h\",\"window\":\"5h\",\"remaining_fraction\":0.66,\"reset_time\":\"{fiveHourResetIso}\"}}]}}," +
                 "{\"name\":\"Claude and GPT models\",\"buckets\":[{\"id\":\"3p-weekly\",\"name\":\"Weekly\",\"window\":\"weekly\",\"remaining_fraction\":1,\"reset_time\":\"1970-01-01T00:00:00Z\"},{\"id\":\"3p-5h\",\"name\":\"5h\",\"window\":\"5h\",\"remaining_fraction\":1,\"reset_time\":\"1970-01-01T00:00:00Z\"}]}]}}}";
             Assert(AntigravityNativeCliAuthService.TryParseOfficialUsageJson(
                 officialJson, "", "PRO", "proj-1", false, out var cliSnap, out _, out var cliLocked, out _, out var cliRl), "应解析官方 agy usage --json 输出");

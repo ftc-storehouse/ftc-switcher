@@ -75,6 +75,38 @@ internal sealed class HiddenChildProcessJob : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivileges
+    {
+        public uint PrivilegeCount;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out Luid lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AdjustTokenPrivileges(
+        IntPtr tokenHandle,
+        [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
+        ref TokenPrivileges newState,
+        uint bufferLength,
+        IntPtr previousState,
+        IntPtr returnLength);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr hObject);
@@ -233,7 +265,9 @@ internal static class StartupElevationService
 
     private const uint TokenDuplicate = 0x0002;
     private const uint TokenQuery = 0x0008;
+    private const uint TokenAdjustPrivileges = 0x0020;
     private const uint TokenAssignPrimary = 0x0001;
+    private const uint SePrivilegeEnabled = 0x00000002;
     private const uint MaximumAllowed = 0x02000000;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
@@ -302,6 +336,38 @@ internal static class StartupElevationService
         string? lpCurrentDirectory,
         ref StartupInfoW lpStartupInfo,
         out ProcessInformation lpProcessInformation);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivileges
+    {
+        public uint PrivilegeCount;
+        public Luid Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out Luid lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AdjustTokenPrivileges(
+        IntPtr tokenHandle,
+        [MarshalAs(UnmanagedType.Bool)] bool disableAllPrivileges,
+        ref TokenPrivileges newState,
+        uint bufferLength,
+        IntPtr previousState,
+        IntPtr returnLength);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -862,6 +928,87 @@ internal static class StartupElevationService
     /// preventing external Electron/IDE windows from unexpectedly inheriting Admin elevation.
     /// Automatically falls back to standard <see cref="Process.Start(ProcessStartInfo)"/> if unavailable.
     /// </summary>
+    /// <summary>
+    /// Starts a child process strictly at non-elevated (Medium IL) privilege.
+    /// When the current process is already non-elevated, starts directly via <see cref="Process.Start(ProcessStartInfo)"/>.
+    /// When elevated, enables <c>SeIncreaseQuotaPrivilege</c> and spawns via the desktop Shell's Medium-IL token
+    /// using <c>CreateProcessWithTokenW</c>; NEVER silently falls back to inheriting an elevated Administrator token.
+    /// </summary>
+    public static bool TryStartDeElevated(ProcessStartInfo psi, out Process? process, out string reason)
+    {
+        process = null;
+        if (psi is null || string.IsNullOrWhiteSpace(psi.FileName))
+        {
+            reason = "无效的进程启动参数。";
+            return false;
+        }
+
+        if (!IsCurrentProcessElevated())
+        {
+            try
+            {
+                process = Process.Start(psi);
+                if (process is null)
+                {
+                    reason = "普通权限启动子进程返回空句柄。";
+                    return false;
+                }
+                reason = "当前进程未提权，已按标准普通权限启动。";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = $"普通权限启动子进程失败：{ex.Message}";
+                return false;
+            }
+        }
+
+        EnableProcessPrivilege("SeIncreaseQuotaPrivilege");
+        if (TryCreateProcessWithShellToken(psi, out int pid, requireSameUser: false, out string detail))
+        {
+            try
+            {
+                process = Process.GetProcessById(pid);
+                reason = "已通过桌面 Shell Medium-IL 令牌降权启动子进程。";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = $"降权子进程已创建(PID={pid})但打开进程对象失败：{ex.Message}";
+                return false;
+            }
+        }
+
+        reason = string.IsNullOrWhiteSpace(detail)
+            ? "当前进程处于管理员权限，降权获取桌面 Shell Medium-IL 令牌失败，已拒绝静默继承高权限。"
+            : detail;
+        return false;
+    }
+
+    private static void EnableProcessPrivilege(string privilegeName)
+    {
+        IntPtr token = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out token))
+                return;
+            if (!LookupPrivilegeValueW(null, privilegeName, out var luid))
+                return;
+            var tp = new TokenPrivileges
+            {
+                PrivilegeCount = 1,
+                Luid = luid,
+                Attributes = SePrivilegeEnabled
+            };
+            _ = AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+        }
+    }
+
     public static bool TryLaunchAsDesktopUser(ProcessStartInfo psi, out Process? process)
     {
         process = null;
@@ -899,31 +1046,45 @@ internal static class StartupElevationService
     }
 
     private static bool TryCreateProcessWithShellToken(ProcessStartInfo psi, out int pid, bool requireSameUser = false)
+        => TryCreateProcessWithShellToken(psi, out pid, requireSameUser, out _);
+
+    private static bool TryCreateProcessWithShellToken(ProcessStartInfo psi, out int pid, bool requireSameUser, out string failureReason)
     {
         pid = 0;
+        failureReason = string.Empty;
         IntPtr shellProc = IntPtr.Zero, shellToken = IntPtr.Zero, primaryToken = IntPtr.Zero, envPtr = IntPtr.Zero;
         try
         {
             var shellHwnd = GetShellWindow();
-            if (shellHwnd == IntPtr.Zero) return false;
+            if (shellHwnd == IntPtr.Zero) { failureReason = "未找到交互桌面 Shell 窗口(GetShellWindow=0)。"; return false; }
             _ = GetWindowThreadProcessId(shellHwnd, out var shellPid);
-            if (shellPid == 0) return false;
+            if (shellPid == 0) { failureReason = "无法解析桌面 Shell 进程 PID。"; return false; }
 
             shellProc = OpenProcess(ProcessQueryLimitedInformation, false, shellPid);
-            if (shellProc == IntPtr.Zero) return false;
+            if (shellProc == IntPtr.Zero) { failureReason = $"打开桌面 Shell 进程失败(Win32={Marshal.GetLastWin32Error()})。"; return false; }
 
             if (!OpenProcessToken(shellProc, TokenDuplicate | TokenQuery, out shellToken))
+            {
+                failureReason = $"读取桌面 Shell 令牌失败(Win32={Marshal.GetLastWin32Error()})。";
                 return false;
+            }
 
             if (requireSameUser)
             {
                 using var desktop = new WindowsIdentity(shellToken);
                 using var current = WindowsIdentity.GetCurrent();
-                if (desktop.User is not { } desktopSid || current.User is not { } currentSid || !desktopSid.Equals(currentSid)) return false;
+                if (desktop.User is not { } desktopSid || current.User is not { } currentSid || !desktopSid.Equals(currentSid))
+                {
+                    failureReason = "桌面 Shell 用户 SID 与当前进程不一致。";
+                    return false;
+                }
             }
 
             if (!DuplicateTokenEx(shellToken, TokenAssignPrimary | TokenDuplicate | TokenQuery | MaximumAllowed, IntPtr.Zero, 2, 1, out primaryToken))
+            {
+                failureReason = $"复制主令牌失败(Win32={Marshal.GetLastWin32Error()})。";
                 return false;
+            }
 
             var cmdLine = BuildWin32CommandLine(psi);
             var sbCmd = new StringBuilder(cmdLine);
@@ -948,15 +1109,19 @@ internal static class StartupElevationService
 
             var workDir = string.IsNullOrWhiteSpace(psi.WorkingDirectory) ? null : psi.WorkingDirectory;
             if (!CreateProcessWithTokenW(primaryToken, 0, null, sbCmd, flags, envPtr, workDir, ref si, out var pi))
+            {
+                failureReason = $"CreateProcessWithTokenW 失败(Win32={Marshal.GetLastWin32Error()})。";
                 return false;
+            }
 
             pid = pi.dwProcessId;
             if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
             if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
             return pid > 0;
         }
-        catch
+        catch (Exception ex)
         {
+            failureReason = $"降权创建进程异常：{ex.Message}";
             return false;
         }
         finally

@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using FtcSwitcher.Remote;
 
 namespace FtcSwitcher;
 
@@ -99,7 +100,10 @@ internal sealed class MobileRemoteServer : IDisposable
     private MobileNetworkDiscoveryService? _discovery;
     private MobileIceP2pEngine? _p2pEngine;
     private MobileConPtyService? _conPty;
-    private MobileScreenStreamService? _screenStream;
+    private StreamHostClientBridge? _screenStream;
+    private RemoteAuthScopeRegistry? _authScopes;
+    private PrivacyDisplaySessionController? _privacyDisplay;
+    private IrohSidecarBridge? _irohSidecar;
 
     // Multi-layer low-latency caches
     private byte[]? _cachedStateBytes;
@@ -419,6 +423,25 @@ internal sealed class MobileRemoteServer : IDisposable
         _screenStream?.Dispose(); _screenStream = null;
         _conPty?.Dispose(); _conPty = null;
 
+        PrivacyDisplaySessionController? privacyToDispose;
+        IrohSidecarBridge? irohToDispose;
+        lock (_sync)
+        {
+            privacyToDispose = _privacyDisplay;
+            _privacyDisplay = null;
+            irohToDispose = _irohSidecar;
+            _irohSidecar = null;
+            _authScopes = null;
+        }
+        if (privacyToDispose is not null)
+        {
+            try { privacyToDispose.Dispose(); } catch { }
+        }
+        if (irohToDispose is not null)
+        {
+            try { irohToDispose.Dispose(); } catch { }
+        }
+
         foreach (var kv in _sseClients) kv.Value.Dispose();
         _sseClients.Clear();
         foreach (var kv in _wsClients) kv.Value.Dispose();
@@ -461,6 +484,18 @@ internal sealed class MobileRemoteServer : IDisposable
         BroadcastWsJson("approval_request", item);
         BroadcastSse("approval_request", item);
         return item;
+    }
+
+    /// <summary>
+    /// Returns unresolved external approval requests (strictly excluding <c>source == "companion"</c>
+    /// so companion alert broadcasts can never self-trigger an <c>AwaitingApproval</c> feedback loop).
+    /// </summary>
+    public IReadOnlyList<PendingMobileApproval> GetPendingExternalApprovals()
+    {
+        return _approvals.Values
+            .Where(a => !a.Resolved && !string.Equals(a.Source, "companion", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(a => a.CreatedUtc)
+            .ToList();
     }
 
     public void PublishCompanionAlert(CompanionLiveState state, string text)
@@ -609,14 +644,156 @@ internal sealed class MobileRemoteServer : IDisposable
         }
     }
 
+    private RemoteAuthScopeRegistry GetOrCreateAuthScopeRegistry()
+    {
+        lock (_sync)
+        {
+            _authScopes ??= RemoteAuthScopeRegistry.LoadOrCreate(_appDataOverride);
+            return _authScopes;
+        }
+    }
+
+    private PrivacyDisplaySessionController GetOrCreatePrivacyDisplayController()
+    {
+        lock (_sync)
+        {
+            if (_privacyDisplay is null)
+            {
+                var ledgerPath = WindowMigrationLedger.GetDefaultLedgerPath(_appDataOverride);
+                var ledger = WindowMigrationLedger.LoadOrCreate(ledgerPath);
+                var driver = new ReadOnlyProbeVirtualDisplayDriver(allowDxgiEnumeration: false);
+                _privacyDisplay = new PrivacyDisplaySessionController(driver, windowHost: null, ledger: ledger);
+            }
+            return _privacyDisplay;
+        }
+    }
+
+    internal void AttachPrivacyDisplayController(PrivacyDisplaySessionController? controller)
+    {
+        PrivacyDisplaySessionController? previous;
+        lock (_sync)
+        {
+            previous = _privacyDisplay;
+            _privacyDisplay = controller;
+        }
+        if (previous is not null && !ReferenceEquals(previous, controller))
+        {
+            try { previous.Dispose(); } catch { }
+        }
+    }
+
+    private static object BuildPrivacyBannerDto(PrivacyScreenBannerState? banner)
+    {
+        if (banner is null)
+        {
+            return new
+            {
+                isVisible = false,
+                canDismiss = false,
+                systemNoticeRequired = false,
+                sessionId = string.Empty,
+                clientLabel = string.Empty,
+                connectionStatus = "Disconnected",
+                physicalDisplaysBlanked = false,
+                migratedWindowCount = 0,
+                virtualDisplayId = (string?)null,
+                driverName = string.Empty,
+                emergencyRestoreHotkeyHint = PrivacyDisplaySessionController.DefaultEmergencyRestoreHotkeyHint,
+                disconnectCommandId = PrivacyDisplaySessionController.DisconnectCommandId,
+                emergencyRestoreCommandId = PrivacyDisplaySessionController.EmergencyRestoreCommandId,
+                statusMessage = "未连接虚拟副屏",
+                updatedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+            };
+        }
+
+        return new
+        {
+            isVisible = banner.IsVisible,
+            canDismiss = banner.CanDismiss,
+            systemNoticeRequired = banner.SystemNoticeRequired,
+            sessionId = banner.SessionId,
+            clientLabel = banner.ClientLabel,
+            connectionStatus = banner.ConnectionStatus,
+            physicalDisplaysBlanked = banner.PhysicalDisplaysBlanked,
+            migratedWindowCount = banner.MigratedWindowCount,
+            virtualDisplayId = banner.VirtualDisplayId,
+            driverName = banner.DriverName,
+            emergencyRestoreHotkeyHint = banner.EmergencyRestoreHotkeyHint,
+            disconnectCommandId = banner.DisconnectCommandId,
+            emergencyRestoreCommandId = banner.EmergencyRestoreCommandId,
+            statusMessage = banner.StatusMessage,
+            updatedAtUtc = banner.UpdatedAtUtc.ToString("O")
+        };
+    }
+
+    private static bool TryParseScopeCapabilities(JsonElement data, RemoteAuthScope scope, out RemoteCapabilityFlags capabilities, out string error)
+    {
+        capabilities = RemoteCapabilityFlags.None;
+        error = string.Empty;
+
+        if (!data.TryGetProperty("capabilities", out var capEl) || capEl.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            capabilities = RemoteAuthScopeRegistry.GetAllowedCapabilitiesMask(scope);
+            return true;
+        }
+
+        if (capEl.ValueKind == JsonValueKind.Number)
+        {
+            if (!capEl.TryGetUInt64(out var bits))
+            {
+                error = "capabilities 数值格式无效。";
+                return false;
+            }
+            capabilities = (RemoteCapabilityFlags)bits;
+            return true;
+        }
+
+        if (capEl.ValueKind == JsonValueKind.String)
+        {
+            var raw = (capEl.GetString() ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(raw) || !Enum.TryParse<RemoteCapabilityFlags>(raw, ignoreCase: true, out var parsed))
+            {
+                error = $"无法识别的能力位：{raw}";
+                return false;
+            }
+            capabilities = parsed;
+            return true;
+        }
+
+        if (capEl.ValueKind == JsonValueKind.Array)
+        {
+            var combined = RemoteCapabilityFlags.None;
+            foreach (var item in capEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    error = "capabilities 数组元素必须为能力位名称字符串。";
+                    return false;
+                }
+                var name = (item.GetString() ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(name) || !Enum.TryParse<RemoteCapabilityFlags>(name, ignoreCase: true, out var bit))
+                {
+                    error = $"无法识别的能力位：{name}";
+                    return false;
+                }
+                combined |= bit;
+            }
+            capabilities = combined;
+            return true;
+        }
+
+        error = "capabilities 参数格式无效。";
+        return false;
+    }
+
     private (bool Success, string Message, ScreenStreamStats Stats) StartScreenStreamForViewer(ScreenStreamOptions opts)
     {
-        MobileScreenStreamService streamSvc;
+        StreamHostClientBridge streamSvc;
         lock (_sync)
         {
             if (_screenStream is null)
             {
-                _screenStream = new MobileScreenStreamService();
+                _screenStream = new StreamHostClientBridge();
                 _screenStream.FrameEncoded += OnVideoFrameEncoded;
                 _screenStream.StatsUpdated += stats => BroadcastWsJson("stream_stats", stats);
                 _screenStream.LogEmitted += Emit;
@@ -633,7 +810,7 @@ internal sealed class MobileRemoteServer : IDisposable
         var anyWsViewer = _wsClients.Values.Any(c => c.VideoSubscribed);
         if (anyWsViewer) return;
 
-        MobileScreenStreamService? toDispose = null;
+        StreamHostClientBridge? toDispose = null;
         lock (_sync)
         {
             if (_screenStream is not null)
@@ -930,6 +1107,7 @@ internal sealed class MobileRemoteServer : IDisposable
                     {
                         wsSession.TryEnqueueText(JsonSerializer.Serialize(new { type = "auth_error", data = new { message = "Ed25519 公钥签名校验失败。" } }, JsonOpts));
                         await Task.Delay(120, linkedCts.Token).ConfigureAwait(false);
+                        try { await ws.CloseAsync(linkedCts.Token).ConfigureAwait(false); } catch { }
                         break;
                     }
                     wsSession.DeviceId = authed.DeviceId;
@@ -955,8 +1133,9 @@ internal sealed class MobileRemoteServer : IDisposable
         finally
         {
             _wsClients.TryRemove(connId, out _);
-            wsSession.Dispose();
+            wsSession.Cancel();
             try { await sendLoop.ConfigureAwait(false); } catch { }
+            wsSession.Dispose();
             StopScreenStreamIfIdle();
         }
     }
@@ -1122,6 +1301,37 @@ internal sealed class MobileRemoteServer : IDisposable
                     await Reply("pty_scrollback", new { ptyId = attachId, data = _conPty?.GetScrollback(attachId) ?? "" }).ConfigureAwait(false);
                     break;
 
+                case "pty_snapshot":
+                {
+                    var snapPtyId = (JsonRead.Str(data, "ptyId") ?? "").Trim();
+                    if (_conPty is not null && _conPty.TryCaptureAnsiSnapshot(snapPtyId, out var ansiFrame, out var stateEpoch, out var snapCols, out var snapRows))
+                    {
+                        await Reply("pty_snapshot", new
+                        {
+                            success = true,
+                            ptyId = snapPtyId,
+                            ansiFrame,
+                            stateEpoch,
+                            cols = snapCols,
+                            rows = snapRows
+                        }).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Reply("pty_snapshot", new
+                        {
+                            success = false,
+                            ptyId = snapPtyId,
+                            ansiFrame = string.Empty,
+                            stateEpoch = 0L,
+                            cols = 0,
+                            rows = 0,
+                            message = "未找到目标 ConPTY 终端会话。"
+                        }).ConfigureAwait(false);
+                    }
+                    break;
+                }
+
                 case "pty_input":
                     var inId = JsonRead.Str(data, "ptyId") ?? "";
                     var inText = JsonRead.Str(data, "data") ?? "";
@@ -1215,6 +1425,273 @@ internal sealed class MobileRemoteServer : IDisposable
                     var imgRes = MobileClipboardTransferService.ReceiveImageFromMobile(imgBytes, JsonRead.Str(data, "fileName"), JsonRead.Str(data, "target") ?? "both", JsonRead.Str(data, "workspace"));
                     await Reply("image_transfer_result", imgRes).ConfigureAwait(false);
                     break;
+
+                // ---- SR-2 / SR-3 Scoped Ed25519 Auth, Virtual Privacy Display & Iroh Transport ----
+                case "auth_scopes_list":
+                {
+                    var reg = GetOrCreateAuthScopeRegistry();
+                    var scopes = new List<object>(3);
+                    foreach (RemoteAuthScope sc in Enum.GetValues<RemoteAuthScope>())
+                    {
+                        var wire = RemoteAuthScopeRegistry.ToScopeWireName(sc);
+                        var pub = reg.GetScopePublicKey(sc);
+                        var allowed = RemoteAuthScopeRegistry.GetAllowedCapabilitiesMask(sc);
+                        scopes.Add(new
+                        {
+                            scope = wire,
+                            issuerKeyId = reg.GetScopeIssuerKeyId(sc),
+                            publicKeyBase64 = MobileEd25519.ToBase64Url(pub),
+                            allowedCapabilities = (ulong)allowed,
+                            allowedCapabilitiesText = allowed.ToString(),
+                            minValidRevocationEpoch = reg.GetScopeMinValidEpoch(sc),
+                            revokedTokenCount = reg.GetRevokedTokens(sc).Count
+                        });
+                    }
+                    await Reply("auth_scopes_list", new
+                    {
+                        success = true,
+                        revocationEpoch = reg.RevocationEpoch,
+                        rollbackDetectedOnLoad = reg.RollbackDetectedOnLoad,
+                        scopes,
+                        revokedTokens = reg.GetRevokedTokens()
+                    }).ConfigureAwait(false);
+                    break;
+                }
+
+                case "auth_scope_issue":
+                {
+                    var scopeWire = (JsonRead.Str(data, "scope") ?? string.Empty).Trim();
+                    if (!RemoteAuthScopeRegistry.TryParseScopeWireName(scopeWire, out var targetScope))
+                    {
+                        await Reply("auth_scope_issued", new { success = false, error = "invalid_scope", message = $"不支持的授权作用域：{scopeWire}（仅支持 remote_control / p2p_sync / pet_visitor）。" }).ConfigureAwait(false);
+                        break;
+                    }
+
+                    byte[]? subjectPub;
+                    var subjectPubRaw = (JsonRead.Str(data, "subjectPublicKey", "subjectPubKey", "publicKey") ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(subjectPubRaw))
+                    {
+                        if (!MobileEd25519.TryDecodeBase64Key(subjectPubRaw, 32, out subjectPub))
+                        {
+                            await Reply("auth_scope_issued", new { success = false, error = "invalid_subject_public_key", message = "主体 Ed25519 公钥格式无效（需 32 字节 Base64/Base64Url）。" }).ConfigureAwait(false);
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        subjectPub = LookupDevicePublicKeyBytes(deviceId);
+                        if (subjectPub is null)
+                        {
+                            await Reply("auth_scope_issued", new { success = false, error = "missing_subject_public_key", message = "当前设备未绑定 Ed25519 公钥，请显式传入 subjectPublicKey。" }).ConfigureAwait(false);
+                            break;
+                        }
+                    }
+
+                    if (!TryParseScopeCapabilities(data, targetScope, out var caps, out var capErr))
+                    {
+                        await Reply("auth_scope_issued", new { success = false, error = "invalid_capabilities", message = capErr }).ConfigureAwait(false);
+                        break;
+                    }
+
+                    if (!RemoteAuthScopeRegistry.AreCapabilitiesAllowedForScope(targetScope, caps))
+                    {
+                        await Reply("auth_scope_issued", new
+                        {
+                            success = false,
+                            error = "capability_out_of_scope",
+                            message = $"越权签发拦截：作用域 {scopeWire} 严禁授予能力位 [{caps}]（仅允许 [{RemoteAuthScopeRegistry.GetAllowedCapabilitiesMask(targetScope)}]）。"
+                        }).ConfigureAwait(false);
+                        break;
+                    }
+
+                    long ttlSeconds = 3600;
+                    if (data.TryGetProperty("ttlSeconds", out var ttlEl) || data.TryGetProperty("lifetimeSeconds", out ttlEl))
+                    {
+                        if (!ttlEl.TryGetInt64(out var parsedTtl) || parsedTtl <= 0)
+                        {
+                            await Reply("auth_scope_issued", new { success = false, error = "invalid_ttl", message = "令牌有效期 (ttlSeconds) 必须大于 0。" }).ConfigureAwait(false);
+                            break;
+                        }
+                        ttlSeconds = Math.Clamp(parsedTtl, 1, 30L * 86400);
+                    }
+
+                    var subjectLabel = JsonRead.Str(data, "subjectLabel", "label");
+                    var reg = GetOrCreateAuthScopeRegistry();
+                    var token = reg.IssueToken(targetScope, subjectPub, caps, TimeSpan.FromSeconds(ttlSeconds), subjectLabel);
+                    Emit($"[AuthScope] 已签发隔离作用域令牌：scope={token.Scope}, tokenId={token.TokenId}, issuer={token.IssuerKeyId}");
+                    await Reply("auth_scope_issued", new
+                    {
+                        success = true,
+                        scope = token.Scope,
+                        revocationEpoch = reg.RevocationEpoch,
+                        token,
+                        message = $"已签发 {token.Scope} 作用域隔离令牌 ({token.TokenId})。"
+                    }).ConfigureAwait(false);
+                    break;
+                }
+
+                case "auth_scope_revoke":
+                {
+                    var scopeWire = (JsonRead.Str(data, "scope") ?? string.Empty).Trim();
+                    if (!RemoteAuthScopeRegistry.TryParseScopeWireName(scopeWire, out var targetScope))
+                    {
+                        await Reply("auth_scope_revoked", new { success = false, error = "invalid_scope", message = $"不支持的授权作用域：{scopeWire}。" }).ConfigureAwait(false);
+                        break;
+                    }
+
+                    var tokenId = (JsonRead.Str(data, "tokenId") ?? string.Empty).Trim();
+                    var subjectPubRaw = (JsonRead.Str(data, "subjectPublicKey", "subjectPubKey", "publicKey") ?? string.Empty).Trim();
+                    var revokeAll = JsonRead.Bool(data, "revokeAll") == true;
+                    var reason = JsonRead.Str(data, "reason");
+                    var reg = GetOrCreateAuthScopeRegistry();
+
+                    long newEpoch;
+                    string revokeSummary;
+                    if (revokeAll)
+                    {
+                        newEpoch = reg.RevokeAllTokensInScope(targetScope, reason);
+                        revokeSummary = $"已撤销作用域 {scopeWire} 全部历史令牌（RevocationEpoch={newEpoch}）。";
+                    }
+                    else if (!string.IsNullOrEmpty(tokenId))
+                    {
+                        newEpoch = reg.RevokeToken(targetScope, tokenId, reason);
+                        revokeSummary = $"已不可逆撤销令牌 {tokenId}（RevocationEpoch={newEpoch}）。";
+                    }
+                    else if (!string.IsNullOrEmpty(subjectPubRaw))
+                    {
+                        if (!MobileEd25519.TryDecodeBase64Key(subjectPubRaw, 32, out var subjPub))
+                        {
+                            await Reply("auth_scope_revoked", new { success = false, error = "invalid_subject_public_key", message = "主体 Ed25519 公钥格式无效。" }).ConfigureAwait(false);
+                            break;
+                        }
+                        newEpoch = reg.RevokeSubject(targetScope, subjPub, reason);
+                        revokeSummary = $"已不可逆撤销主体在作用域 {scopeWire} 的授权（RevocationEpoch={newEpoch}）。";
+                    }
+                    else
+                    {
+                        await Reply("auth_scope_revoked", new { success = false, error = "missing_target", message = "请提供要撤销的 tokenId、subjectPublicKey 或设置 revokeAll=true。" }).ConfigureAwait(false);
+                        break;
+                    }
+
+                    Emit($"[AuthScope] {revokeSummary}");
+                    await Reply("auth_scope_revoked", new
+                    {
+                        success = true,
+                        scope = RemoteAuthScopeRegistry.ToScopeWireName(targetScope),
+                        tokenId = string.IsNullOrEmpty(tokenId) ? null : tokenId,
+                        revokeAll,
+                        revocationEpoch = newEpoch,
+                        minValidRevocationEpoch = reg.GetScopeMinValidEpoch(targetScope),
+                        message = revokeSummary
+                    }).ConfigureAwait(false);
+                    break;
+                }
+
+                case "vdisplay_status":
+                {
+                    var probe = VirtualDisplayDriverProbe.ProbeReadOnly(allowDxgiEnumeration: false);
+                    PrivacyDisplaySessionController? ctrl;
+                    lock (_sync) ctrl = _privacyDisplay;
+                    var sessionState = ctrl?.State ?? PrivacyDisplaySessionState.Inactive;
+                    await Reply("vdisplay_status", new
+                    {
+                        success = true,
+                        driver = new
+                        {
+                            status = probe.Status.ToString(),
+                            kind = probe.Kind.ToString(),
+                            driverName = probe.DriverName,
+                            adapterDescription = probe.AdapterDescription,
+                            detectedCount = probe.DetectedDrivers.Count,
+                            detectedDrivers = probe.DetectedDrivers.Select(d => new
+                            {
+                                kind = d.Kind.ToString(),
+                                displayName = d.DisplayName,
+                                adapterDescription = d.AdapterDescription,
+                                adapterIndex = d.AdapterIndex,
+                                priority = d.Priority
+                            }).ToList(),
+                            requiresManualInstall = probe.RequiresManualInstall,
+                            installGuidance = probe.InstallGuidance,
+                            message = probe.Message
+                        },
+                        session = new
+                        {
+                            state = sessionState.ToString(),
+                            isActive = ctrl?.IsActive == true,
+                            sessionId = ctrl?.ActiveSessionId,
+                            virtualDisplayId = ctrl?.ActiveVirtualDisplayId,
+                            physicalDisplaysBlanked = ctrl?.PhysicalDisplaysBlanked == true,
+                            migratedWindowCount = ctrl?.Ledger.Count ?? 0
+                        },
+                        banner = BuildPrivacyBannerDto(ctrl?.CurrentBannerState)
+                    }).ConfigureAwait(false);
+                    break;
+                }
+
+                case "vdisplay_emergency_restore":
+                {
+                    var ctrl = GetOrCreatePrivacyDisplayController();
+                    var report = ctrl.TriggerEmergencyRestore();
+                    Emit($"[VDisplay] 触发紧急恢复：{report.Message}");
+                    await Reply("vdisplay_emergency_restore", new
+                    {
+                        success = report.IsFullyClean,
+                        reason = report.Reason.ToString(),
+                        sessionId = report.SessionId,
+                        virtualDisplayId = report.VirtualDisplayId,
+                        physicalDisplaysWereBlanked = report.PhysicalDisplaysWereBlanked,
+                        physicalDisplaysRestored = report.PhysicalDisplaysRestored,
+                        totalWindowsInLedger = report.TotalWindowsInLedger,
+                        restoredWindowCount = report.RestoredWindowCount,
+                        failedWindowCount = report.FailedWindowCount,
+                        virtualDisplayDestroyed = report.VirtualDisplayDestroyed,
+                        isFullyClean = report.IsFullyClean,
+                        errors = report.Errors,
+                        message = report.Message,
+                        banner = BuildPrivacyBannerDto(ctrl.CurrentBannerState)
+                    }).ConfigureAwait(false);
+                    break;
+                }
+
+                case "stream_transport_status":
+                {
+                    var nodeId = IrohNodeIdCodec.FromHostIdentity(_hostIdentity);
+                    var shortNodeId = IrohNodeIdCodec.ToShortId(nodeId);
+                    var nodeFingerprint = IrohNodeIdCodec.ComputeFingerprint(nodeId);
+                    IrohSidecarBridge? iroh;
+                    lock (_sync) iroh = _irohSidecar;
+
+                    var irohStatus = iroh?.GetStatus();
+                    var resolvedBin = irohStatus?.BinaryPath ?? IrohSidecarBridge.ResolveSidecarBinaryPath(new IrohSidecarOptions(AppDataOverride: _appDataOverride));
+                    var mode = irohStatus?.Mode ?? TransportFallbackMode.WebSocketFallback;
+                    var sidecarState = irohStatus?.State ?? IrohSidecarState.FallbackWebSocket;
+                    var isFallback = mode == TransportFallbackMode.WebSocketFallback;
+                    var reason = irohStatus?.LastMessage
+                        ?? (string.IsNullOrWhiteSpace(resolvedBin)
+                            ? $"本机未部署可选 Iroh 侧车（{IrohSidecarBridge.DefaultBinaryName}），已自动回退至 WebSocket 通道。"
+                            : "检测到可选 Iroh 侧车二进制（按需启动），当前运行在 WebSocket 回退模式。");
+
+                    await Reply("stream_transport_status", new
+                    {
+                        success = true,
+                        nodeId,
+                        shortNodeId,
+                        nodeFingerprint,
+                        hostFingerprint = _hostIdentity.Fingerprint,
+                        transportMode = mode.ToString(),
+                        sidecarState = sidecarState.ToString(),
+                        isWebSocketFallback = isFallback,
+                        sidecarDeployed = !string.IsNullOrWhiteSpace(resolvedBin),
+                        sidecarPid = irohStatus?.ProcessId,
+                        isDeElevated = irohStatus?.IsDeElevated ?? false,
+                        isJobAssigned = irohStatus?.IsJobAssigned ?? false,
+                        isStreaming = IsScreenStreaming,
+                        wsPath = "/ws",
+                        message = reason
+                    }).ConfigureAwait(false);
+                    break;
+                }
             }
         }
         catch { }
@@ -2356,6 +2833,18 @@ internal sealed class MobileRemoteServer : IDisposable
             catch { }
         }
 
+        public void Cancel()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                VideoSubscribed = false;
+                _textQueue.Clear();
+                _videoQueue.Clear();
+            }
+            try { _cts.Cancel(); } catch { }
+        }
+
         public void Dispose()
         {
             lock (_gate)
@@ -2367,7 +2856,7 @@ internal sealed class MobileRemoteServer : IDisposable
                 _videoQueue.Clear();
             }
             try { _cts.Cancel(); } catch { }
-            try { _signal.Dispose(); } catch { }
+            try { _signal.Release(); } catch { }
             _cts.Dispose();
         }
     }

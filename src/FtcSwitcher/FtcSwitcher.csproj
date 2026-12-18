@@ -28,6 +28,15 @@
     <MetricsSupport>false</MetricsSupport>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(FtcEdition)' == 'Store'">
+    <PublicDistribution>true</PublicDistribution>
+    <DefineConstants>$(DefineConstants);STORE_EDITION;PUBLIC_DISTRIBUTION</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(FtcEdition)' == 'Public' Or '$(PublicDistribution)' == 'true'">
+    <DefineConstants>$(DefineConstants);PUBLIC_DISTRIBUTION</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
   </ItemGroup>
@@ -35,11 +44,11 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\FtcSwitcher.ico" LogicalName="FtcSwitcher.Assets.FtcSwitcher.ico" />
     <EmbeddedResource Include="Assets\FtcSwitcher.png" LogicalName="FtcSwitcher.Assets.FtcSwitcher.png" />
-    <EmbeddedResource Include="Assets\MobileRemoteApp.html" LogicalName="FtcSwitcher.Assets.MobileRemoteApp.html" />
-    <EmbeddedResource Include="Assets\AnimePortraits\*.jpg" LogicalName="FtcSwitcher.Assets.AnimePortraits.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json')" />
-    <EmbeddedResource Include="EmbeddedOAuthClients.json" LogicalName="FtcSwitcher.EmbeddedOAuthClients.json" Condition="Exists('EmbeddedOAuthClients.json')" />
-    <EmbeddedResource Include="Assets\DawnArt\*.png" LogicalName="FtcSwitcher.DawnArt.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\MobileRemoteApp.html" LogicalName="FtcSwitcher.Assets.MobileRemoteApp.html" Condition="'$(FtcEdition)' != 'Store'" />
+    <EmbeddedResource Include="Assets\AnimePortraits\*.jpg" LogicalName="FtcSwitcher.Assets.AnimePortraits.%(Filename)%(Extension)" Condition="'$(PublicDistribution)' != 'true'" />
+    <EmbeddedResource Include="EmbeddedAuth.json" LogicalName="FtcSwitcher.EmbeddedAuth.json" Condition="Exists('EmbeddedAuth.json') And '$(PublicDistribution)' != 'true'" />
+    <EmbeddedResource Include="EmbeddedOAuthClients.json" LogicalName="FtcSwitcher.EmbeddedOAuthClients.json" Condition="Exists('EmbeddedOAuthClients.json') And '$(PublicDistribution)' != 'true'" />
+    <EmbeddedResource Include="Assets\DawnArt\*.png" LogicalName="FtcSwitcher.DawnArt.%(Filename)%(Extension)" Condition="'$(PublicDistribution)' != 'true'" />
     <Content Include="..\..\assets\models\*.vrm" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <InternalsVisibleTo Include="FtcSwitcher.Tests" />
   </ItemGroup>

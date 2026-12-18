@@ -67,6 +67,7 @@ internal sealed class Gpu3DClientBridge : IDisposable
     private volatile bool _disposed;
 
     public bool IsConnected => !_disposed && _pipe is { IsConnected: true } && _child is { HasExited: false };
+    public bool IsDeElevated { get; private set; }
     public bool IsWarpFallback { get; private set; }
     public int TotalTriangles { get; private set; }
     public int? ChildPid => _child is { HasExited: false } p ? p.Id : null;
@@ -137,8 +138,13 @@ internal sealed class Gpu3DClientBridge : IDisposable
             psi.ArgumentList.Add(ownerHwnd.ToInt64().ToString());
         }
 
-        _child = Process.Start(psi);
-        if (_child is null) return false;
+        if (!StartupElevationService.TryStartDeElevated(psi, out _child, out _) || _child is null)
+        {
+            IsDeElevated = false;
+            Dispose();
+            return false;
+        }
+        IsDeElevated = true;
         BindToKillOnCloseJob(_child);
 
         using var cts = new CancellationTokenSource(timeoutMs);

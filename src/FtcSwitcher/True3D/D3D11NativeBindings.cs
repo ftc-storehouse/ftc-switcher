@@ -14,7 +14,10 @@ internal static unsafe class D3D11Native
 {
     public static readonly Guid IID_IDXGIDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     public static readonly Guid IID_IDXGIDevice3 = new("6007896c-3244-4afd-bf18-a6d3beda5023");
+    public static readonly Guid IID_IDXGIFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
     public static readonly Guid IID_IDXGIFactory2 = new("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
+    public static readonly Guid IID_IDXGIAdapter1 = new("29038f61-3839-4626-91fd-086879011a05");
+    public static readonly Guid IID_IDXGIOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
     public static readonly Guid IID_IDXGISwapChain2 = new("a8be2ac4-199f-4946-b331-79599fb98de7");
     public static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     public static readonly Guid IID_IDCompositionDevice = new("C37EA93A-E7AA-450D-B16F-9746CB0407F3");
@@ -106,6 +109,38 @@ internal static unsafe class D3D11Native
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    public static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DXGI_ADAPTER_DESC1
+    {
+        public fixed char Description[128];
+        public uint VendorId;
+        public uint DeviceId;
+        public uint SubSysId;
+        public uint Revision;
+        public nuint DedicatedVideoMemory;
+        public nuint DedicatedSystemMemory;
+        public nuint SharedSystemMemory;
+        public uint AdapterLuidLowPart;
+        public int AdapterLuidHighPart;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DXGI_OUTPUT_DESC
+    {
+        public fixed char DeviceName[32];
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+        public int AttachedToDesktop;
+        public int Rotation;
+        public IntPtr Monitor;
+    }
 
     [DllImport("d3d11.dll", ExactSpelling = true)]
     public static extern int D3D11CreateDevice(
@@ -823,8 +858,39 @@ internal static unsafe class D3D11Native
     public static void CreateDeviceWithFallback(out IntPtr device, out IntPtr context, out bool isWarp)
     {
         uint[] levels = [0xb100, 0xb000, 0xa100, 0xa000];
+        device = IntPtr.Zero;
+        context = IntPtr.Zero;
         isWarp = false;
-        int hr;
+        int hr = -1;
+
+        IntPtr preferredAdapter = IntPtr.Zero;
+        try
+        {
+            if (DxgiAdapterSelector.TryOpenRenderAdapter(out preferredAdapter, out _, out var sel)
+                && preferredAdapter != IntPtr.Zero
+                && !sel.IsSoftwareFallback)
+            {
+                fixed (uint* pLevels = levels)
+                {
+                    // D3D11 spec: DriverType MUST be D3D_DRIVER_TYPE_UNKNOWN (0) when passing non-null pAdapter.
+                    hr = D3D11CreateDevice(preferredAdapter, 0 /*UNKNOWN*/, IntPtr.Zero, 0x21 /*SINGLETHREADED | BGRA_SUPPORT*/,
+                        pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out device, out _, out context);
+                    if (hr < 0 || device == IntPtr.Zero)
+                    {
+                        hr = D3D11CreateDevice(preferredAdapter, 0 /*UNKNOWN*/, IntPtr.Zero, 0x20 /*BGRA_SUPPORT*/,
+                            pLevels, (uint)levels.Length, 7 /*SDK_VERSION*/, out device, out _, out context);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            SafeRelease(ref preferredAdapter);
+        }
+
+        if (hr >= 0 && device != IntPtr.Zero)
+            return;
+
         fixed (uint* pLevels = levels)
         {
             hr = D3D11CreateDevice(IntPtr.Zero, 1 /*HARDWARE*/, IntPtr.Zero, 0x21 /*SINGLETHREADED | BGRA_SUPPORT*/,

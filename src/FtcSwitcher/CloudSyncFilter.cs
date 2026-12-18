@@ -32,6 +32,11 @@ internal static class CloudSyncFilter
         ".sqlite-wal", ".sqlite-shm", ".log", ".tmp", ".bak", ".lock"
     };
 
+    public static readonly HashSet<string> DefaultExcludedFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "stage-calibration.json"
+    };
+
     public static readonly HashSet<string> AllowedLockFileNames = new(StringComparer.OrdinalIgnoreCase)
     {
         ".skill-lock.json", "skills-lock.json"
@@ -56,6 +61,11 @@ internal static class CloudSyncFilter
         reason = string.Empty;
         var name = Path.GetFileName(filePath);
         if (string.IsNullOrWhiteSpace(name)) { reason = "空文件名"; return true; }
+        if (DefaultExcludedFileNames.Contains(name))
+        {
+            reason = $"已过滤本机校准/设备私有文件 ({name})";
+            return true;
+        }
         if (AllowedLockFileNames.Contains(name))
         {
             if (fileSizeBytes > maxFileSizeBytes) { reason = $"超过大小上限 ({FormatBytes(fileSizeBytes)})"; return true; }

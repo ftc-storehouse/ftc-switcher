@@ -21,7 +21,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private readonly ToolStripMenuItem _codexAccountsSubMenu, _agAccountsSubMenu;
     private readonly ToolStripMenuItem _multiInstanceMenuItem, _toggleBadgeStyleMenuItem;
-    private readonly ToolStripMenuItem _orbAlwaysVisibleMenuItem, _startupMenuItem, _adminStatusMenuItem;
+    private readonly ToolStripMenuItem _orbAlwaysVisibleMenuItem, _meetingModeMenuItem, _startupMenuItem, _adminStatusMenuItem;
     private bool _syncingStartupCheck;
 
     private readonly System.Windows.Forms.Timer _fallbackWindowTimer, _statusPollTimer, _rolloutDebounceTimer, _idleMemoryTrimTimer;
@@ -36,6 +36,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private MobileRemoteServer? _mobileRemoteServer;
     private ScreenshotPinManager? _screenshotPinManager;
     private readonly CompanionStateEngine _companionEngine = new();
+    private readonly CompanionEventAggregator _companionEvents = new();
+    private readonly True3D.StageQualityGovernor _stageQualityGovernor = new(True3D.StageQualityTier.Balanced);
+    private readonly Companion.MeetingModeController _meetingMode = new();
+    private Companion.AetherCompanionRuntime? _aetherRuntime;
+    private LocalOtlpEventReceiver? _localOtlpReceiver;
+    private bool _antiCheatSuppressed;
+    private readonly Dictionary<string, string> _lastExternalApprovalTools = new(StringComparer.OrdinalIgnoreCase);
+    private long _companionPollSeq;
     private CompanionBubbleForm? _companionBubble;
     private OrbRadialWheelForm? _activeRadialWheel;
     private True3D.AudioSpectrumPulseService? _audioPulseService;
@@ -51,6 +59,8 @@ internal sealed class SwitcherTrayContext : ApplicationContext
     private TokenUsageForm? _tokenUsageForm;
     private AccountManagerForm? _accountManagerForm;
     private CloudSyncForm? _cloudSyncForm;
+    private Forge.ForgeWorkshopForm? _forgeWorkshopForm;
+    private Companion.AetherControlCenterForm? _aetherControlCenterForm;
     private readonly object _usageCacheLock = new();
     private readonly Dictionary<(TokenUsageSourceFilter Source, TokenUsageRangePreset Range), TokenUsageSummaryReport> _usageCache = new();
     private readonly Dictionary<TokenUsageRangePreset, DateTime> _usageRangeRefreshedUtc = new();
@@ -99,6 +109,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _toggleBadgeStyleMenuItem = MenuItem(_settings.BadgeStyle == BadgeVisualMode.CuteOrb ? "💊 切回胶囊横条" : "🔮 切为可爱悬浮球", ToggleBadgeStyle);
 
         _orbAlwaysVisibleMenuItem = CheckItem("悬浮球桌面全局常驻", _settings.OrbAlwaysVisible, v => { _settings.OrbAlwaysVisible = v; _settings.TrySave(_appDataOverride); TrackHostWindow(); });
+        _meetingModeMenuItem = CheckItem("🤫 会议/演示模式（隐藏伴侣与停采）", false, v => SetMeetingMode(v));
         _startupMenuItem = CheckItem("开机极速自启（管理员最高优先级）", SwitcherSettings.IsRunAtStartupEnabled(), HandleToggleRunAtStartup);
         var isAdminNow = StartupElevationService.IsCurrentProcessElevated();
         _adminStatusMenuItem = isAdminNow
@@ -119,6 +130,9 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             LazySubMenu("🛡 刷新与防封策略", PopulateQuotaPolicyMenuItems),
             new ToolStripSeparator(),
             MenuItem("🎨 外观与样式工坊…", OpenStyleStudioDialog),
+            MenuItem("✨ Project AETHER 控制中心…", OpenAetherControlCenterDialog),
+            MenuItem("🎬 创作工坊 (Forge)…", OpenForgeWorkshopDialog),
+            _meetingModeMenuItem,
             _toggleBadgeStyleMenuItem,
             _orbAlwaysVisibleMenuItem,
             _startupMenuItem,
@@ -305,6 +319,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         _geminiRelayForm is { IsDisposed: false } || _mobileRemoteForm is { IsDisposed: false }
         || _styleStudioForm is { IsDisposed: false } || _tokenUsageForm is { IsDisposed: false }
         || _accountManagerForm is { IsDisposed: false } || _cloudSyncForm is { IsDisposed: false }
+        || _forgeWorkshopForm is { IsDisposed: false } || _aetherControlCenterForm is { IsDisposed: false }
         || _activeRadialWheel is { IsDisposed: false }
         || _screenshotPinManager?.IsSnipOverlayActive == true;
 
@@ -483,7 +498,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         if (_syncingStartupCheck) return;
         var exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath)) exePath = Application.ExecutablePath;
-        var ok = SwitcherSettings.SetRunAtStartup(enabled, exePath, out var msg, preferElevatedTask: true);
+        var ok = SwitcherSettings.SetRunAtStartup(enabled, exePath, out var msg, preferElevatedTask: _settings.AlwaysRunAsAdministrator);
         SyncStartupCheckFromRegistry();
         NotifyBalloon("开机极速自启", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning, 3000);
     }
@@ -720,28 +735,125 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void PollCompanionLiveStateAsync()
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible || _settings.BadgeStyle != BadgeVisualMode.CuteOrb) return;
+        if (Volatile.Read(ref _disposed) != 0 || (!_badgeForm.Visible && !_antiCheatSuppressed) || _settings.BadgeStyle != BadgeVisualMode.CuteOrb) return;
         if (Interlocked.CompareExchange(ref _companionProbeInFlight, 1, 0) != 0) return;
 
         var codexHome = CodexConfigService.ResolveCodexHome(_codexHomeOverride);
         var mobileRunning = _mobileAgents?.HasAnyRunningSession() == true;
+        var externalApprovals = _mobileRemoteServer?.GetPendingExternalApprovals() ?? [];
         _ = Task.Run(() =>
         {
             try
             {
                 var cxAct = CodexDesktopController.CheckRecentSessionActivity(codexHome, TimeSpan.FromSeconds(8));
                 var agBusy = CompanionStateEngine.ProbeAntigravityRecentActivity(TimeSpan.FromSeconds(8));
-                var isBusy = cxAct.IsLikelyBusy || agBusy || mobileRunning;
+                var antiCheat = True3D.AntiCheatVisibilityGuard.EvaluateRunningProcesses();
                 _uiContext.Post(_ =>
                 {
                     if (Volatile.Read(ref _disposed) != 0) return;
+                    var nowUtc = DateTime.UtcNow;
+                    var runStateDecision = _stageQualityGovernor.EvaluateRunState(new True3D.StageRunStateInput(
+                        HasRecentInteractionOrSkill: cxAct.IsLikelyBusy || agBusy || mobileRunning,
+                        IsMeetingMode: _meetingMode.IsActive,
+                        IsAntiCheatActive: antiCheat.IsDetected));
+                    if (antiCheat.ShouldHideAllTopMostWindows || _meetingMode.IsActive)
+                    {
+                        if (!_antiCheatSuppressed)
+                        {
+                            _antiCheatSuppressed = true;
+                            True3D.PerformanceStage.Stop();
+                            True3D.DesktopVfxStage.AbortActiveStage();
+                            _companionBubble?.Hide();
+                            _badgeForm.Hide();
+                        }
+                        return;
+                    }
+                    if (_antiCheatSuppressed)
+                    {
+                        _antiCheatSuppressed = false;
+                        TrackHostWindow();
+                    }
+                    _ = runStateDecision;
+                    long seq = Interlocked.Increment(ref _companionPollSeq);
+
+                    // 1. Ingest trusted external approvals (strictly excluding companion self-broadcasts)
+                    var currentApprovals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var apr in externalApprovals)
+                    {
+                        var tool = string.IsNullOrWhiteSpace(apr.Source) ? "mobile" : apr.Source;
+                        currentApprovals[apr.ApprovalId] = tool;
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: tool,
+                            WorkspaceAlias: apr.PtyId ?? apr.SessionId ?? "remote",
+                            SessionId: apr.ApprovalId,
+                            TurnId: apr.ApprovalId,
+                            Seq: seq,
+                            Status: CompanionTaskStatus.AwaitingApproval,
+                            Confidence: CompanionEventConfidence.Explicit,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(15),
+                            Summary: apr.Summary,
+                            SourceProtocol: "mobile-approval"));
+                    }
+                    foreach (var prev in _lastExternalApprovalTools)
+                    {
+                        if (!currentApprovals.ContainsKey(prev.Key))
+                            _companionEvents.ExpireSession(prev.Value, prev.Key);
+                    }
+                    _lastExternalApprovalTools.Clear();
+                    foreach (var cur in currentApprovals)
+                        _lastExternalApprovalTools[cur.Key] = cur.Value;
+
+                    // 2. Ingest heuristic live activity signals (never emit synthetic completion on expiry)
+                    if (cxAct.IsLikelyBusy)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "codex",
+                            WorkspaceAlias: "codex-local",
+                            SessionId: "codex-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "heuristic-rollout"));
+                    }
+                    if (agBusy)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "antigravity",
+                            WorkspaceAlias: "antigravity-local",
+                            SessionId: "ag-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "heuristic-brain"));
+                    }
+                    if (mobileRunning)
+                    {
+                        _companionEvents.Ingest(new CompanionTaskEvent(
+                            Tool: "mobile-agent",
+                            WorkspaceAlias: "mobile-session",
+                            SessionId: "mobile-agent-probe",
+                            TurnId: "live",
+                            Seq: seq,
+                            Status: CompanionTaskStatus.Running,
+                            Confidence: CompanionEventConfidence.Heuristic,
+                            ObservedUtc: nowUtc,
+                            ExpiresAtUtc: nowUtc.AddSeconds(12),
+                            SourceProtocol: "mobile-agent"));
+                    }
+
                     var activeQuota = _attachedBadgeApp == SwitcherAppTarget.Antigravity
                         ? (_agStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent ?? _agStatus?.ActiveQuota?.EffectivePrimaryRemainingPercent)
                         : _codexStatus?.ActiveQuota?.EffectiveFiveHourRemainingPercent;
-                    var note = _companionEngine.EvaluateTick(
-                        isCodexBusy: cxAct.IsLikelyBusy || mobileRunning,
-                        isAntigravityBusy: agBusy,
-                        isAwaitingApproval: false,
+                    var snapshot = _companionEvents.Snapshot(nowUtc);
+                    var note = _companionEngine.EvaluateSnapshot(
+                        in snapshot,
                         activeQuotaPct: activeQuota,
                         statusBubblesEnabled: _settings.CompanionStatusBubblesEnabled,
                         careLinesEnabled: _settings.CompanionCareLinesEnabled,
@@ -764,7 +876,7 @@ internal sealed class SwitcherTrayContext : ApplicationContext
 
     private void ShowCompanionNotification(CompanionNotification note)
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible) return;
+        if (Volatile.Read(ref _disposed) != 0 || !_badgeForm.Visible || _meetingMode.IsActive) return;
         if (note.BounceOrb)
             _badgeForm.TriggerCompanionBounce(note.FlashHalo ? note.AccentColor : null);
         if (note.State == CompanionLiveState.TaskCompleted)
@@ -1700,6 +1812,56 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         });
     }
 
+    private void OpenAetherControlCenterDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_aetherControlCenterForm is not { IsDisposed: false })
+                {
+                    var runtime = EnsureAetherRuntime();
+                    var services = runtime.BuildControlCenterServices(
+                        initialRemoteControlEnabled: _mobileRemoteServer?.IsRunning == true,
+                        isExistingUser: true);
+                    var f = new Companion.AetherControlCenterForm(_palette, _settings.CornerStyle, services);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_aetherControlCenterForm, f)) _aetherControlCenterForm = null; ScheduleIdleMemoryTrim(2200, force: true); };
+                    _aetherControlCenterForm = f;
+                }
+                var target = _aetherControlCenterForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开 Project AETHER 控制中心失败：{ex.Message}"); }
+            return 0;
+        });
+    }
+
+    private void OpenForgeWorkshopDialog()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        WithSuppressAutoClose(() =>
+        {
+            try
+            {
+                if (_forgeWorkshopForm is not { IsDisposed: false })
+                {
+                    var f = new Forge.ForgeWorkshopForm(_palette);
+                    f.FormClosed += (_, _) => { if (ReferenceEquals(_forgeWorkshopForm, f)) _forgeWorkshopForm = null; ScheduleIdleMemoryTrim(2200, force: true); };
+                    _forgeWorkshopForm = f;
+                }
+                var target = _forgeWorkshopForm;
+                BringDialogToForeground(target);
+                _flyoutForm.Hide();
+                BringDialogToForeground(target);
+            }
+            catch (Exception ex) { SyncFlyout($"打开创作工坊失败：{ex.Message}"); }
+            return 0;
+        });
+    }
+
     private void ApplyStyleSettingsChanged()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -2455,6 +2617,75 @@ internal sealed class SwitcherTrayContext : ApplicationContext
         }
     }
 
+    internal True3D.StageQualityGovernor StageQualityGovernor => _stageQualityGovernor;
+    internal Companion.MeetingModeController MeetingMode => _meetingMode;
+    internal Companion.AetherCompanionRuntime? AetherRuntime => _aetherRuntime;
+
+    private Companion.AetherCompanionRuntime EnsureAetherRuntime()
+    {
+        if (_aetherRuntime is { IsDisposed: false })
+            return _aetherRuntime;
+
+        var runtime = new Companion.AetherCompanionRuntime(new Companion.AetherCompanionRuntimeOptions(
+            InitialRemoteControlEnabled: _mobileRemoteServer?.IsRunning == true,
+            StageRouterOptions: new True3D.StageBackendRouterOptions(MeetingController: _meetingMode),
+            OnHideAllTopMostWindows: () =>
+            {
+                try
+                {
+                    True3D.PerformanceStage.Stop();
+                    True3D.DesktopVfxStage.AbortActiveStage();
+                    _companionBubble?.Hide();
+                    _badgeForm.Hide();
+                }
+                catch { }
+            }));
+        if (_meetingMode.IsActive)
+            runtime.SetMeetingMode(true, "托盘会议模式同步");
+        _aetherRuntime = runtime;
+        return runtime;
+    }
+
+    internal Companion.MeetingExitSummary? SetMeetingMode(bool active, string? reason = null)
+    {
+        if (_meetingModeMenuItem.Checked != active)
+            _meetingModeMenuItem.Checked = active;
+        if (active)
+        {
+            if (_aetherRuntime is { IsDisposed: false } rt)
+                rt.SetMeetingMode(true, reason);
+            else
+                _meetingMode.Enter(reason);
+            True3D.PerformanceStage.Stop();
+            True3D.DesktopVfxStage.AbortActiveStage();
+            _companionBubble?.Hide();
+            _badgeForm.Hide();
+            return null;
+        }
+
+        var summary = _aetherRuntime is { IsDisposed: false } activeRt
+            ? activeRt.SetMeetingMode(false, reason).ExitSummary
+            : _meetingMode.Exit();
+        if (!_antiCheatSuppressed)
+            TrackHostWindow();
+        return summary;
+    }
+
+    internal bool SetLocalOtlpReceiverEnabled(bool enabled, out string message, int port = LocalOtlpEventReceiver.DefaultPort)
+    {
+        if (!enabled)
+        {
+            _localOtlpReceiver?.Dispose();
+            _localOtlpReceiver = null;
+            _aetherRuntime?.Dispose();
+            _aetherRuntime = null;
+            message = "本地 OTLP/Hook 接收器已关闭。";
+            return true;
+        }
+        _localOtlpReceiver ??= new LocalOtlpEventReceiver(_companionEvents);
+        return _localOtlpReceiver.Start(port, out message);
+    }
+
     private void ExitCleanly() { Dispose(true); ExitThread(); }
 
     protected override void Dispose(bool disposing)
@@ -2485,10 +2716,14 @@ internal sealed class SwitcherTrayContext : ApplicationContext
             _menu.Dispose();
             _flyoutForm.Dispose();
             _badgeForm.Dispose();
-            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm, _companionBubble, _activeRadialWheel })
+            foreach (Form? f in new Form?[] { _geminiRelayForm, _mobileRemoteForm, _styleStudioForm, _tokenUsageForm, _accountManagerForm, _cloudSyncForm, _forgeWorkshopForm, _aetherControlCenterForm, _companionBubble, _activeRadialWheel })
                 try { f?.Close(); f?.Dispose(); } catch { }
             _screenshotPinManager?.Dispose();
             _screenshotPinManager = null;
+            _localOtlpReceiver?.Dispose();
+            _localOtlpReceiver = null;
+            _aetherRuntime?.Dispose();
+            _aetherRuntime = null;
             _mobileRemoteServer?.Dispose();
             _mobileAgents?.Dispose();
             _geminiMcpServer?.Dispose();

@@ -176,9 +176,25 @@ internal static class PhaseUpgradeTests
         var n1 = engine.EvaluateTick(true, false, false, 80, true, false, "builtin:gojo", "五条悟", accent, t0.AddSeconds(8), localDay.AddSeconds(8));
         Assert(n1 is null && engine.CurrentState == CompanionLiveState.AiThinking, "持续运行中应维持 AiThinking");
 
-        // Stop & wait 4 seconds -> triggers TaskCompleted celebration bubble!
+        // Stop & wait 4 seconds -> silence must return quietly to Idle (never fabricate TaskCompleted)
         var n2 = engine.EvaluateTick(false, false, false, 80, true, false, "builtin:gojo", "五条悟", accent, t0.AddSeconds(12.2), localDay.AddSeconds(12.2));
-        Assert(n2.HasValue && n2.Value.State == CompanionLiveState.TaskCompleted && n2.Value.Text.Contains("完成"), "长任务结束静置后应弹出任务完成气泡");
+        Assert(n2 is null, "静默超时不得误报任务完成气泡");
+        Assert(engine.CurrentState == CompanionLiveState.Idle, "静默超时后状态应回到 Idle");
+
+        // Explicit Succeeded snapshot -> triggers TaskCompleted celebration bubble!
+        var explicitDone = new CompanionAggregatedSnapshot(
+            EffectiveStatus: CompanionTaskStatus.Succeeded,
+            PrimaryTool: "codex",
+            PrimarySessionId: "s-explicit",
+            PrimaryWorkspaceAlias: "ws",
+            PrimarySummary: "done",
+            PendingApprovalCount: 0,
+            ActiveSessionCount: 0,
+            HasExplicitNewCompletion: true,
+            CompletedSessionId: "s-explicit");
+        var n2Explicit = engine.EvaluateSnapshot(in explicitDone, 80, true, false, "builtin:gojo", "五条悟", accent, t0.AddSeconds(13), localDay.AddSeconds(13));
+        Assert(n2Explicit.HasValue && n2Explicit.Value.State == CompanionLiveState.TaskCompleted && n2Explicit.Value.Text.Contains("完成"),
+            "显式 Succeeded 事件应弹出任务完成气泡");
         Assert(engine.CurrentState == CompanionLiveState.Idle, "任务完成通知后状态应回到 Idle");
 
         // Awaiting approval trigger

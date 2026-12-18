@@ -16,6 +16,10 @@ internal static class CloudSyncPaths
     public static string GetBaselineStatePath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "sync-state.json");
     public static string GetHistoryPath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "sync-history.json");
     public static string GetSnapshotsRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "snapshots");
+    public static string GetMigrationBackupRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "migration-backups");
+    public static string GetConflictRoot(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "conflicts");
+    public static string GetCasIndexPath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "cas-index.json");
+    public static string GetDeltaCursorPath(string? appDataOverride = null) => Path.Combine(GetRoot(appDataOverride), "delta-cursor.json");
 }
 
 internal sealed class CloudSyncOAuthClientConfig
@@ -79,8 +83,47 @@ internal sealed class CustomAgentDefinition
     public bool Enabled { get; set; } = true;
 }
 
+internal enum CloudStorageBackendKind
+{
+    GoogleDrive = 0,
+    WebDav = 1,
+    S3Compatible = 2
+}
+
+internal sealed class WebDavSyncConfig
+{
+    public string EndpointUrl { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string ProtectedPassword { get; set; } = string.Empty;
+    public string RootFolder { get; set; } = "FTC-Switcher-Sync";
+
+    [JsonIgnore]
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(EndpointUrl);
+}
+
+internal sealed class S3CompatibleSyncConfig
+{
+    public string EndpointUrl { get; set; } = string.Empty;
+    public string Bucket { get; set; } = string.Empty;
+    public string Region { get; set; } = "auto";
+    public string Prefix { get; set; } = "FTC-Switcher-Sync";
+    public string AccessKeyId { get; set; } = string.Empty;
+    public string ProtectedSecretAccessKey { get; set; } = string.Empty;
+    public bool ForcePathStyle { get; set; } = true;
+
+    [JsonIgnore]
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(EndpointUrl)
+        && !string.IsNullOrWhiteSpace(Bucket)
+        && !string.IsNullOrWhiteSpace(AccessKeyId)
+        && !string.IsNullOrWhiteSpace(ProtectedSecretAccessKey);
+}
+
 internal sealed class CloudSyncConfig
 {
+    public const long DefaultCasChunkThresholdBytes = 512L * 1024L;
+    public const long MinCasChunkThresholdBytes = 16L * 1024L;
+    public const long MaxCasChunkThresholdBytes = 64L * 1024L * 1024L;
+
     public int Version { get; set; } = 1;
     public string DeviceId { get; set; } = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}";
     public string DeviceLabel { get; set; } = Environment.MachineName;
@@ -89,6 +132,11 @@ internal sealed class CloudSyncConfig
     public int PeriodicSyncMinutes { get; set; } = 30;
     public int MaxSingleFileMb { get; set; } = 5;
     public int MaxSnapshotsToKeep { get; set; } = 20;
+
+    // SR-2 CAS large-asset chunking & S-04 debounced auto-watch
+    public bool EnableCasChunkingForLargeAssets { get; set; } = true;
+    public long CasChunkThresholdBytes { get; set; } = DefaultCasChunkThresholdBytes;
+    public bool EnableDebouncedAutoWatch { get; set; } = false;
 
     // Asset category toggles
     public bool SyncPersonalMemory { get; set; } = true;
@@ -99,10 +147,25 @@ internal sealed class CloudSyncConfig
     public bool SyncAccounts { get; set; } = true;
     public bool SyncAntigravityAccounts { get; set; } = false;
 
-    // Optional End-to-End Encryption for MCP / secrets
+    // Storage backend (Google Drive / WebDAV / S3-compatible)
+    public CloudStorageBackendKind StorageBackend { get; set; } = CloudStorageBackendKind.GoogleDrive;
+    public WebDavSyncConfig WebDav { get; set; } = new();
+    public S3CompatibleSyncConfig S3 { get; set; } = new();
+
+    // End-to-End Encryption (mandatory for accounts / OAuth tokens / MCP secrets)
     public bool EncryptMcpSecrets { get; set; } = false;
     public string PassphraseSaltBase64 { get; set; } = string.Empty;
     public string ProtectedDerivedKey { get; set; } = string.Empty;
+    public int EncryptionFormatVersion { get; set; } = 0; // 0 = unset, 1 = legacy PBKDF2, 2 = Argon2id + DEK envelope
+    public string KdfAlgorithm { get; set; } = string.Empty;
+    public int Argon2MemoryKiB { get; set; } = Argon2idKdf.DefaultMemorySizeKiB;
+    public int Argon2Iterations { get; set; } = Argon2idKdf.DefaultIterations;
+    public int Argon2Parallelism { get; set; } = Argon2idKdf.DefaultParallelism;
+    public bool RequireSecretKey { get; set; } = false;
+    public string ProtectedSecretKey { get; set; } = string.Empty;
+    public string ProtectedPathKey { get; set; } = string.Empty;
+    public string KeyId { get; set; } = string.Empty;
+    public bool EncryptRemotePaths { get; set; } = false;
 
     public List<string> ExtraExcludedDirNames { get; set; } = [];
     public Dictionary<string, SyncAgentToggle> AgentToggles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -133,9 +196,17 @@ internal sealed class CloudSyncConfig
             cfg.CustomAgents ??= [];
             cfg.ExtraExcludedDirNames ??= [];
             cfg.Notion ??= new NotionSyncConfig();
+            cfg.WebDav ??= new WebDavSyncConfig();
+            cfg.S3 ??= new S3CompatibleSyncConfig();
+            if (cfg.Argon2MemoryKiB <= 0) cfg.Argon2MemoryKiB = Argon2idKdf.DefaultMemorySizeKiB;
+            if (cfg.Argon2Iterations <= 0) cfg.Argon2Iterations = Argon2idKdf.DefaultIterations;
+            if (cfg.Argon2Parallelism <= 0) cfg.Argon2Parallelism = Argon2idKdf.DefaultParallelism;
             cfg.MaxSingleFileMb = Math.Clamp(cfg.MaxSingleFileMb <= 0 ? 5 : cfg.MaxSingleFileMb, 1, 50);
             cfg.StartupDelaySeconds = Math.Clamp(cfg.StartupDelaySeconds < 0 ? 5 : cfg.StartupDelaySeconds, 1, 60);
             cfg.MaxSnapshotsToKeep = Math.Clamp(cfg.MaxSnapshotsToKeep <= 0 ? 20 : cfg.MaxSnapshotsToKeep, 5, 100);
+            cfg.CasChunkThresholdBytes = cfg.CasChunkThresholdBytes <= 0
+                ? DefaultCasChunkThresholdBytes
+                : Math.Clamp(cfg.CasChunkThresholdBytes, MinCasChunkThresholdBytes, MaxCasChunkThresholdBytes);
             if (string.IsNullOrWhiteSpace(cfg.DeviceId))
                 cfg.DeviceId = $"{Environment.MachineName}-{Guid.NewGuid().ToString("N")[..6]}";
             return cfg;
@@ -208,6 +279,24 @@ internal sealed class PersonalMemoryDocument
     public List<PersonalMemoryEntry> Entries { get; set; } = [];
 }
 
+internal sealed class WrappedDekInfo
+{
+    public string Alg { get; set; } = "AES-256-GCM";
+    public string Nonce { get; set; } = string.Empty;
+    public string Tag { get; set; } = string.Empty;
+    public string Ct { get; set; } = string.Empty;
+    public string? KeyId { get; set; }
+
+    public WrappedDekInfo Clone() => new()
+    {
+        Alg = Alg,
+        Nonce = Nonce,
+        Tag = Tag,
+        Ct = Ct,
+        KeyId = KeyId
+    };
+}
+
 internal sealed class CloudSyncFileEntry
 {
     public string RelPath { get; set; } = string.Empty;
@@ -216,8 +305,18 @@ internal sealed class CloudSyncFileEntry
     public DateTime MtimeUtc { get; set; } = DateTime.UtcNow;
     public long Size { get; set; }
     public bool Encrypted { get; set; }
+    public int EncryptionVersion { get; set; } // 0/1 = legacy PBKDF2, 2 = Argon2id + per-object DEK
     public string? DriveFileId { get; set; }
+    public string? StorageRelPath { get; set; }
+    public string? EncryptedRelPath { get; set; }
+    public WrappedDekInfo? WrappedDek { get; set; }
     public bool Deleted { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCasChunked { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CasRecipeRelPath { get; set; }
 }
 
 internal sealed class CloudSyncManifest
@@ -227,6 +326,14 @@ internal sealed class CloudSyncManifest
     public string LastDeviceId { get; set; } = string.Empty;
     public bool PassphraseEnabled { get; set; }
     public string? PassphraseSaltBase64 { get; set; }
+    public int EncryptionVersion { get; set; }
+    public string? KdfAlgorithm { get; set; }
+    public int Argon2MemoryKiB { get; set; }
+    public int Argon2Iterations { get; set; }
+    public int Argon2Parallelism { get; set; }
+    public bool SecretKeyRequired { get; set; }
+    public bool RemotePathsEncrypted { get; set; }
+    public string? KeyId { get; set; }
     public List<CloudSyncFileEntry> Files { get; set; } = [];
 }
 
@@ -262,6 +369,39 @@ internal sealed record CloudSyncSkippedFile(string AgentId, string SkillName, st
 
 internal sealed record CloudSyncChangeItem(string RelPath, string Action, string Detail);
 
+internal sealed record CloudSyncCasUploadResult(
+    bool Success,
+    string Message,
+    bool UsedCasChunking,
+    string RelPath,
+    string? CasRecipeRelPath,
+    string? Sha256,
+    long RawBytes,
+    int TotalChunks,
+    int UploadedChunks,
+    int DeduplicatedChunks,
+    long UploadedRawBytes,
+    long UploadedStoredBytes,
+    bool BlockedSensitive = false,
+    bool ExcludedByFilter = false,
+    bool ManifestConflict = false,
+    string? ConflictSnapshotPath = null,
+    bool Encrypted = false)
+{
+    public double UploadedRawRatio => RawBytes == 0 ? 0.0 : (double)UploadedRawBytes / RawBytes;
+    public double UploadedStoredRatio => RawBytes == 0 ? 0.0 : (double)UploadedStoredBytes / RawBytes;
+}
+
+internal sealed record CloudSyncCasDownloadResult(
+    bool Success,
+    string Message,
+    bool UsedCasChunking,
+    string RelPath,
+    byte[]? Bytes,
+    string? CasRecipeRelPath,
+    bool NeedsPassphraseUnlock = false,
+    bool ExcludedByFilter = false);
+
 internal sealed class CloudSyncSnapshotFileRecord
 {
     public string OriginalPath { get; set; } = string.Empty;
@@ -292,6 +432,11 @@ internal sealed class CloudSyncRunResult
     public int NotionPushedCount { get; set; }
     public string? SnapshotId { get; set; }
     public bool NeedsPassphraseUnlock { get; set; }
+    public int BlockedSensitiveCount { get; set; }
+    public List<string> BlockedSensitivePaths { get; set; } = [];
+    public bool ManifestConflict { get; set; }
+    public string? ConflictSnapshotPath { get; set; }
+    public bool LegacyEncryptionDetected { get; set; }
     public List<string> InjectedTargets { get; set; } = [];
     public List<CloudSyncSkippedFile> SkippedLargeFiles { get; set; } = [];
     public List<CloudSyncChangeItem> Changes { get; set; } = [];
@@ -305,6 +450,7 @@ internal sealed class CloudSyncRunResult
         if (MergedCount > 0) parts.Add($"⇄{MergedCount}");
         if (NotionPulledCount + NotionPushedCount > 0) parts.Add($"Notion {NotionPulledCount}/{NotionPushedCount}");
         if (InjectedTargets.Count > 0) parts.Add($"已注入 {InjectedTargets.Count} 个 Agent");
+        if (BlockedSensitiveCount > 0) parts.Add($"已拦截 {BlockedSensitiveCount} 项敏感明文");
         return parts.Count == 0 ? "已是最新（0 变更）" : string.Join(" · ", parts);
     }
 }

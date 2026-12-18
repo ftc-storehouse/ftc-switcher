@@ -14,7 +14,28 @@ internal sealed record RemoteFileRef(
     string RelPath,
     long Size,
     DateTime ModifiedUtc,
-    bool SkippedIdenticalRemote = false);
+    bool SkippedIdenticalRemote = false,
+    string? ETag = null);
+
+internal sealed record RemoteDownloadResult(
+    byte[] Bytes,
+    string? ETag,
+    string? FileId = null);
+
+internal sealed class CloudSyncPreconditionFailedException : IOException
+{
+    public string RelPath { get; }
+    public string? ExpectedETag { get; }
+    public string? CurrentETag { get; }
+
+    public CloudSyncPreconditionFailedException(string relPath, string? expectedETag, string? currentETag = null, string? message = null)
+        : base(message ?? $"远端文件 {relPath} 已被其他设备修改（HTTP 412 Precondition Failed）。")
+    {
+        RelPath = relPath;
+        ExpectedETag = expectedETag;
+        CurrentETag = currentETag;
+    }
+}
 
 internal interface ICloudStorageProvider
 {
@@ -24,6 +45,21 @@ internal interface ICloudStorageProvider
     Task<byte[]?> DownloadByRelPathAsync(string relPath, string? knownFileId = null, CancellationToken ct = default);
     Task<RemoteFileRef> UploadByRelPathAsync(string relPath, byte[] bytes, string mimeType, string? existingFileId = null, CancellationToken ct = default);
     Task<bool> DeleteByRelPathAsync(string relPath, string? knownFileId = null, CancellationToken ct = default);
+
+    async Task<RemoteDownloadResult?> DownloadWithETagAsync(string relPath, string? knownFileId = null, CancellationToken ct = default)
+    {
+        var bytes = await DownloadByRelPathAsync(relPath, knownFileId, ct).ConfigureAwait(false);
+        return bytes is null ? null : new RemoteDownloadResult(bytes, null, knownFileId);
+    }
+
+    Task<RemoteFileRef> UploadWithIfMatchAsync(
+        string relPath,
+        byte[] bytes,
+        string mimeType,
+        string? expectedETag,
+        string? existingFileId = null,
+        CancellationToken ct = default) =>
+        UploadByRelPathAsync(relPath, bytes, mimeType, existingFileId, ct);
 }
 
 /// <summary>
@@ -153,6 +189,12 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
 
     public async Task<byte[]?> DownloadByRelPathAsync(string relPath, string? knownFileId = null, CancellationToken ct = default)
     {
+        var res = await DownloadWithETagAsync(relPath, knownFileId, ct).ConfigureAwait(false);
+        return res?.Bytes;
+    }
+
+    public async Task<RemoteDownloadResult?> DownloadWithETagAsync(string relPath, string? knownFileId = null, CancellationToken ct = default)
+    {
         var norm = NormalizeRelPath(relPath);
         var fileId = !string.IsNullOrWhiteSpace(knownFileId)
             ? knownFileId
@@ -161,11 +203,11 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
         if (string.IsNullOrWhiteSpace(fileId))
             return null;
 
-        var (ok, bytes, status, err) = await SendDriveBinaryGetAsync($"{DriveApiBase}/files/{Uri.EscapeDataString(fileId)}?alt=media", ct).ConfigureAwait(false);
-        if (ok)
+        var (ok, bytes, status, err, etag) = await SendDriveBinaryGetAsync($"{DriveApiBase}/files/{Uri.EscapeDataString(fileId)}?alt=media", ct).ConfigureAwait(false);
+        if (ok && bytes is not null)
         {
             _fileIdCache[norm] = fileId;
-            return bytes;
+            return new RemoteDownloadResult(bytes, etag, fileId);
         }
 
         if (status == HttpStatusCode.NotFound && !string.IsNullOrWhiteSpace(knownFileId))
@@ -174,10 +216,10 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             var resolved = await ResolveExistingFileIdAsync(norm, ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(resolved)) return null;
             var retry = await SendDriveBinaryGetAsync($"{DriveApiBase}/files/{Uri.EscapeDataString(resolved)}?alt=media", ct).ConfigureAwait(false);
-            if (retry.Ok)
+            if (retry.Ok && retry.Bytes is not null)
             {
                 _fileIdCache[norm] = resolved;
-                return retry.Bytes;
+                return new RemoteDownloadResult(retry.Bytes, retry.ETag, resolved);
             }
             throw new IOException($"从 Google Drive 下载 {norm} 失败：{retry.Error}");
         }
@@ -186,7 +228,25 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
         throw new IOException($"从 Google Drive 下载 {norm} 失败：{err}");
     }
 
-    public async Task<RemoteFileRef> UploadByRelPathAsync(string relPath, byte[] bytes, string mimeType, string? existingFileId = null, CancellationToken ct = default)
+    public Task<RemoteFileRef> UploadByRelPathAsync(string relPath, byte[] bytes, string mimeType, string? existingFileId = null, CancellationToken ct = default) =>
+        UploadCoreAsync(relPath, bytes, mimeType, expectedETag: null, existingFileId, ct);
+
+    public Task<RemoteFileRef> UploadWithIfMatchAsync(
+        string relPath,
+        byte[] bytes,
+        string mimeType,
+        string? expectedETag,
+        string? existingFileId = null,
+        CancellationToken ct = default) =>
+        UploadCoreAsync(relPath, bytes, mimeType, expectedETag, existingFileId, ct);
+
+    private async Task<RemoteFileRef> UploadCoreAsync(
+        string relPath,
+        byte[] bytes,
+        string mimeType,
+        string? expectedETag,
+        string? existingFileId,
+        CancellationToken ct)
     {
         var norm = NormalizeRelPath(relPath);
         var (parentRelDir, fileName) = SplitParentAndName(norm);
@@ -195,12 +255,14 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
 
         var localMd5 = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
         string? targetFileId = !string.IsNullOrWhiteSpace(existingFileId) ? existingFileId : null;
+        bool hasIfMatch = !string.IsNullOrWhiteSpace(expectedETag);
 
         if (children.TryGetValue(fileName, out var indexedChild) && !indexedChild.IsFolder)
         {
             // Fast-skip: if Google Drive already holds the exact same file bytes (e.g. from an interrupted run),
-            // adopt its FileId immediately with ZERO network upload!
-            if (!string.IsNullOrWhiteSpace(indexedChild.Md5Checksum)
+            // adopt its FileId immediately with ZERO network upload (skipped when If-Match concurrency check is requested).
+            if (!hasIfMatch
+                && !string.IsNullOrWhiteSpace(indexedChild.Md5Checksum)
                 && string.Equals(indexedChild.Md5Checksum, localMd5, StringComparison.OrdinalIgnoreCase))
             {
                 _fileIdCache[norm] = indexedChild.Id;
@@ -208,6 +270,9 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             }
             targetFileId ??= indexedChild.Id;
         }
+
+        if (hasIfMatch && string.IsNullOrWhiteSpace(targetFileId))
+            throw new CloudSyncPreconditionFailedException(norm, expectedETag, null, $"远端文件 {norm} 不存在或已被删除，无法满足 If-Match 条件。");
 
         var effectiveMime = string.IsNullOrWhiteSpace(mimeType) ? "application/octet-stream" : mimeType;
         var metadata = new JsonObject { ["name"] = fileName, ["mimeType"] = effectiveMime };
@@ -222,8 +287,11 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             ? $"{DriveUploadBase}/files?uploadType=multipart&fields=id,name,size,modifiedTime,md5Checksum"
             : $"{DriveUploadBase}/files/{Uri.EscapeDataString(targetFileId)}?uploadType=multipart&fields=id,name,size,modifiedTime,md5Checksum";
 
-        var res = await SendDriveRawAsync(method, url, multipartBytes, $"multipart/related; boundary={boundary}", ct).ConfigureAwait(false);
-        if (!res.Ok && res.Status == HttpStatusCode.NotFound && !string.IsNullOrWhiteSpace(targetFileId))
+        var res = await SendDriveRawAsync(method, url, multipartBytes, $"multipart/related; boundary={boundary}", ct, hasIfMatch ? expectedETag : null).ConfigureAwait(false);
+        if (hasIfMatch && res.Status == HttpStatusCode.PreconditionFailed)
+            throw new CloudSyncPreconditionFailedException(norm, expectedETag, res.ETag);
+
+        if (!res.Ok && res.Status == HttpStatusCode.NotFound && !string.IsNullOrWhiteSpace(targetFileId) && !hasIfMatch)
         {
             metadata["parents"] = new JsonArray { parentFolderId };
             multipartBytes = BuildMultipartRelatedPayload(boundary, metadata.ToJsonString(JsonRead.Compact), effectiveMime, bytes);
@@ -251,7 +319,7 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             _fileIdCache[norm] = id;
             children[fileName] = new IndexedDriveChild(id, fileName, IsFolder: false, remoteMd5, bytes.Length, modUtc);
         }
-        return new RemoteFileRef(id, norm, bytes.Length, modUtc, SkippedIdenticalRemote: false);
+        return new RemoteFileRef(id, norm, bytes.Length, modUtc, SkippedIdenticalRemote: false, ETag: res.ETag);
     }
 
     public async Task<bool> DeleteByRelPathAsync(string relPath, string? knownFileId = null, CancellationToken ct = default)
@@ -511,20 +579,23 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
         HttpMethod method, string url, string? jsonBody, CancellationToken ct)
     {
         var bytes = jsonBody is null ? null : Encoding.UTF8.GetBytes(jsonBody);
-        return await SendDriveRawAsync(method, url, bytes, "application/json; charset=UTF-8", ct).ConfigureAwait(false);
+        var res = await SendDriveRawAsync(method, url, bytes, "application/json; charset=UTF-8", ct).ConfigureAwait(false);
+        return (res.Ok, res.Body, res.Status, res.Error);
     }
 
-    private async Task<(bool Ok, string? Body, HttpStatusCode Status, string Error)> SendDriveRawAsync(
-        HttpMethod method, string url, byte[]? contentBytes, string contentType, CancellationToken ct)
+    private async Task<(bool Ok, string? Body, HttpStatusCode Status, string Error, string? ETag)> SendDriveRawAsync(
+        HttpMethod method, string url, byte[]? contentBytes, string contentType, CancellationToken ct, string? ifMatch = null)
     {
         var (token, tokErr) = await GetCachedTokenAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token))
-            return (false, null, HttpStatusCode.Unauthorized, tokErr ?? "缺少 Google 访问令牌。");
+            return (false, null, HttpStatusCode.Unauthorized, tokErr ?? "缺少 Google 访问令牌。", null);
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
             using var req = new HttpRequestMessage(method, url);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            if (!string.IsNullOrWhiteSpace(ifMatch))
+                req.Headers.TryAddWithoutValidation("If-Match", ifMatch);
             if (contentBytes is not null)
             {
                 req.Content = new ByteArrayContent(contentBytes);
@@ -535,8 +606,12 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             {
                 using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
                 var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var etag = ReadResponseETag(resp);
                 if (resp.IsSuccessStatusCode)
-                    return (true, body, resp.StatusCode, string.Empty);
+                    return (true, body, resp.StatusCode, string.Empty, etag);
+
+                if (resp.StatusCode == HttpStatusCode.PreconditionFailed)
+                    return (false, body, resp.StatusCode, ExtractDriveError(resp.StatusCode, body), etag);
 
                 if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 {
@@ -554,31 +629,31 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
                     continue;
                 }
 
-                return (false, body, resp.StatusCode, ExtractDriveError(resp.StatusCode, body));
+                return (false, body, resp.StatusCode, ExtractDriveError(resp.StatusCode, body), etag);
             }
             catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
             {
                 // Do not waste another 120s retrying a full HTTP timeout
-                return (false, null, 0, ex.Message);
+                return (false, null, 0, ex.Message, null);
             }
             catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested)
             {
                 await Task.Delay(400 * (attempt + 1), ct).ConfigureAwait(false);
-                if (attempt == 1) return (false, null, 0, ex.Message);
+                if (attempt == 1) return (false, null, 0, ex.Message, null);
             }
             catch (Exception ex)
             {
-                return (false, null, 0, ex.Message);
+                return (false, null, 0, ex.Message, null);
             }
         }
-        return (false, null, 0, "Google Drive 请求失败。");
+        return (false, null, 0, "Google Drive 请求失败。", null);
     }
 
-    private async Task<(bool Ok, byte[]? Bytes, HttpStatusCode Status, string Error)> SendDriveBinaryGetAsync(string url, CancellationToken ct)
+    private async Task<(bool Ok, byte[]? Bytes, HttpStatusCode Status, string Error, string? ETag)> SendDriveBinaryGetAsync(string url, CancellationToken ct)
     {
         var (token, tokErr) = await GetCachedTokenAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token))
-            return (false, null, HttpStatusCode.Unauthorized, tokErr ?? "缺少 Google 访问令牌。");
+            return (false, null, HttpStatusCode.Unauthorized, tokErr ?? "缺少 Google 访问令牌。", null);
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -587,8 +662,9 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
             try
             {
                 using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                var etag = ReadResponseETag(resp);
                 if (resp.IsSuccessStatusCode)
-                    return (true, await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), resp.StatusCode, string.Empty);
+                    return (true, await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), resp.StatusCode, string.Empty, etag);
 
                 if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 {
@@ -606,23 +682,35 @@ internal sealed class GoogleDriveSyncProvider : ICloudStorageProvider
                     await Task.Delay(500 * (attempt + 1), ct).ConfigureAwait(false);
                     continue;
                 }
-                return (false, null, resp.StatusCode, ExtractDriveError(resp.StatusCode, errBody));
+                return (false, null, resp.StatusCode, ExtractDriveError(resp.StatusCode, errBody), etag);
             }
             catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
             {
-                return (false, null, 0, ex.Message);
+                return (false, null, 0, ex.Message, null);
             }
             catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested)
             {
                 await Task.Delay(400 * (attempt + 1), ct).ConfigureAwait(false);
-                if (attempt == 1) return (false, null, 0, ex.Message);
+                if (attempt == 1) return (false, null, 0, ex.Message, null);
             }
             catch (Exception ex)
             {
-                return (false, null, 0, ex.Message);
+                return (false, null, 0, ex.Message, null);
             }
         }
-        return (false, null, 0, "Google Drive 下载失败。");
+        return (false, null, 0, "Google Drive 下载失败。", null);
+    }
+
+    internal static string? ReadResponseETag(HttpResponseMessage resp)
+    {
+        if (resp.Headers.ETag is not null)
+            return resp.Headers.ETag.ToString();
+        if (resp.Headers.TryGetValues("ETag", out var vals))
+        {
+            var first = vals.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+            if (!string.IsNullOrWhiteSpace(first)) return first.Trim();
+        }
+        return null;
     }
 
     private static string ExtractDriveError(HttpStatusCode status, string body)

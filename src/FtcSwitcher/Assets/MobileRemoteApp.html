@@ -1,118 +1,59 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
-<title>FTC Switcher · 极简应急控制台</title>
-<link rel="manifest" href="/manifest.webmanifest"/>
-<link rel="icon" href="/icon.svg"/>
-<style>
-:root{color-scheme:dark;--bg:#0b101b;--card:#131c2e;--bd:#23314d;--tx:#e2e8f0;--sub:#94a3b8;--ac:#3b82f6;--ok:#10b981;--ag:#8b5cf6;--warn:#f59e0b;--err:#ef4444}
-*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}
-body{background:var(--bg);color:var(--tx);padding:16px;max-width:560px;margin:0 auto;line-height:1.45}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px}
-h1{font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:space-between}
-h2{font-size:14px;color:#cbd5e1;margin-bottom:8px}
-.sub{font-size:12px;color:var(--sub);margin-top:4px}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-button,a.btn{border:none;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;color:#fff;background:var(--ac);display:inline-flex;align-items:center;gap:6px}
-button.ok{background:var(--ok)}button.ag{background:var(--ag)}button.ghost{background:#1e293b;color:#cbd5e1;border:1px solid var(--bd)}
-input{width:100%;background:#0f172a;border:1px solid var(--bd);border-radius:10px;padding:10px 12px;color:var(--tx);font-size:14px;margin-top:6px}
-.pill{font-size:11px;padding:2px 8px;border-radius:99px;background:#1e293b;color:var(--sub)}
-.ok-txt{color:var(--ok)}.err-txt{color:var(--err)}
-pre{background:#090e18;border:1px solid var(--bd);border-radius:10px;padding:10px;font-size:12px;overflow:auto;max-height:160px;margin-top:8px;white-space:pre-wrap}
-</style>
-</head>
-<body>
-<div class="card">
-  <h1><span>⚡ FTC Switcher 应急页</span><span id="ver" class="pill">v3.4</span></h1>
-  <p class="sub">完整 AI 指挥台、ConPTY 真终端、60fps 硬件实景直控与锁屏审批请使用 <b>FTC Remote Android 旗舰客户端</b>。</p>
-  <div class="row">
-    <a id="openApp" class="btn ag" href="ftcremote://open">📱 拉起 Android 旗舰 App</a>
-    <button class="ghost" onclick="refresh()">↻ 刷新状态</button>
-  </div>
-</div>
-
-<div id="pairCard" class="card" style="display:none">
-  <h2>🔐 临时应急配对</h2>
-  <p class="sub">输入桌面端 6 位 PIN 或一次性配对码进行应急访问。</p>
-  <input id="pinInput" placeholder="6 位 PIN 或配对码"/>
-  <div class="row"><button onclick="doPair()">配对登录</button></div>
-  <p id="pairMsg" class="sub"></p>
-</div>
-
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/><title>FTC Switcher · 应急页</title><link rel="manifest" href="/manifest.webmanifest"/><link rel="icon" href="/icon.svg"/><style>
+:root{color-scheme:dark;--b:#23314d;--t:#e2e8f0;--s:#94a3b8}*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,sans-serif}
+body{background:#0b101b;color:var(--t);padding:12px;max-width:560px;margin:0 auto;line-height:1.4}.c{background:#131c2e;border:1px solid var(--b);border-radius:12px;padding:12px;margin-bottom:10px}
+h1,h2{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}h1{font-size:17px}h2{font-size:14px;color:#cbd5e1;margin-bottom:6px}
+.s{font-size:12px;color:var(--s);margin-top:4px}.r{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+button,a.btn{border:0;border-radius:9px;padding:8px 11px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;color:#fff;background:#3b82f6}
+.ok{background:#10b981}.ag{background:#8b5cf6}.wn{background:#b45309}.gh{background:#1e293b;color:#cbd5e1;border:1px solid var(--b)}
+input{width:100%;background:#0f172a;border:1px solid var(--b);border-radius:9px;padding:9px;color:var(--t);font-size:14px;margin-top:6px}
+.p{font-size:11px;padding:2px 8px;border-radius:99px;background:#1e293b;color:var(--s)}.p.on{background:#064e3b;color:#6ee7b7}
+pre{background:#090e18;border:1px solid var(--b);border-radius:9px;padding:8px;font-size:11.5px;overflow:auto;max-height:170px;margin-top:8px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace}
+</style></head><body>
+<div class="c"><h1><span>⚡ FTC Switcher</span><span id="ver" class="p">v3.4</span></h1><p class="s">完整指挥台请用 <b>FTC Remote Android</b>。</p><div class="r"><a id="openApp" class="btn ag" href="ftcremote://open">📱 拉起 App</a><button class="gh" onclick="refresh()">↻ 刷新</button></div></div>
+<div id="pairCard" class="c" style="display:none"><h2>🔐 配对</h2><input id="pinInput" placeholder="6位PIN/配对码"/><div class="r"><button onclick="doPair()">配对</button></div><p id="pairMsg" class="s"></p></div>
 <div id="mainBox" style="display:none">
-  <div class="card">
-    <h2>⚡ 账号额度与一键应急切号</h2>
-    <div id="acctSummary" class="sub">加载中…</div>
-    <div class="row">
-      <button class="ag" onclick="post('/api/ag/switch-next',{})">⚡ 反重力切最高备用号</button>
-      <button class="ok" onclick="post('/api/codex/switch',{mode:'chatgpt'})">Codex 官方号</button>
-      <button class="ghost" onclick="post('/api/codex/switch',{mode:'gateway'})">Codex 网关</button>
-      <button class="ghost" onclick="post('/api/cloud/sync',{direction:'auto'})">☁️ 谷歌云同步</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>🤖 应急 AI 指令与会话</h2>
-    <div id="sessList" class="sub">暂无会话</div>
-    <input id="quickPrompt" placeholder="向最近活跃会话发送一条应急指令…"/>
-    <div class="row"><button onclick="sendQuick()">发送指令</button></div>
-  </div>
-
-  <div class="card">
-    <h2>📡 连接与操作反馈</h2>
-    <pre id="out">就绪</pre>
-  </div>
-</div>
-
-<script>
-const qs=new URLSearchParams(location.search);
-let token=localStorage.getItem('ftc_emg_token')||'';
-let lastSessId='';
-if(qs.get('pair')) document.getElementById('pinInput').value=qs.get('pair');
-document.getElementById('openApp').href='ftcremote://pair?url='+encodeURIComponent(location.origin)+(qs.get('pair')?'&pair='+encodeURIComponent(qs.get('pair')):'');
-
-async function api(url,opt={}){
-  opt.headers=Object.assign({'Content-Type':'application/json'},token?{'Authorization':'Bearer '+token}:{},opt.headers||{});
-  const r=await fetch(url,opt);
-  if(r.status===401){showPair();throw new Error('需要配对');}
-  return r.json();
-}
-function showPair(){document.getElementById('pairCard').style.display='block';document.getElementById('mainBox').style.display='none';}
-function showMain(){document.getElementById('pairCard').style.display='none';document.getElementById('mainBox').style.display='block';}
-function log(m){document.getElementById('out').textContent='['+new Date().toLocaleTimeString()+'] '+(typeof m==='string'?m:JSON.stringify(m,null,2));}
-
-async function doPair(){
-  const code=document.getElementById('pinInput').value.trim();
-  const res=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceName:'应急浏览器'})}).then(r=>r.json());
-  if(!res.success){document.getElementById('pairMsg').textContent=res.message||'配对失败';return;}
-  token=res.token||'';if(token)localStorage.setItem('ftc_emg_token',token);
-  showMain();refresh();
-}
-async function post(url,body){try{const r=await api(url,{method:'POST',body:JSON.stringify(body)});log(r.message||r);refresh();}catch(e){log(e.message);}}
-async function sendQuick(){
-  const p=document.getElementById('quickPrompt').value.trim();
-  if(!p||!lastSessId){log('请先在 Android 客户端创建会话并输入内容');return;}
-  await post('/api/agents/sessions/'+encodeURIComponent(lastSessId)+'/send',{prompt:p});
-  document.getElementById('quickPrompt').value='';
-}
-async function refresh(){
-  try{
-    const s=await api('/api/state');
-    showMain();
-    document.getElementById('ver').textContent='v'+(s.remoteInfo?.version||'3.4');
-    const ag=s.antigravity?.activeAccount?.email||'未登录';
-    const ag5=s.antigravity?.activeQuota?.fiveHourRemainingPercent;
-    const cx=s.codex?.activeMode==='gateway'?'网关:'+s.codex.activeProviderId:(s.codex?.account?.email||'Codex');
-    const cx5=s.codex?.activeQuota?.fiveHourRemainingPercent;
-    document.getElementById('acctSummary').innerHTML=`反重力：<b>${ag}</b>（5h ${ag5!=null?Math.round(ag5)+'%':'--'}）<br/>Codex：<b>${cx}</b>（5h ${cx5!=null?Math.round(cx5)+'%':'--'}）`;
-    const list=s.agentSessions||[];
-    lastSessId=list[0]?.sessionId||'';
-    document.getElementById('sessList').textContent=list.length?list.slice(0,4).map(x=>`${x.title} [${x.status}]`).join(' · '):'暂无活跃会话';
-  }catch(e){if(qs.get('pair'))doPair();else showPair();}
-}
+<div class="c"><h2>⚡ 账号切号</h2><div id="acctSummary" class="s">加载中…</div><div class="r"><button class="ag" onclick="post('/api/ag/switch-next',{})">⚡反重力切号</button><button class="ok" onclick="post('/api/codex/switch',{mode:'chatgpt'})">Codex官方</button><button class="gh" onclick="post('/api/codex/switch',{mode:'gateway'})">网关</button><button class="gh" onclick="post('/api/cloud/sync',{direction:'auto'})">☁️云同步</button></div></div>
+<div class="c"><h2>🤖 指令</h2><div id="sessList" class="s">无会话</div><input id="quickPrompt" placeholder="发送应急指令…"/><div class="r"><button onclick="sendQuick()">发送</button></div></div>
+<div class="c"><h2><span>🖥️ 终端 &amp; 实景</span><span><span id="pm" class="p">待机</span> <span id="sb" class="p">编码:待机</span></span></h2><div class="r"><button class="gh" onclick="openPty()">▶终端</button><button class="gh" onclick="reqSnap()">↻快照</button></div><pre id="pv">等待快照…</pre><img id="si" style="display:none;width:100%;border-radius:8px;margin-top:8px" alt="s"/><canvas id="sc" style="display:none;width:100%;border-radius:8px;margin-top:8px"></canvas></div>
+<div class="c"><h2><span>🛡️ 作用域与隐私屏</span><span id="tb" class="p">WS</span></h2><div id="ss" class="s">未加载</div><div class="r"><button class="gh" onclick="fetchScopeAndPrivacyStatus()">🔍状态</button><button class="wn" onclick="triggerPrivacyEmergencyRestore()">🚨恢复</button></div></div>
+<div class="c"><h2>📡 反馈</h2><pre id="out">就绪</pre></div>
+</div><script>
+const $=id=>document.getElementById(id),qs=new URLSearchParams(location.search),sec={},FTV1={1:'H.264',2:'JPEG',3:'HEVC',4:'AV1'},WC={1:'avc1.42E01E',3:'hvc1.1.6.L93.B0',4:'av01.0.04M.08'};
+const A=['#1e293b','#ef4444','#22c55e','#eab308','#3b82f6','#d946ef','#06b6d4','#e2e8f0','#64748b','#f87171','#4ade80','#facc15','#60a5fa','#e879f9','#22d3ee','#fff'];
+let tk=localStorage.getItem('ftc_emg_token')||'',sid='',pid='',ws=null,au=0,wt=null,wq=[],ju='',vd=null,vdc=0;
+if(qs.get('pair'))$('pinInput').value=qs.get('pair');
+$('openApp').href='ftcremote://pair?url='+encodeURIComponent(location.origin)+(qs.get('pair')?'&pair='+encodeURIComponent(qs.get('pair')):'');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const c256=n=>n<16?(A[n]||'#e2e8f0'):n>=232?`rgb(${8+(n-232)*10},${8+(n-232)*10},${8+(n-232)*10})`:(v=>`rgb(${v/36|0?55+(v/36|0)*40:0},${(v%36)/6|0?55+((v%36)/6|0)*40:0},${v%6?55+(v%6)*40:0})`)(n-16);
+function ansi(s){if(!s)return'';let fg='',bg='',b=0,o='',i=0,op=0,cl=()=>{if(op){o+='</span>';op=0;}};
+for(;i<s.length;i++){const c=s[i];if(c==='\x1b'&&s[i+1]==='['){let j=i+2;while(j<s.length&&(s.charCodeAt(j)<64||s.charCodeAt(j)>126))j++;if(j<s.length&&s[j]==='m'){cl();const p=(s.slice(i+2,j)||'0').split(';').map(x=>+x||0);for(let k=0;k<p.length;k++){const v=p[k];if(!v)fg=bg='',b=0;else if(v===1)b=1;else if(v===22)b=0;else if(v>=30&&v<=37)fg=A[v-30];else if(v===39)fg='';else if(v>=40&&v<=47)bg=A[v-40];else if(v===49)bg='';else if(v>=90&&v<=97)fg=A[v-82];else if(v>=100&&v<=107)bg=A[v-92];else if((v===38||v===48)&&k+1<p.length){const g=v===48;if(p[k+1]===5&&k+2<p.length){const q=c256(p[k+2]&255);g?bg=q:fg=q;k+=2;}else if(p[k+1]===2&&k+4<p.length){const q=`rgb(${p[k+2]&255},${p[k+3]&255},${p[k+4]&255})`;g?bg=q:fg=q;k+=4;}}}}i=j;continue;}
+if(c==='\r')continue;if(!op&&(fg||bg||b)){o+=`<span style="${fg?'color:'+fg+';':''}${bg?'background:'+bg+';':''}${b?'font-weight:700':''}">`;op=1;}o+=esc(c);}cl();return o;}
+function sb(id,w,h,fps,bk,pv){const e=$('sb'),a=[FTV1[id]||('C#'+id)];if(w&&h)a.push(w+'x'+h);if(fps)a.push(Math.round(fps)+'fps');if(bk&&bk!=='idle')a.push(bk);if(pv)a.push('隐私');e.textContent='编码:'+a.join('·');e.classList.add('on');}
+function onBin(b){const d=new DataView(b);if(d.byteLength<24||d.getUint32(0,0)!==0x46545631)return;const f=d.getUint8(4),id=d.getUint8(5),w=d.getUint16(8,1),h=d.getUint16(10,1),pl=new Uint8Array(b,24);
+sb(id,w,h,d.getUint16(6,1),'',(f&2)!==0);const im=$('si'),cv=$('sc');
+if(id===2){const u=URL.createObjectURL(new Blob([pl],{type:'image/jpeg'}));im.src=u;im.style.display='block';cv.style.display='none';if(ju)URL.revokeObjectURL(ju);ju=u;return;}
+if(WC[id]&&typeof VideoDecoder!=='undefined'){try{if(!vd||vd.state==='closed'||vdc!==id){if(vd&&vd.state!=='closed')vd.close();vdc=id;vd=new VideoDecoder({output:fr=>{cv.width=fr.displayWidth||w;cv.height=fr.displayHeight||h;cv.getContext('2d')?.drawImage(fr,0,0,cv.width,cv.height);cv.style.display='block';im.style.display='none';fr.close();},error:()=>{}});vd.configure({codec:WC[id],optimizeForLatency:true});}if(vd.state==='configured')vd.decode(new EncodedVideoChunk({type:(f&1)?'key':'delta',timestamp:d.getUint32(12,1)*33333,data:pl}));}catch(_){}}}
+function sws(type,data={}){const m=JSON.stringify({type,data});if(ws&&ws.readyState===1&&au)return ws.send(m);wq.push(m);ews();}
+function ews(){if(ws&&ws.readyState<2)return;if(wt){clearTimeout(wt);wt=null;}try{ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws'+(tk?'?token='+encodeURIComponent(tk):''));ws.binaryType='arraybuffer';ws.onmessage=e=>e.data instanceof ArrayBuffer?onBin(e.data):(()=>{try{onWs(JSON.parse(e.data));}catch(_){}})();ws.onclose=()=>{au=0;ws=null;if($('mainBox').style.display!=='none')wt=setTimeout(ews,2500);};}catch(_){}}
+function onWs(m){const t=m?.type,d=m?.data||{};
+if(t==='auth_ok'){au=1;while(wq.length)ws.send(wq.shift());pid?reqSnap(pid):sws('pty_list');fetchScopeAndPrivacyStatus();}
+else if(t==='pty_opened'&&d.success&&d.session?.ptyId){pid=d.session.ptyId;$('pm').textContent=d.session.cols+'x'+d.session.rows;reqSnap(pid);}
+else if(t==='pty_list'&&d.sessions?.length){if(!pid||!d.sessions.some(x=>x.ptyId===pid))pid=d.sessions[0].ptyId;reqSnap(pid);}
+else if(t==='pty_snapshot'){if(d.success){pid=d.ptyId||pid;$('pm').textContent=`${d.cols}x${d.rows}#${d.stateEpoch}`;$('pm').classList.add('on');const v=$('pv');v.innerHTML=ansi(d.ansiFrame||'')||'(空)';v.scrollTop=v.scrollHeight;}else log(d.message||'无终端');}
+else if(t==='pty_output'&&d.ptyId===pid){const v=$('pv');v.insertAdjacentHTML('beforeend',ansi(d.data||''));v.scrollTop=v.scrollHeight;}
+else if(t==='stream_stats'&&d.isStreaming)sb(d.codec,d.width,d.height,d.actualFps,d.encoderBackend,d.mode==='window');
+else if(t==='auth_scopes_list'){sec.sc=d;rSec();}else if(t==='vdisplay_status'){sec.vd=d;rSec();}else if(t==='stream_transport_status'){sec.tr=d;rSec();}
+else if(t==='vdisplay_emergency_restore'){if(sec.vd&&d.banner)sec.vd.banner=d.banner;rSec();log(d.message||d);}}
+function rSec(){const p=[];if(sec.tr){$('tb').textContent=sec.tr.isWebSocketFallback?'WS回退':sec.tr.transportMode;p.push(`传输:<b>${esc(sec.tr.transportMode)}</b> <code>${esc(sec.tr.shortNodeId||'--')}</code>`);}
+if(sec.sc)p.push(`域:<b>${esc((sec.sc.scopes||[]).map(x=>x.scope).join('/')||'3域')}</b> E${esc(sec.sc.revocationEpoch)} 撤${esc((sec.sc.revokedTokens||[]).length)}`);
+if(sec.vd)p.push(`虚拟屏:<b>${esc(sec.vd.driver?.driverName||sec.vd.driver?.status||'None')}</b> ${esc(sec.vd.banner?.isVisible?'活跃':'关闭')}`);if(p.length)$('ss').innerHTML=p.join('<br/>');}
+const openPty=()=>pid?reqSnap(pid):sws('pty_open',{cols:90,rows:24}),reqSnap=id=>{const t=id||pid;t?sws('pty_snapshot',{ptyId:t}):sws('pty_list');};
+const fetchScopeAndPrivacyStatus=()=>{sws('auth_scopes_list');sws('vdisplay_status');sws('stream_transport_status');},triggerPrivacyEmergencyRestore=()=>{sws('vdisplay_emergency_restore');log('已发恢复');};
+async function api(u,o={}){o.headers=Object.assign({'Content-Type':'application/json'},tk?{'Authorization':'Bearer '+tk}:{},o.headers||{});const r=await fetch(u,o);if(r.status===401){sp();throw Error('需配对');}return r.json();}
+const sp=()=>{$('pairCard').style.display='block';$('mainBox').style.display='none';},sm=()=>{$('pairCard').style.display='none';$('mainBox').style.display='block';ews();},log=m=>{$('out').textContent='['+new Date().toLocaleTimeString()+'] '+(typeof m==='string'?m:JSON.stringify(m));};
+async function doPair(){const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('pinInput').value.trim(),deviceName:'应急页'})}).then(x=>x.json());if(!r.success){$('pairMsg').textContent=r.message||'失败';return;}tk=r.token||'';if(tk)localStorage.setItem('ftc_emg_token',tk);sm();refresh();}
+async function post(u,b){try{const r=await api(u,{method:'POST',body:JSON.stringify(b)});log(r.message||r);refresh();}catch(e){log(e.message);}}
+async function sendQuick(){const p=$('quickPrompt').value.trim();if(!p||!sid)return log('先建会话');await post('/api/agents/sessions/'+encodeURIComponent(sid)+'/send',{prompt:p});$('quickPrompt').value='';}
+async function refresh(){try{const s=await api('/api/state');sm();$('ver').textContent='v'+(s.remoteInfo?.version||'3.4');const ag=s.antigravity?.activeAccount?.email||'未登',ag5=s.antigravity?.activeQuota?.fiveHourRemainingPercent,cx=s.codex?.activeMode==='gateway'?'网关:'+s.codex.activeProviderId:(s.codex?.account?.email||'Codex'),cx5=s.codex?.activeQuota?.fiveHourRemainingPercent;$('acctSummary').innerHTML=`反重力:<b>${esc(ag)}</b>(5h ${ag5!=null?Math.round(ag5)+'%':'--'})<br/>Codex:<b>${esc(cx)}</b>(5h ${cx5!=null?Math.round(cx5)+'%':'--'})`;const ls=s.agentSessions||[];sid=ls[0]?.sessionId||'';$('sessList').textContent=ls.length?ls.slice(0,4).map(x=>`${x.title}[${x.status}]`).join('·'):'无会话';if(s.ptySessions?.length&&!pid){pid=s.ptySessions[0].ptyId;if(au)reqSnap(pid);}}catch(_){qs.get('pair')?doPair():sp();}}
 refresh();
-</script>
-</body>
-</html>
+</script></body></html>

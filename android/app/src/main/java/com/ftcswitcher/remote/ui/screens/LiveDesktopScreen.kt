@@ -35,8 +35,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ftcswitcher.remote.data.ActiveRouteKind
 import com.ftcswitcher.remote.data.ScreenStreamStats
+import com.ftcswitcher.remote.data.StreamTransportStatusPayload
 import com.ftcswitcher.remote.data.StreamableWindowInfo
 import com.ftcswitcher.remote.data.VideoFramePacket
+import com.ftcswitcher.remote.data.VideoFrameParser
+import com.ftcswitcher.remote.data.VirtualDisplayStatusPayload
 import com.ftcswitcher.remote.media.H264SurfaceDecoder
 import com.ftcswitcher.remote.ui.theme.FtcColors
 import com.ftcswitcher.remote.voice.VoiceUiState
@@ -64,6 +67,9 @@ fun LiveDesktopScreen(
     latencyMs: Long,
     trackpadMode: Boolean,
     voiceState: VoiceUiState,
+    transportStatus: StreamTransportStatusPayload? = null,
+    virtualDisplayStatus: VirtualDisplayStatusPayload? = null,
+    onEmergencyRestorePhysicalDisplay: () -> Unit = {},
     onToggleTrackpadMode: (Boolean) -> Unit,
     onSwitchStreamTarget: (StreamableWindowInfo?) -> Unit,
     onRequestKeyFrame: () -> Unit,
@@ -80,6 +86,7 @@ fun LiveDesktopScreen(
     BackHandler { onClose() }
 
     val decoder = remember { H264SurfaceDecoder() }
+    var activeCodecId by remember { mutableIntStateOf(stats?.codec ?: VideoFrameParser.CODEC_H264) }
     var scale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var cursorNorm by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
@@ -92,6 +99,10 @@ fun LiveDesktopScreen(
     val latestTrackpad by rememberUpdatedState(trackpadMode)
     val latestMouseCb by rememberUpdatedState(onMouseEvent)
 
+    LaunchedEffect(stats?.codec) {
+        stats?.codec?.let { if (it > 0) activeCodecId = it }
+    }
+
     DisposableEffect(Unit) {
         onDispose { decoder.detachSurface() }
     }
@@ -99,6 +110,9 @@ fun LiveDesktopScreen(
     LaunchedEffect(videoFrames) {
         launch(Dispatchers.IO) {
             videoFrames.collect { frame ->
+                if (frame.codec != activeCodecId) {
+                    activeCodecId = frame.codec
+                }
                 decoder.decodeFrame(frame)
             }
         }
@@ -253,40 +267,106 @@ fun LiveDesktopScreen(
             }
         }
 
-        // Top Translucent HUD
-        Row(
+        // Top Translucent HUD + Non-Dismissible Privacy Display Warning Banner (08 §6#2)
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xB80B101B))
-                .border(1.dp, Color(0x553B82F6), RoundedCornerShape(12.dp))
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            HudChip(
-                text = if (streamMode == "window") "🔒 ${targetWindow?.processName ?: "隐私窗口"}" else "🖥️ 全桌面",
-                bg = if (streamMode == "window") FtcColors.Ag else FtcColors.Accent
-            ) { showWindowPicker = true }
-
-            val fpsStr = stats?.let { "${it.actualFps.toInt()}fps · ${it.width}×${it.height}" } ?: "连接画面中…"
-            val rttStr = if (latencyMs > 0) " · ${latencyMs}ms" else ""
-            Text("${routeKind.label} · $fpsStr$rttStr", color = Color(0xFFE2E8F0), fontSize = 11.sp)
-
-            HudChip(
-                text = if (trackpadMode) "🖱 触控板" else "👆 直触",
-                bg = if (trackpadMode) FtcColors.Fast else FtcColors.Cx
-            ) { onToggleTrackpadMode(!trackpadMode) }
-
-            if (scale > 1.05f) {
-                HudChip("1:1 复位", FtcColors.Card) { scale = 1f; panOffset = Offset.Zero }
+            val codecLabel = VideoFrameParser.codecDisplayName(activeCodecId)
+            val codecColor = when (activeCodecId) {
+                VideoFrameParser.CODEC_AV1 -> FtcColors.Fast
+                VideoFrameParser.CODEC_HEVC -> FtcColors.Ag
+                VideoFrameParser.CODEC_JPEG -> FtcColors.Warn
+                else -> FtcColors.Accent
+            }
+            val transportLabel = transportStatus?.transportDisplayLabel ?: "WS 兜底"
+            val transportColor = when (transportStatus?.transportMode?.lowercase()) {
+                "irohquicdirect" -> FtcColors.Cx
+                "irohderprelay" -> FtcColors.Warn
+                else -> Color(0xFF475569)
             }
 
-            HudChip("✕ 退出", FtcColors.Err, onClick = onClose)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xB80B101B))
+                    .border(1.dp, Color(0x553B82F6), RoundedCornerShape(12.dp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HudChip(
+                    text = if (streamMode == "window") "🔒 ${targetWindow?.processName ?: "隐私窗口"}" else "🖥️ 全桌面",
+                    bg = if (streamMode == "window") FtcColors.Ag else FtcColors.Accent
+                ) { showWindowPicker = true }
+
+                HudStaticBadge(text = codecLabel, bg = codecColor)
+                HudStaticBadge(text = transportLabel, bg = transportColor)
+
+                val fpsStr = stats?.let { "${it.actualFps.toInt()}fps · ${it.width}×${it.height}" } ?: "连接画面中…"
+                val rttStr = if (latencyMs > 0) " · ${latencyMs}ms" else ""
+                Text("${routeKind.label} · $fpsStr$rttStr", color = Color(0xFFE2E8F0), fontSize = 11.sp)
+
+                HudChip(
+                    text = if (trackpadMode) "🖱 触控板" else "👆 直触",
+                    bg = if (trackpadMode) FtcColors.Fast else FtcColors.Cx
+                ) { onToggleTrackpadMode(!trackpadMode) }
+
+                if (scale > 1.05f) {
+                    HudChip("1:1 复位", FtcColors.Card) { scale = 1f; panOffset = Offset.Zero }
+                }
+
+                HudChip("✕ 退出", FtcColors.Err, onClick = onClose)
+            }
+
+            // Mandatory non-dismissible warning banner whenever Privacy Virtual Display is active (08 §6#2)
+            if (virtualDisplayStatus?.isPrivacyActive == true) {
+                val banner = virtualDisplayStatus.banner
+                val session = virtualDisplayStatus.session
+                val blanked = session.physicalDisplaysBlanked || banner.physicalDisplaysBlanked
+                val driverLabel = banner.driverName.ifBlank { virtualDisplayStatus.driver.driverName.ifBlank { "虚拟副屏" } }
+                val hotkeyHint = banner.emergencyRestoreHotkeyHint.ifBlank { "Ctrl+Alt+Shift+R" }
+                val migratedCount = maxOf(session.migratedWindowCount, banner.migratedWindowCount)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xEE7F1D1D))
+                        .border(2.dp, FtcColors.Err, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (blanked) "⚠️ 隐私虚拟屏已激活 · 电脑实体屏已黑屏（不可隐蔽）" else "⚠️ 隐私虚拟屏运行中（禁止隐蔽运行）",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "驱动：$driverLabel · 已迁移窗口 $migratedCount 个 · 电脑端紧急快捷键 $hotkeyHint",
+                            color = Color(0xFFFECACA),
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = onEmergencyRestorePhysicalDisplay,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF991B1B)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("🚨 紧急恢复实体屏", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
         }
 
         // Listening banner
@@ -438,5 +518,18 @@ private fun HudChip(text: String, bg: Color, onClick: () -> Unit) {
             .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
         Text(text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun HudStaticBadge(text: String, bg: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg.copy(alpha = 0.28f))
+            .border(1.dp, bg.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(text, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

@@ -232,7 +232,7 @@ internal sealed class SwitcherSettings
     public static bool SetRunAtStartup(bool enabled, string executablePath) =>
         SetRunAtStartup(enabled, executablePath, out _);
 
-    public static bool SetRunAtStartup(bool enabled, string executablePath, out string message, bool preferElevatedTask = true)
+    public static bool SetRunAtStartup(bool enabled, string executablePath, out string message, bool preferElevatedTask = false)
     {
         if (enabled)
         {
