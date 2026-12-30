@@ -153,10 +153,11 @@ export function patchMaterialWithSmear(material, sharedUniforms) {
     shader.uniforms.uSmearMaxStretch = sharedUniforms.uSmearMaxStretch;
     shader.uniforms.uSmearSteppedHold = sharedUniforms.uSmearSteppedHold;
 
-    const normalExpr = (shader.vertexShader.includes('objectNormal')
-      || shader.vertexShader.includes('#include <beginnormal_vertex>'))
+    const hasObjectNormal = shader.vertexShader.includes('#include <beginnormal_vertex>');
+    const hasNormalAttr = hasObjectNormal || shader.vertexShader.includes('#include <normal_vertex>');
+    const normalExpr = hasObjectNormal
       ? 'objectNormal'
-      : 'normal';
+      : (hasNormalAttr ? 'normal' : 'vec3(0.0, 0.0, 1.0)');
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${SMEAR_UNIFORM_DECL_GLSL}`)
       .replace('#include <project_vertex>', buildSmearProjectVertexGlsl(normalExpr));

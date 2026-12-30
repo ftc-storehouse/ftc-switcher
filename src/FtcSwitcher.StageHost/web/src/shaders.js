@@ -18,6 +18,8 @@ export function createFxaaPassMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       tDiffuse: { value: null },
+      tBloom: { value: null },
+      uBloomStrength: { value: 0.0 },
       uResolution: { value: new THREE.Vector2(1 / 512, 1 / 608) },
       uFxaaEnabled: { value: 1.0 },
       uEncodeSrgb: { value: 1.0 },
@@ -27,6 +29,8 @@ export function createFxaaPassMaterial() {
     vertexShader: FULLSCREEN_VERTEX,
     fragmentShader: /* glsl */ `
       uniform sampler2D tDiffuse;
+      uniform sampler2D tBloom;
+      uniform float uBloomStrength;
       uniform vec2 uResolution;
       uniform float uFxaaEnabled;
       uniform float uEncodeSrgb;
@@ -45,21 +49,36 @@ export function createFxaaPassMaterial() {
         return mix(lo, hi, step(vec3(0.0031308), clamped));
       }
 
+      // Soft highlight roll-off strictly above 0.92 so anime MToon skin/clothes in [0..0.92] stay vivid & untouched.
+      vec3 softAnimeHighlightRollOff(vec3 c) {
+        vec3 excess = max(c - vec3(0.92), vec3(0.0));
+        return min(c, vec3(0.92)) + excess / (vec3(1.0) + excess * 1.15);
+      }
+
       vec4 toPremulOutput(vec4 premulLinear) {
-        float a = clamp(premulLinear.a, 0.0, 1.0);
-        if (a <= 1e-4) return vec4(0.0);
-        vec3 straight = premulLinear.rgb / a;
-        vec3 outRgb = uEncodeSrgb > 0.5 ? linearChannelToSrgb(straight) : straight;
-        if (uSilhouetteContrast > 0.001) {
+        float baseA = clamp(premulLinear.a, 0.0, 1.0);
+        vec3 bloomRgb = uBloomStrength > 0.001 ? texture2D(tBloom, vUv).rgb * uBloomStrength : vec3(0.0);
+        float bloomPeak = max(bloomRgb.r, max(bloomRgb.g, bloomRgb.b));
+        float bloomLuma = dot(bloomRgb, vec3(0.2126, 0.7152, 0.0722));
+
+        // Preserve transparent alpha while allowing glowing sword-aura bloom halos outside silhouette
+        float outA = clamp(max(baseA, clamp(max(bloomLuma, bloomPeak * 0.72) * 0.85, 0.0, 0.92)), 0.0, 1.0);
+        if (outA <= 1e-4) return vec4(0.0);
+
+        vec3 straight = baseA > 1e-4 ? (premulLinear.rgb / baseA) : vec3(0.0);
+        vec3 combinedLinear = straight * (baseA / outA) + bloomRgb / max(outA, 0.25);
+        vec3 mapped = softAnimeHighlightRollOff(combinedLinear);
+        vec3 outRgb = uEncodeSrgb > 0.5 ? linearChannelToSrgb(mapped) : mapped;
+        if (uSilhouetteContrast > 0.001 && baseA > 0.05) {
           float lum = dot(outRgb, vec3(0.2126, 0.7152, 0.0722));
-          vec3 sil = mix(vec3(0.05, 0.08, 0.16), vec3(0.96, 0.98, 1.0), smoothstep(0.32, 0.82, lum));
-          outRgb = mix(outRgb, sil, clamp(uSilhouetteContrast, 0.0, 0.75));
+          vec3 sil = mix(vec3(0.06, 0.09, 0.18), vec3(0.98, 0.99, 1.0), smoothstep(0.30, 0.82, lum));
+          outRgb = mix(outRgb, sil, clamp(uSilhouetteContrast, 0.0, 0.42));
         }
-        if (uFlashOverlay > 0.001) {
-          outRgb = mix(outRgb, vec3(1.0, 0.97, 0.90), clamp(uFlashOverlay, 0.0, 0.78));
+        if (uFlashOverlay > 0.001 && baseA > 0.05) {
+          outRgb = mix(outRgb, vec3(1.0, 0.97, 0.90), clamp(uFlashOverlay, 0.0, 0.34));
         }
         outRgb = clamp(outRgb, vec3(0.0), vec3(1.0));
-        return vec4(outRgb * a, a);
+        return vec4(outRgb * outA, outA);
       }
 
       void main() {
@@ -110,6 +129,79 @@ export function createFxaaPassMaterial() {
         float lB = fxaaLuma(rgbaB);
         vec4 chosen = (lB < lMin || lB > lMax) ? rgbaA : rgbaB;
         gl_FragColor = toPremulOutput(chosen);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    blending: THREE.NoBlending,
+  });
+}
+
+/**
+ * Selective HDR bright-pass extractor for Anime Bloom:
+ * Extracts only HDR emissive pixels > uThreshold (sword auras, blade glow, sparks) while keeping
+ * anime character skin/hair/clothes in [0..1] crisp and un-bloomed.
+ */
+export function createBloomBrightPassMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: null },
+      uThreshold: { value: 1.05 },
+      uSoftKnee: { value: 0.28 },
+    },
+    vertexShader: FULLSCREEN_VERTEX,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      uniform float uThreshold;
+      uniform float uSoftKnee;
+      varying vec2 vUv;
+
+      void main() {
+        vec4 s = texture2D(tDiffuse, vUv);
+        if (s.a <= 1e-4) {
+          gl_FragColor = vec4(0.0);
+          return;
+        }
+        vec3 straight = s.rgb / max(s.a, 1e-4);
+        float br = max(straight.r, max(straight.g, straight.b));
+        float knee = uThreshold * uSoftKnee + 1e-5;
+        float soft = clamp(br - uThreshold + knee, 0.0, 2.0 * knee);
+        soft = (soft * soft) / (4.0 * knee + 1e-5);
+        float contrib = max(soft, br - uThreshold) / max(br, 1e-4);
+        vec3 outRgb = straight * max(0.0, contrib) * s.a;
+        gl_FragColor = vec4(outRgb, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    blending: THREE.NoBlending,
+  });
+}
+
+/**
+ * Separable 9-tap Gaussian blur shader for Selective Anime Bloom.
+ */
+export function createBloomBlurMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: null },
+      uTexelStep: { value: new THREE.Vector2(1 / 256, 0) },
+    },
+    vertexShader: FULLSCREEN_VERTEX,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      uniform vec2 uTexelStep;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 acc = texture2D(tDiffuse, vUv).rgb * 0.227027;
+        acc += texture2D(tDiffuse, vUv + uTexelStep * 1.384615).rgb * 0.316216;
+        acc += texture2D(tDiffuse, vUv - uTexelStep * 1.384615).rgb * 0.316216;
+        acc += texture2D(tDiffuse, vUv + uTexelStep * 3.230769).rgb * 0.070270;
+        acc += texture2D(tDiffuse, vUv - uTexelStep * 3.230769).rgb * 0.070270;
+        gl_FragColor = vec4(acc, 1.0);
       }
     `,
     depthTest: false,

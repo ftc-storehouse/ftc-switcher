@@ -1042,6 +1042,7 @@ export class DawnPerformanceDirector {
       isHitStop: shot.isHitStop,
       comboStep: -1,
       comboStepName: null,
+      comboStepLocalUs: 0,
       unlockedComboSteps: 0,
       queuedComboSteps: 0,
       camera: {
@@ -1126,6 +1127,7 @@ export class DawnPerformanceDirector {
       { id: 'combo_hitstop_3', startUs: COMBO_STEPS[2].impactUs, endUs: COMBO_STEPS[2].hitStopEndUs, targetId: 'dawn_combo_motion', ratePpm: 0, isHitStop: true },
     ];
     const localMotionUs = evaluateLocalTrackTimeUs(comboTimeSegs, 'dawn_combo_motion', masterUs, COMBO_DURATION_US);
+    const comboStepLocalUs = Math.max(0, Math.min(step.durationUs, localMotionUs - step.startUs));
 
     const afterSec = (masterUs - step.impactUs) / MICROS_PER_SECOND;
     const isHitStop = step.step === 2 && masterUs >= step.impactUs && masterUs < step.hitStopEndUs;
@@ -1163,6 +1165,7 @@ export class DawnPerformanceDirector {
       isHitStop,
       comboStep: step.step,
       comboStepName: step.name,
+      comboStepLocalUs,
       unlockedComboSteps: this.unlockedComboSteps,
       queuedComboSteps: this.comboQueue.length,
       camera: {

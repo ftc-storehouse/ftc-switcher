@@ -307,7 +307,8 @@ internal sealed class StageHostForm : Form
         Directory.CreateDirectory(effectiveUserDataFolder);
         var envOptions = new CoreWebView2EnvironmentOptions
         {
-            AdditionalBrowserArguments = "--disable-background-timer-throttling --autoplay-policy=no-user-gesture-required",
+            // Keep unfocused WS_EX_NOACTIVATE transparent stage locked to native refresh rate (no Chromium background throttling).
+            AdditionalBrowserArguments = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required",
             AllowSingleSignOnUsingOSPrimaryAccount = false
         };
         _environment = await CoreWebView2Environment.CreateAsync(

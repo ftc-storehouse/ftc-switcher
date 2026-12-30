@@ -74,8 +74,19 @@ internal static class StageDawnPerformanceTests
             && mainSrc.Contains("steppedAnimationEnabled", StringComparison.Ordinal)
             && mainSrc.Contains("SmearFrameController", StringComparison.Ordinal)
             && mainSrc.Contains("HrtfSpatialAudioSynth", StringComparison.Ordinal)
-            && mainSrc.Contains("DawnPerformanceDirector", StringComparison.Ordinal),
-            "main.js 必须保留单采样 Z-Buffer / 12fps 抽帧并接入 P2 演出、涂抹帧与 HRTF 音频模块");
+            && mainSrc.Contains("DawnPerformanceDirector", StringComparison.Ordinal)
+            && mainSrc.Contains("StageFrameStepper", StringComparison.Ordinal)
+            && mainSrc.Contains("updateAttachmentsPostSkeleton", StringComparison.Ordinal),
+            "main.js 必须保留单采样 Z-Buffer / 12fps 抽帧并接入 P2 演出、StageFrameStepper 与骨骼后附件采样");
+
+        string animSrc = File.ReadAllText(LocateRepoFile("src", "FtcSwitcher.StageHost", "web", "src", "vrmAnimator.js"));
+        Assert(!mainSrc.Contains("Math.min(0.033", StringComparison.Ordinal)
+            && !animSrc.Contains("Math.min(0.033", StringComparison.Ordinal),
+            "main.js 与 vrmAnimator.js 严禁存在 33ms 主时钟/动画截断");
+        Assert(!animSrc.Contains("comboStepId", StringComparison.Ordinal)
+            && !animSrc.Contains("comboStepIndex", StringComparison.Ordinal)
+            && !animSrc.Contains("perfSample.timeUs", StringComparison.Ordinal),
+            "vrmAnimator.js 不得读取过时的 comboStepId / comboStepIndex / timeUs 字段");
 
         Assert(shadersSrc.Contains("uFxaaEnabled", StringComparison.Ordinal)
             && shadersSrc.Contains("uLumaToAlpha", StringComparison.Ordinal)
@@ -146,6 +157,13 @@ import {
   mapNormalizedScreenToWorld,
   HrtfSpatialAudioSynth,
 } from './src/hrtfAudio.js';
+import {
+  VrmStageAnimator,
+  BONE_INDEX,
+  MAX_PHYSICS_SUBSTEP_SEC,
+} from './src/vrmAnimator.js';
+import { StageFrameStepper } from './src/stageStepPipeline.js';
+import { HandKatanaAndTrail } from './src/stageVisuals.js';
 
 // === 1. 《一羽破晓》 5.20s / 8 shots / 2.92s impact / 60fps 312 frames ===
 assert.equal(DAWN_DURATION_US, 5_200_000);
@@ -504,6 +522,182 @@ assert.equal(hrtf.getActiveVoiceCount(), 0);
 
 hrtf.dispose();
 assert.equal(mockCtx.closed, true);
+
+// === 9. Review Item 1: Real control messages -> DawnPerformanceDirector -> VrmStageAnimator Q 3-hit joint targets ===
+{
+  const dirQ = new DawnPerformanceDirector({ tier: 3 });
+  const animQ = new VrmStageAnimator();
+  const r1 = dirQ.applyControlCommand({ type: 'control', command: { motionId: 'dawn_q?tier=3', playInstanceId: 'q-real-1' } });
+  const r2 = dirQ.applyControlCommand({ type: 'control', command: { motionId: 'dawn_q?tier=3', playInstanceId: 'q-real-2' } });
+  const r3 = dirQ.applyControlCommand({ type: 'control', command: { motionId: 'dawn_q?tier=3', playInstanceId: 'q-real-3' } });
+  assert.equal(r1.handled && r2.handled && r3.handled, true);
+  assert.equal(dirQ.unlockedComboSteps, 3);
+
+  const posesByStep = [new Set(), new Set(), new Set()];
+  const clipsByStep = [new Set(), new Set(), new Set()];
+  const impactJoints = {};
+  const hitStopHips = [];
+  const hitStopArm = [];
+  let postHitStopSampleTime = 0;
+
+  for (let ms = 0; ms <= 2550; ms += 10) {
+    if (ms > 0) dirQ.advanceUs(10_000);
+    const sample = dirQ.sample();
+    animQ.update(0.010, sample, null);
+    const h = animQ.targetHips;
+    const qHips = animQ.targetQuats[BONE_INDEX.hips];
+    const qRArm = animQ.targetQuats[BONE_INDEX.rightUpperArm];
+    const qRFore = animQ.targetQuats[BONE_INDEX.rightLowerArm];
+    const sig = [h.x, h.y, h.z, qHips.x, qHips.y, qHips.z, qRArm.x, qRArm.y, qRArm.z, qRFore.x, qRFore.y, qRFore.z]
+      .map((v) => v.toFixed(4)).join(',');
+    if (sample.active && sample.comboStep >= 0) {
+      posesByStep[sample.comboStep].add(sig);
+      clipsByStep[sample.comboStep].add(animQ.lastClipId);
+    }
+    if (ms === 300 || ms === 1020 || ms === 2080) {
+      impactJoints[ms] = {
+        clipId: animQ.lastClipId,
+        sampleTime: Number(animQ.lastSampleTimeSec.toFixed(4)),
+        hips: h.clone(),
+        rArm: qRArm.clone(),
+        rFore: qRFore.clone(),
+      };
+    }
+    if (ms >= 2080 && ms <= 2140) {
+      assert.equal(sample.isHitStop, true, `expected 3rd-hit hit-stop at ${ms}ms`);
+      assert.ok(Math.abs(animQ.lastSampleTimeSec - 0.65) < 1e-6, `hit-stop sampleTime drifted at ${ms}ms: ${animQ.lastSampleTimeSec}`);
+      hitStopHips.push(h.clone());
+      hitStopArm.push(qRArm.clone());
+    }
+    if (ms === 2250) {
+      assert.equal(sample.isHitStop, false);
+      postHitStopSampleTime = animQ.lastSampleTimeSec;
+    }
+  }
+
+  assert.deepEqual(Array.from(clipsByStep[0]), ['dawn_1']);
+  assert.deepEqual(Array.from(clipsByStep[1]), ['dawn_2']);
+  assert.deepEqual(Array.from(clipsByStep[2]), ['dawn_3']);
+  assert.ok(posesByStep[0].size > 30 && posesByStep[1].size > 30 && posesByStep[2].size > 50,
+    `Q 3-hit must animate richly across all 3 steps, got ${posesByStep.map((s) => s.size).join(',')}`);
+
+  // Exact local impact sample times: dawn_1@0.30s, dawn_2@0.37s, dawn_3@0.65s
+  assert.equal(impactJoints[300].clipId, 'dawn_1');
+  assert.ok(Math.abs(impactJoints[300].sampleTime - 0.30) < 1e-6);
+  assert.equal(impactJoints[1020].clipId, 'dawn_2');
+  assert.ok(Math.abs(impactJoints[1020].sampleTime - 0.37) < 1e-6);
+  assert.equal(impactJoints[2080].clipId, 'dawn_3');
+  assert.ok(Math.abs(impactJoints[2080].sampleTime - 0.65) < 1e-6);
+
+  // All 3 impact hips & rightUpperArm targets must be pairwise distinct!
+  assert.ok(impactJoints[300].hips.distanceTo(impactJoints[1020].hips) > 0.15, '0.30s vs 1.02s hips must differ');
+  assert.ok(impactJoints[1020].hips.distanceTo(impactJoints[2080].hips) > 0.25, '1.02s vs 2.08s hips must differ');
+  assert.ok(impactJoints[300].hips.distanceTo(impactJoints[2080].hips) > 0.15, '0.30s vs 2.08s hips must differ');
+  assert.ok(impactJoints[300].rArm.angleTo(impactJoints[1020].rArm) > 0.3, '0.30s vs 1.02s rightUpperArm must differ');
+  assert.ok(impactJoints[1020].rArm.angleTo(impactJoints[2080].rArm) > 0.3, '1.02s vs 2.08s rightUpperArm must differ');
+
+  // 3rd-hit hit-stop holds target pose identically across 2.08s..2.14s, then resumes after 2.145s
+  for (let i = 1; i < hitStopHips.length; i++) {
+    assert.ok(hitStopHips[i].distanceTo(hitStopHips[0]) < 1e-6, '3rd-hit hit-stop hips must hold steady');
+    assert.ok(hitStopArm[i].angleTo(hitStopArm[0]) < 1e-6, '3rd-hit hit-stop rightUpperArm must hold steady');
+  }
+  assert.ok(postHitStopSampleTime > 0.72, `3rd-hit must resume after hit-stop, got ${postHitStopSampleTime}`);
+}
+
+// === 10. Review Item 2: Clock separation (12fps wave_hello = 1.000s, slow-frame R 2.92s/5.20s, post-skeleton katana trail) ===
+{
+  // 10A: 12fps stepped wave_hello over 1.000s (60 frames x 16.67ms) advances exact 1.000s (NOT 0.396s) with safe physics substeps
+  const stepperW = new StageFrameStepper(0);
+  const animW = new VrmStageAnimator();
+  let physCalls = 0;
+  let maxPhysicsSubstep = 0;
+  animW.vrm = {
+    meta: { metaVersion: '1' },
+    humanoid: { getNormalizedBoneNode: () => null },
+    scene: new THREE.Group(),
+    update: (subDt) => { physCalls += 1; if (subDt > maxPhysicsSubstep) maxPhysicsSubstep = subDt; },
+  };
+  animW.playMotion('wave_hello');
+  let boneStepsW = 0;
+  for (let f = 1; f <= 60; f++) {
+    stepperW.tick({
+      nowMs: (f * 1000) / 60,
+      steppedAnimationEnabled: true,
+      steppedAnimationFps: 12,
+      onStepSkeleton: (stepDt) => { boneStepsW += 1; animW.update(stepDt, null, null); },
+    });
+  }
+  assert.ok(Math.abs(animW.actionTime - 1.0) < 0.002, `12fps wave_hello 1s must advance ~1.000s, got ${animW.actionTime}`);
+  assert.ok(boneStepsW >= 12 && boneStepsW <= 13, `expected ~12 bone steps in 1s, got ${boneStepsW}`);
+  assert.ok(maxPhysicsSubstep <= MAX_PHYSICS_SUBSTEP_SEC + 1e-6, `physics substep must stay <= 16.67ms, got ${maxPhysicsSubstep}`);
+  assert.ok(physCalls >= 55, `SpringBone physics must substep smoothly across 12fps steps, got ${physCalls}`);
+
+  // 10B: R Dawn Ultimate on slow frames (10fps = 100ms, 12fps = 83.33ms) still hits 2.92s and ends 5.20s in real time
+  for (const slowFps of [12, 10]) {
+    const stepperR = new StageFrameStepper(0);
+    const dirR = new DawnPerformanceDirector({ tier: 3 });
+    const animR = new VrmStageAnimator();
+    dirR.applyControlCommand({ type: 'control', command: { motionId: 'dawn_r?tier=3', playInstanceId: `slow-r-${slowFps}` } });
+    let impactEventUs = null;
+    let impactWallSec = null;
+    let finishWallSec = null;
+    for (let f = 1; f <= 120; f++) {
+      const nowMs = (f * 1000) / slowFps;
+      stepperR.tick({
+        nowMs,
+        steppedAnimationEnabled: false,
+        onStepPerformance: (realDeltaUs) => {
+          const fired = dirR.advanceUs(realDeltaUs);
+          const ev = fired.find((e) => e.eventId === 'marker:impact');
+          if (ev) { impactEventUs = ev.timeUs; impactWallSec = nowMs / 1000; }
+          const s = dirR.sample();
+          if (finishWallSec === null && !dirR.active) finishWallSec = nowMs / 1000;
+          return s;
+        },
+        onStepSkeleton: (stepDt, s) => animR.update(stepDt, s, null),
+      });
+      if (finishWallSec !== null) break;
+    }
+    assert.equal(impactEventUs, DAWN_IMPACT_US);
+    assert.ok(impactWallSec >= 2.92 && impactWallSec <= 2.92 + (1 / slowFps) + 1e-4,
+      `slow ${slowFps}fps R impact wall time must bracket 2.92s, got ${impactWallSec}`);
+    assert.ok(finishWallSec >= 5.20 && finishWallSec <= 5.20 + (1 / slowFps) + 1e-4,
+      `slow ${slowFps}fps R finish wall time must bracket 5.20s, got ${finishWallSec}`);
+    assert.equal(dirR.positionUs, DAWN_DURATION_US);
+  }
+
+  // 10C: Katana blade-tip trail must sample strictly AFTER current-frame skeleton update
+  const scene = new THREE.Scene();
+  const root = new THREE.Group();
+  const rightHand = new THREE.Object3D();
+  root.add(rightHand);
+  scene.add(root);
+  const katana = new HandKatanaAndTrail(scene);
+  katana.attachToVrm({ humanoid: { getRawBoneNode: (n) => (n === 'rightHand' ? rightHand : null) } }, null);
+
+  const stepperK = new StageFrameStepper(0);
+  const order = [];
+  stepperK.tick({
+    nowMs: 16.667,
+    onStepPerformance: () => { order.push('perf'); return { weapon: { visible: true, bladeTrail: 0.9 } }; },
+    onStepSkeleton: () => {
+      order.push('skeleton');
+      rightHand.position.set(1.15, 2.35, -0.65);
+      rightHand.rotation.set(0.2, 0.7, -0.4);
+      root.updateMatrixWorld(true);
+    },
+    onUpdateAttachmentsPostSkeleton: (_dt, _t, s) => {
+      order.push('katana');
+      katana.update(s.weapon.visible, s.weapon.bladeTrail);
+    },
+  });
+  assert.deepEqual(order, ['perf', 'skeleton', 'katana']);
+  assert.equal(katana.samples.length, 1);
+  const expectedTip = new THREE.Vector3();
+  katana.tipMarker.getWorldPosition(expectedTip);
+  assert.ok(katana.samples[0].tip.distanceTo(expectedTip) < 1e-6, 'katana trail must sample post-skeleton current-frame tip');
+  katana.dispose();
+}
 
 console.log(JSON.stringify({
   ok: true,

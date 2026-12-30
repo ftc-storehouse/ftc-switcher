@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 const FACE_NAME_RE = /face|skin_face|headskin|face_skin|stage_fallback_head/i;
-const SKIP_OUTLINE_RE = /eyehighlight|eye_highlight|eyeline|eyelash|brow|blush|effect|vfx|shadow|outline/i;
+const SKIP_OUTLINE_RE = /eyehighlight|eye_highlight|eyeline|eyelash|eye_white|eye_iris|brow|blush|mouth|teeth|tongue|skirt|cloth|ribbon|tie|hair|effect|vfx|shadow|outline|wing|katana/i;
 
 /**
  * Computes averaged smooth normals across coincident seam vertices (T-02)
@@ -83,6 +83,9 @@ function createOutlineMaterial(sharedUniforms) {
     depthWrite: true,
     depthTest: true,
     transparent: false,
+    polygonOffset: true,
+    polygonOffsetFactor: 2.5,
+    polygonOffsetUnits: 2.5,
   });
   mat.userData.isStageOutline = true;
   mat.onBeforeCompile = (shader) => {
@@ -124,6 +127,7 @@ function patchFaceMaterialWithSdf(material, sharedUniforms) {
     if (typeof prevCompile === 'function') prevCompile(shader, renderer);
     shader.uniforms.uFaceSdfMap = sharedUniforms.uFaceSdfMap;
     shader.uniforms.uSdfEnabled = sharedUniforms.uSdfEnabled;
+    shader.uniforms.uUseCustomSdf = sharedUniforms.uUseCustomSdf;
     shader.uniforms.uSdfSoftness = sharedUniforms.uSdfSoftness;
     shader.uniforms.uSdfShadowTint = sharedUniforms.uSdfShadowTint;
     shader.uniforms.uFaceForward = sharedUniforms.uFaceForward;
@@ -141,6 +145,7 @@ function patchFaceMaterialWithSdf(material, sharedUniforms) {
     const sdfDecl = `
       uniform sampler2D uFaceSdfMap;
       uniform float uSdfEnabled;
+      uniform float uUseCustomSdf;
       uniform float uSdfSoftness;
       uniform vec3 uSdfShadowTint;
       uniform vec3 uFaceForward;
@@ -152,6 +157,13 @@ function patchFaceMaterialWithSdf(material, sharedUniforms) {
         if (uSdfEnabled < 0.5) return baseCol;
         vec2 lightXZ = normalize(uKeyLightDir.xz + vec2(1e-5));
         vec2 fwdXZ = normalize(uFaceForward.xz + vec2(1e-5));
+        if (uUseCustomSdf < 0.5) {
+          // Without a UV-calibrated custom SDF map, preserve MToon's native anime shading
+          // with a gentle warm anime skin shadow lift instead of washing out the face.
+          float frontLit = smoothstep(-0.35, 0.60, dot(fwdXZ, lightXZ));
+          vec3 softShadow = mix(baseCol * mix(vec3(1.0), uSdfShadowTint, 0.16), baseCol, frontLit);
+          return clamp(softShadow, vec3(0.0), vec3(1.0));
+        }
         vec2 rightXZ = normalize(uFaceRight.xz + vec2(1e-5));
         float flip = dot(rightXZ, lightXZ) < 0.0 ? 1.0 : 0.0;
         vec2 sdfUv = vec2(mix(vStageSdfUv.x, 1.0 - vStageSdfUv.x, flip), vStageSdfUv.y);
@@ -191,12 +203,13 @@ export class NprController {
     this.textureLoader = new THREE.TextureLoader();
     this.outlineMeshes = [];
     this.uniforms = {
-      uOutlineWidth: { value: 0.0028 },
-      uOutlineColor: { value: new THREE.Color('#24192b') },
+      uOutlineWidth: { value: 0.0016 },
+      uOutlineColor: { value: new THREE.Color('#2a1d36') },
       uFaceSdfMap: { value: this.placeholderSdf },
       uSdfEnabled: { value: 0.0 },
+      uUseCustomSdf: { value: 0.0 },
       uSdfSoftness: { value: 0.06 },
-      uSdfShadowTint: { value: new THREE.Color('#d8b4c8') },
+      uSdfShadowTint: { value: new THREE.Color('#e6c8d8') },
       uFaceForward: { value: new THREE.Vector3(0, 0, 1) },
       uFaceRight: { value: new THREE.Vector3(1, 0, 0) },
       uKeyLightDir: { value: new THREE.Vector3(0.5, 0.7, 0.6).normalize() },
@@ -226,8 +239,17 @@ export class NprController {
       }
 
       if (SKIP_OUTLINE_RE.test(name)) return;
-      const anyTransparent = mats.some((m) => m && m.transparent && m.opacity < 0.9);
-      if (anyTransparent) return;
+      // Skip thin DoubleSide cloth/skirt/hair-cards, alphaTest cutouts, transparent parts,
+      // and MToon meshes that already carry native VRM outline shading (prevents skirt yellow-stripe & hair white-dot z-fighting!).
+      const skipMat = mats.some((m) =>
+        !m
+        || (m.transparent && m.opacity < 0.98)
+        || (m.alphaTest && m.alphaTest > 0.01)
+        || m.side === THREE.DoubleSide
+        || SKIP_OUTLINE_RE.test(m.name || '')
+        || Boolean(m.isMToonMaterial && m.outlineWidthMode && m.outlineWidthMode !== 'none')
+      );
+      if (skipMat) return;
       toAttach.push(obj);
     });
 
@@ -258,7 +280,7 @@ export class NprController {
     this.outlineEnabled = opts.outlineEnabled !== false;
     this.sdfEnabled = opts.sdfFaceShadowEnabled !== false;
 
-    const width = typeof opts.outlineWidth === 'number' ? Math.max(0.0002, Math.min(0.03, opts.outlineWidth)) : 0.0028;
+    const width = typeof opts.outlineWidth === 'number' ? Math.max(0.0002, Math.min(0.03, opts.outlineWidth)) : 0.0016;
     this.uniforms.uOutlineWidth.value = width;
     if (typeof opts.outlineColorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(opts.outlineColorHex)) {
       this.uniforms.uOutlineColor.value.set(opts.outlineColorHex);
@@ -290,16 +312,19 @@ export class NprController {
             tex.minFilter = THREE.LinearFilter;
             tex.magFilter = THREE.LinearFilter;
             this.uniforms.uFaceSdfMap.value = tex;
+            this.uniforms.uUseCustomSdf.value = 1.0;
           },
           undefined,
           () => {
             this.uniforms.uFaceSdfMap.value = this.placeholderSdf;
+            this.uniforms.uUseCustomSdf.value = 0.0;
           }
         );
       }
     } else if (this.loadedSdfUrl !== null) {
       this.loadedSdfUrl = null;
       this.uniforms.uFaceSdfMap.value = this.placeholderSdf;
+      this.uniforms.uUseCustomSdf.value = 0.0;
     }
   }
 
