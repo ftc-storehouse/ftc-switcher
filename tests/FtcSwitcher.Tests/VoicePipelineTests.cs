@@ -180,6 +180,8 @@ internal static class VoicePipelineTests
         TestAudio2FaceParsingClampingSortingSmoothingAndSafety();
         TestAudio2FaceDegradationToFiveVowelsAndSubtitleOnly();
         TestLocalVoiceSidecarClientLoopbackAndMockServerAsync().GetAwaiter().GetResult();
+        TestWinMmMicrophoneRecorderHelpers();
+        TestPlaygroundVoiceSafetyWithFakeDeviceAndDelayedRepliesAsync().GetAwaiter().GetResult();
     }
 
     private static void TestDefaultOffAndNonRecording()
@@ -758,6 +760,398 @@ internal static class VoicePipelineTests
         Assert(!slowResp.Success && slowResp.FailureKind == VoiceSidecarFailureKind.Cancelled && slowResp.FallbackToText,
             $"显式取消应返回 Cancelled，实际 {slowResp.FailureKind}");
         Assert(sw.ElapsedMilliseconds < 2000, $"显式取消耗时过长：{sw.ElapsedMilliseconds}ms");
+    }
+
+    private static void TestWinMmMicrophoneRecorderHelpers()
+    {
+        var devices = WinMmMicrophoneRecorder.ListInputDevices();
+        Assert(devices.Count >= 1 && devices[0].IsSystemDefault && devices[0].DeviceId == WinMmMicrophoneRecorder.WaveMapperDeviceId,
+            "WinMM 设备列表首项必须为系统默认麦克风 (WAVE_MAPPER)");
+
+        // 16kHz mono 16-bit PCM sine wave (0.1s = 1600 samples = 3200 bytes)
+        var pcm = new byte[3200];
+        for (int i = 0; i < 1600; i++)
+        {
+            short sample = (short)(Math.Sin(2.0 * Math.PI * 440.0 * i / 16000.0) * 16000);
+            pcm[i * 2] = (byte)(sample & 0xFF);
+            pcm[i * 2 + 1] = (byte)((sample >> 8) & 0xFF);
+        }
+
+        float rms = WinMmMicrophoneRecorder.ComputePcm16Rms(pcm);
+        Assert(rms > 0.5f && rms <= 1.0f, $"440Hz 正弦波 RMS 应落于 (0.5, 1.0]，实际 {rms}");
+        Assert(WinMmMicrophoneRecorder.ComputePcm16Rms(new byte[320]) == 0f, "全零静音帧 RMS 应为 0");
+
+        byte[] wav = WinMmMicrophoneRecorder.BuildWavFromPcm16(pcm, 16000, 1);
+        Assert(wav.Length == 44 + pcm.Length, $"WAV 总长度应为 {44 + pcm.Length}，实际 {wav.Length}");
+        Assert(Encoding.ASCII.GetString(wav, 0, 4) == "RIFF" && Encoding.ASCII.GetString(wav, 8, 4) == "WAVE", "WAV RIFF/WAVE 头无效");
+        Assert(BitConverter.ToInt32(wav, 24) == 16000 && BitConverter.ToInt16(wav, 34) == 16, "WAV 采样率/位深字段错误");
+
+        using var rec = new WinMmMicrophoneRecorder();
+        Assert(!rec.IsRecording, "新建录音器绝不可自动开启麦克风");
+        Assert(!rec.IsHardwareHandleOpen, "新建录音器硬件句柄必须关闭");
+        rec.Cancel();
+        var emptyRes = rec.StopAndBuildWav();
+        Assert(!emptyRes.HasAudio && emptyRes.WavBytes.Length == 0, "未录音时停止必须返回空载荷且不抛异常");
+    }
+
+    private sealed class FakeMicSession : IMicrophoneCaptureSession
+    {
+        private readonly Func<ReadOnlySpan<byte>, bool> _onChunk;
+        private readonly Action _onClosedAtLimit;
+
+        public FakeMicSession(Func<ReadOnlySpan<byte>, bool> onChunk, Action onClosedAtLimit)
+        {
+            _onChunk = onChunk;
+            _onClosedAtLimit = onClosedAtLimit;
+        }
+
+        public bool IsOpen { get; private set; } = true;
+        public int CloseCalls { get; private set; }
+
+        public bool PushChunk(ReadOnlySpan<byte> pcm)
+        {
+            if (!IsOpen) return false;
+            bool keepGoing = _onChunk(pcm);
+            if (!keepGoing)
+            {
+                Close();
+                _onClosedAtLimit();
+                return false;
+            }
+            return true;
+        }
+
+        public void Close()
+        {
+            if (!IsOpen) return;
+            IsOpen = false;
+            CloseCalls++;
+        }
+
+        public void Dispose() => Close();
+    }
+
+    private sealed class FakeMicTransport : IMicrophoneCaptureTransport
+    {
+        public int OpenCalls { get; private set; }
+        public int TotalCloseCalls => Sessions.Sum(s => s.CloseCalls);
+        public List<FakeMicSession> Sessions { get; } = [];
+        public FakeMicSession? LatestSession => Sessions.Count > 0 ? Sessions[^1] : null;
+        public bool HasDevice { get; set; } = true;
+
+        public IReadOnlyList<MicrophoneDeviceInfo> ListInputDevices() =>
+            [new(WinMmMicrophoneRecorder.WaveMapperDeviceId, "假测试麦克风（不触碰真实硬件）", true)];
+
+        public bool HasAnyMicrophone() => HasDevice;
+
+        public bool TryOpen(
+            uint deviceId,
+            int sampleRateHz,
+            short channels,
+            short bitsPerSample,
+            Func<ReadOnlySpan<byte>, bool> onPcmChunk,
+            Action onHardwareClosedAtLimit,
+            out IMicrophoneCaptureSession? session,
+            out string? error)
+        {
+            OpenCalls++;
+            var fake = new FakeMicSession(onPcmChunk, onHardwareClosedAtLimit);
+            Sessions.Add(fake);
+            session = fake;
+            error = null;
+            return true;
+        }
+    }
+
+    private sealed class DelayedMockPlaygroundVoiceBackend : IPlaygroundVoiceBackend
+    {
+        public Func<CancellationToken, Task<LocalAiServiceProbeResult>>? OnProbe { get; set; }
+        public Func<byte[], string, CancellationToken, Task<string?>>? OnTranscribe { get; set; }
+        public Func<string, CancellationToken, Task<LocalAiReactionResult?>>? OnQueryReaction { get; set; }
+        public Func<string, string, CancellationToken, Task<byte[]?>>? OnSynthesizeTts { get; set; }
+        public Func<byte[], Func<bool>, CancellationToken, Task>? OnPlaySpeech { get; set; }
+
+        public int ProbeCalls { get; private set; }
+        public int TranscribeCalls { get; private set; }
+        public int QueryReactionCalls { get; private set; }
+        public int SynthesizeTtsCalls { get; private set; }
+        public int PlaySpeechCalls { get; private set; }
+        public int StopPlaybackCalls { get; private set; }
+        public List<(string Motion, string Emotion)> SentMotions { get; } = [];
+        public List<string> SentCancels { get; } = [];
+        public string LastReplyStatus { get; private set; } = string.Empty;
+
+        public Task<LocalAiServiceProbeResult> ProbeServicesAsync(CancellationToken ct)
+        {
+            ProbeCalls++;
+            if (OnProbe is not null) return OnProbe(ct);
+            return Task.FromResult(new LocalAiServiceProbeResult(true, true, "zf_xiaoxiao", "faster-whisper-large-v3-turbo"));
+        }
+
+        public Task<string?> TranscribeAsync(byte[] wavBytes, string whisperModel, CancellationToken ct)
+        {
+            TranscribeCalls++;
+            if (OnTranscribe is not null) return OnTranscribe(wavBytes, whisperModel, ct);
+            return Task.FromResult<string?>("你好");
+        }
+
+        public Task<LocalAiReactionResult?> QueryReactionAsync(string userText, CancellationToken ct)
+        {
+            QueryReactionCalls++;
+            if (OnQueryReaction is not null) return OnQueryReaction(userText, ct);
+            return Task.FromResult<LocalAiReactionResult?>(new LocalAiReactionResult("wave_hello", "happy", "你好呀！"));
+        }
+
+        public Task<byte[]?> SynthesizeTtsAsync(string replyText, string kokoroVoice, CancellationToken ct)
+        {
+            SynthesizeTtsCalls++;
+            if (OnSynthesizeTts is not null) return OnSynthesizeTts(replyText, kokoroVoice, ct);
+            return Task.FromResult<byte[]?>(WinMmMicrophoneRecorder.BuildWavFromPcm16(new byte[3200]));
+        }
+
+        public Task PlaySpeechWithLipSyncAsync(byte[] wavBytes, Func<bool> shouldContinue, CancellationToken ct)
+        {
+            PlaySpeechCalls++;
+            if (OnPlaySpeech is not null) return OnPlaySpeech(wavBytes, shouldContinue, ct);
+            return Task.CompletedTask;
+        }
+
+        public void StopSpeechPlayback() => StopPlaybackCalls++;
+
+        public Task SendStageMotionAsync(string motionId, string emotion, string logMessage, CancellationToken ct)
+        {
+            SentMotions.Add((motionId, emotion));
+            return Task.CompletedTask;
+        }
+
+        public Task SendStageCancelAsync(string reason, CancellationToken ct)
+        {
+            SentCancels.Add(reason);
+            return Task.CompletedTask;
+        }
+
+        public void OnServiceStatusUpdated(LocalAiServiceProbeResult probe) { }
+        public void OnTranscriptRecognized(string text, long asrElapsedMs) { }
+        public void OnReplyStatusUpdated(string text) => LastReplyStatus = text;
+        public void OnLogMessage(string text) { }
+        public void OnRecordingUiStateChanged(bool isRecording, bool isTranscribing) { }
+    }
+
+    private static byte[] MakeSyntheticVoicePcm(int durationMs)
+    {
+        int samples = 16 * durationMs; // 16kHz
+        var pcm = new byte[samples * 2];
+        for (int i = 0; i < samples; i++)
+        {
+            short v = (short)(Math.Sin(2.0 * Math.PI * 300.0 * i / 16000.0) * 12000);
+            pcm[i * 2] = (byte)(v & 0xFF);
+            pcm[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
+    private static async Task TestPlaygroundVoiceSafetyWithFakeDeviceAndDelayedRepliesAsync()
+    {
+        // === 1. F2 released while /health probe is still delayed -> MUST NEVER open mic late ===
+        {
+            var fakeMic = new FakeMicTransport();
+            var backend = new DelayedMockPlaygroundVoiceBackend();
+            var probeTcs = new TaskCompletionSource<LocalAiServiceProbeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Deliberately ignore ct to prove epoch check blocks even non-cooperative delayed replies!
+            backend.OnProbe = _ => probeTcs.Task;
+
+            using var recorder = new WinMmMicrophoneRecorder(fakeMic, maxRecordSeconds: 30);
+            using var ctrl = new PlaygroundVoiceInteractionController(recorder, backend);
+
+            var downTask = ctrl.OnF2KeyDownAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            Assert(backend.ProbeCalls == 1 && fakeMic.OpenCalls == 0, "F2 按下时应先进入等待探测，尚未开麦");
+
+            var upOutcome = await ctrl.OnF2KeyUpAsync();
+            Assert(upOutcome.Kind == VoiceInteractionOutcomeKind.CancelledOrStale, $"探测期间松开 F2 应取消开麦，实际 {upOutcome.Kind}");
+
+            // Delayed probe now resolves as online -> MUST NOT open mic!
+            probeTcs.SetResult(new LocalAiServiceProbeResult(true, true, "zf_xiaoxiao", "faster-whisper-large-v3-turbo"));
+            var downOutcome = await downTask;
+            Assert(downOutcome.Kind == VoiceInteractionOutcomeKind.CancelledOrStale, $"晚到探测应被丢弃，实际 {downOutcome.Kind}");
+            Assert(fakeMic.OpenCalls == 0 && !ctrl.IsRecording && !ctrl.IsHardwareHandleOpen, "F2 松开后严禁晚开麦");
+        }
+
+        // === 2. Focus loss (Deactivate) invalidates pending probe, active mic, delayed ASR, delayed LLM, delayed TTS ===
+        {
+            var fakeMic = new FakeMicTransport();
+            var backend = new DelayedMockPlaygroundVoiceBackend();
+            var asrTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            backend.OnTranscribe = (_, _, _) => asrTcs.Task;
+
+            using var recorder = new WinMmMicrophoneRecorder(fakeMic, maxRecordSeconds: 30);
+            using var ctrl = new PlaygroundVoiceInteractionController(recorder, backend);
+            await ctrl.RefreshLocalServicesAsync();
+
+            var startRes = await ctrl.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            Assert(startRes.Kind == VoiceInteractionOutcomeKind.StartedRecording && fakeMic.OpenCalls == 1 && ctrl.IsHardwareHandleOpen, "假设备应成功开麦");
+
+            // Focus loss while recording -> immediately closes hardware mic!
+            ctrl.OnFocusLost();
+            Assert(!ctrl.IsRecording && !ctrl.IsHardwareHandleOpen && fakeMic.TotalCloseCalls == 1, "窗口失焦必须立即真关闭麦克风句柄");
+
+            // Start again, push 0.5s synthetic PCM, stop -> enter delayed ASR, then lose focus before ASR returns
+            var startRes2 = await ctrl.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            Assert(startRes2.Kind == VoiceInteractionOutcomeKind.StartedRecording, "再次开麦应成功");
+            fakeMic.LatestSession!.PushChunk(MakeSyntheticVoicePcm(500));
+
+            var stopTask = ctrl.StopRecordingAndProcessAsync();
+            Assert(backend.TranscribeCalls == 1, "停止录音后应进入 ASR");
+
+            ctrl.OnFocusLost();
+            // Delayed ASR resolves AFTER focus loss -> must NOT invoke LLM, StageMotion, or TTS!
+            asrTcs.SetResult("给我放个一羽破晓大招");
+            var stopOutcome = await stopTask;
+            Assert(stopOutcome.Kind == VoiceInteractionOutcomeKind.CancelledOrStale, $"失焦后晚到 ASR 应作废，实际 {stopOutcome.Kind}");
+            Assert(backend.QueryReactionCalls == 0 && backend.SentMotions.Count == 0 && backend.SynthesizeTtsCalls == 0 && backend.PlaySpeechCalls == 0,
+                "失焦后晚到 ASR 严禁触发 AI、演出或播报");
+        }
+
+        // === 3. Meeting mode blocks recording AND kills delayed LLM / delayed TTS playback ===
+        {
+            var fakeMic = new FakeMicTransport();
+            var backend = new DelayedMockPlaygroundVoiceBackend();
+            var llmTcs = new TaskCompletionSource<LocalAiReactionResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ttsTcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var recorder = new WinMmMicrophoneRecorder(fakeMic, maxRecordSeconds: 30);
+            using var ctrl = new PlaygroundVoiceInteractionController(recorder, backend);
+            await ctrl.RefreshLocalServicesAsync();
+
+            // 3A: In meeting mode -> recording forbidden (0 probe, 0 mic open)
+            ctrl.SetMeetingMode(true);
+            int probesBefore = backend.ProbeCalls;
+            var blockedClick = await ctrl.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            var blockedF2 = await ctrl.OnF2KeyDownAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            Assert(blockedClick.Kind == VoiceInteractionOutcomeKind.BlockedByMeetingMode
+                && blockedF2.Kind == VoiceInteractionOutcomeKind.BlockedByMeetingMode,
+                "会议模式中点击与 F2 录音均必须拦截");
+            Assert(fakeMic.OpenCalls == 0 && backend.ProbeCalls == probesBefore, "会议模式中严禁探测或开麦");
+
+            // 3B: Delayed LLM reply resolves after entering meeting mode -> dropped!
+            ctrl.SetMeetingMode(false);
+            backend.OnQueryReaction = (_, _) => llmTcs.Task;
+            var chatTask = ctrl.SubmitTextAsync("跳支舞开心一下");
+            Assert(backend.QueryReactionCalls == 1, "应已发出 LLM 请求");
+
+            ctrl.SetMeetingMode(true);
+            llmTcs.SetResult(new LocalAiReactionResult("dance_groove", "happy", "一起跳舞吧！"));
+            var chatRes = await chatTask;
+            Assert(chatRes.Kind == VoiceInteractionOutcomeKind.CancelledOrStale, $"会议隐藏后晚到 AI 应作废，实际 {chatRes.Kind}");
+            Assert(backend.SentMotions.Count == 0 && backend.SynthesizeTtsCalls == 0 && backend.PlaySpeechCalls == 0,
+                "会议隐藏后晚到 AI 严禁驱动动作或播音");
+
+            // 3C: Delayed TTS WAV resolves after CancelAllAsync -> dropped, zero playback!
+            ctrl.SetMeetingMode(false);
+            backend.OnQueryReaction = (_, _) => Task.FromResult<LocalAiReactionResult?>(new LocalAiReactionResult("happy_jump", "happy", "耶！"));
+            backend.OnSynthesizeTts = (_, _, _) => ttsTcs.Task;
+            var ttsTurn = ctrl.SubmitTextAsync("跳起来欢呼");
+            Assert(backend.SynthesizeTtsCalls == 1, "应已进入 TTS 合成等待");
+
+            await ctrl.CancelAllAsync(cancelStage: true, reason: "test_cancel");
+            ttsTcs.SetResult(WinMmMicrophoneRecorder.BuildWavFromPcm16(MakeSyntheticVoicePcm(400)));
+            var ttsTurnRes = await ttsTurn;
+            Assert(ttsTurnRes.Kind == VoiceInteractionOutcomeKind.CancelledOrStale, $"取消后晚到 TTS 应作废，实际 {ttsTurnRes.Kind}");
+            Assert(backend.PlaySpeechCalls == 0, "取消后晚到 TTS 严禁继续播报");
+            Assert(backend.SentCancels.Count >= 1, "CancelAllAsync 必须向舞台发送取消指令");
+        }
+
+        // === 4. 30-second cap genuinely closes the microphone hardware handle ===
+        {
+            var fakeMic = new FakeMicTransport();
+            var backend = new DelayedMockPlaygroundVoiceBackend();
+            using var recorder = new WinMmMicrophoneRecorder(fakeMic, maxRecordSeconds: 30);
+            using var ctrl = new PlaygroundVoiceInteractionController(recorder, backend);
+            await ctrl.RefreshLocalServicesAsync();
+
+            bool autoStopEventFired = false;
+            MicRecordingResult? autoStopPayload = null;
+            recorder.MaxDurationAutoStopped += r => { autoStopEventFired = true; autoStopPayload = r; };
+
+            var startRes = await ctrl.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            Assert(startRes.Kind == VoiceInteractionOutcomeKind.StartedRecording, "假麦开麦失败");
+            var session = fakeMic.LatestSession!;
+            var chunk100ms = MakeSyntheticVoicePcm(100); // 3200 bytes = 0.1s
+
+            // Push 299 chunks (29.9s): still open & recording
+            for (int i = 0; i < 299; i++)
+                Assert(session.PushChunk(chunk100ms), $"第 {i + 1} 块（29.9s 之前）不应提前关闭");
+            Assert(recorder.IsRecording && recorder.IsHardwareHandleOpen && session.IsOpen && session.CloseCalls == 0,
+                "29.9s 时麦克风应仍处于录制中");
+
+            // Push 300th chunk (exact 30.0s = 960,000 bytes): MUST genuinely close hardware handle immediately!
+            bool continued = session.PushChunk(chunk100ms);
+            Assert(!continued, "第 300 块（30.0s）必须返回 false 停止采集");
+            Assert(!recorder.IsRecording && !recorder.IsHardwareHandleOpen && !session.IsOpen,
+                "达到 30 秒上限必须真关闭底层麦克风句柄");
+            Assert(session.CloseCalls == 1 && recorder.MaxDurationReached && autoStopEventFired,
+                $"30 秒必须精确关闭硬件 1 次并触发自动停止事件 (closeCalls={session.CloseCalls}, autoStop={autoStopEventFired})");
+            Assert(autoStopPayload is { HasAudio: true, ReachedMaxDuration: true } && Math.Abs(autoStopPayload.DurationSec - 30.0) < 0.01,
+                $"30 秒自动关闭结果应包含 30.0s 音频，实际 {autoStopPayload?.DurationSec}");
+        }
+
+        // === 5. Explicit stop intents ("停止", "停止停止", "别动"...) intercept BEFORE LLM, cancel stage & audio, NEVER wave_hello ===
+        {
+            string[] stopPhrases = ["停止", "停止停止", "停止！停止！", "别动", "别动了", "停下来", "闭嘴", "取消", "stop", "stop stop"];
+            foreach (string phrase in stopPhrases)
+            {
+                Assert(PlaygroundVoiceInteractionController.IsExplicitStopIntent(phrase), $"明确停止词应命中：{phrase}");
+
+                var fakeMic = new FakeMicTransport();
+                var backend = new DelayedMockPlaygroundVoiceBackend();
+                backend.OnTranscribe = (_, _, _) => Task.FromResult<string?>(phrase);
+                // Even if LLM were called, it would wrongly return wave_hello — prove LLM is NEVER called!
+                backend.OnQueryReaction = (_, _) => Task.FromResult<LocalAiReactionResult?>(new LocalAiReactionResult("wave_hello", "happy", "挥手啦"));
+
+                using var recorder = new WinMmMicrophoneRecorder(fakeMic, maxRecordSeconds: 30);
+                using var ctrl = new PlaygroundVoiceInteractionController(recorder, backend);
+                await ctrl.RefreshLocalServicesAsync();
+
+                // Test via voice ASR path
+                await ctrl.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+                fakeMic.LatestSession!.PushChunk(MakeSyntheticVoicePcm(400));
+                var voiceStopRes = await ctrl.StopRecordingAndProcessAsync();
+                Assert(voiceStopRes.Kind == VoiceInteractionOutcomeKind.ExplicitStopCancelled,
+                    $"语音识别到「{phrase}」应走 ExplicitStopCancelled，实际 {voiceStopRes.Kind}");
+                Assert(backend.QueryReactionCalls == 0, $"「{phrase}」严禁调用大模型 (QueryReactionCalls={backend.QueryReactionCalls})");
+                Assert(backend.SynthesizeTtsCalls == 0 && backend.PlaySpeechCalls == 0, $"「{phrase}」严禁调用 TTS 或播报");
+                Assert(backend.SentMotions.Count == 0, $"「{phrase}」严禁发送任何动作（包括 wave_hello）");
+                Assert(backend.SentCancels.Count == 1 && backend.StopPlaybackCalls >= 1, $"「{phrase}」必须取消演出并停止声音");
+
+                // Also test via direct text submission when T-20 is offline (must NOT hit HeuristicFallbackReaction -> wave_hello!)
+                var textStopRes = await ctrl.SubmitTextAsync(phrase);
+                Assert(textStopRes.Kind == VoiceInteractionOutcomeKind.ExplicitStopCancelled && backend.SentMotions.Count == 0 && backend.SentCancels.Count == 2,
+                    $"文字输入「{phrase}」也必须前置取消，禁止变成挥手");
+            }
+
+            // Negative check: normal utterances must NOT false-trigger explicit stop
+            foreach (string normal in new[] { "你好呀，挥挥手", "给我放一个一羽破晓大招", "今天写代码好累坐下歇会儿", "跳支舞开心一下" })
+            {
+                Assert(!PlaygroundVoiceInteractionController.IsExplicitStopIntent(normal), $"正常指令不应误判为停止：{normal}");
+            }
+
+            // Full happy path with fake mic: voice -> ASR -> LLM -> StageMotion(dawn_r) -> TTS -> PlaySpeech
+            var fakeMicOk = new FakeMicTransport();
+            var backendOk = new DelayedMockPlaygroundVoiceBackend
+            {
+                OnTranscribe = (_, _, _) => Task.FromResult<string?>("放一个一羽破晓大招"),
+                OnQueryReaction = (_, _) => Task.FromResult<LocalAiReactionResult?>(new LocalAiReactionResult("dawn_r", "excited", "一羽破晓！")),
+            };
+            using var recOk = new WinMmMicrophoneRecorder(fakeMicOk, maxRecordSeconds: 30);
+            using var ctrlOk = new PlaygroundVoiceInteractionController(recOk, backendOk);
+            await ctrlOk.RefreshLocalServicesAsync();
+            await ctrlOk.StartRecordingAsync(WinMmMicrophoneRecorder.WaveMapperDeviceId, "fake");
+            fakeMicOk.LatestSession!.PushChunk(MakeSyntheticVoicePcm(400));
+            var okRes = await ctrlOk.StopRecordingAndProcessAsync();
+            Assert(okRes.Kind == VoiceInteractionOutcomeKind.Completed && okRes.Motion == "dawn_r",
+                $"正常语音应完整跑通，实际 {okRes.Kind}/{okRes.Motion}");
+            Assert(backendOk.SentMotions.Count == 1 && backendOk.SentMotions[0].Motion == "dawn_r" && backendOk.PlaySpeechCalls == 1,
+                "正常语音应下发 dawn_r 并触发 1 次播报");
+        }
     }
 
     private static string? TryFindBuiltInVrm(string fileName)
