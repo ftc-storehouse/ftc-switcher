@@ -224,6 +224,15 @@ internal static class AntigravityQuotaService
     public static AntigravityQuotaSnapshot? GetCachedQuota(string? key) => !string.IsNullOrWhiteSpace(key) && CachedByKey.TryGetValue(key, out var q) ? q : null;
     public static AntigravityQuotaSnapshot UpdateCachedQuota(string? key, AntigravityQuotaSnapshot s) => string.IsNullOrWhiteSpace(key) ? s : (CachedByKey[key] = s);
 
+    public static void ClearCachedForbiddenState(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        if (CachedByKey.TryGetValue(key, out var existing) && (existing.IsForbidden || !string.IsNullOrWhiteSpace(existing.ValidationUrl)))
+        {
+            CachedByKey[key] = existing with { IsForbidden = false, ForbiddenReason = null, ValidationUrl = null };
+        }
+    }
+
     public static Task<AntigravityQuotaSnapshot?> ProbeLiveQuotaAsync(
         string accessToken,
         string? cachedProjectId = null,

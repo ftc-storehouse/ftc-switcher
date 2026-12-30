@@ -288,6 +288,83 @@ internal static class QuotaGovernanceTests
             var defaultCloudCfg = new CloudSyncConfig();
             Assert(defaultCloudCfg.SyncAccounts, "Codex 账号云同步应保持可用");
             Assert(!defaultCloudCfg.SyncAntigravityAccounts, "反重力 OAuth 令牌跨设备云同步必须默认关闭以降低多 IP 复用风险");
+
+            // 9. Web-validation unlock clears BOTH persisted record AND in-memory CachedByKey, and re-auth clears stale forbidden state
+            using var valDir = new TempDir();
+            var valUrl = "https://accounts.google.com/signin/continue?sarp=1&scc=1";
+            var valQuota = new AntigravityQuotaSnapshot(
+                0, null, 0, null, 0, null, "FREE", "proj-val",
+                IsForbidden: true, ForbiddenReason: "需要网页验证", SampledAtUtc: t0,
+                Buckets: null, IsGcpTos: false, AvailableAiCredits: null, ValidationUrl: valUrl);
+            var valRec = AntigravityVault.SaveAccount(new AntigravityAccountRecord
+            {
+                Email = "verified-user@gmail.com",
+                RefreshToken = "1//0eVerifiedOld11111111111111",
+                AccessToken = "ya29.verified-old",
+                ExpiryTimestampSeconds = expFuture,
+                IsForbidden = true,
+                ForbiddenReason = "需要网页验证",
+                ValidationUrl = valUrl,
+                AuthLocked = true,
+                AuthLockReason = "需要网页验证",
+                MetadataSyncedAtUtc = t0,
+                PersistedQuota = valQuota
+            }, valDir.Root);
+            AntigravityQuotaService.UpdateCachedQuota(valRec.AccountKey, valQuota);
+            QuotaRequestGuard.RecordHardLock("antigravity", valRec.AccountKey, "需要网页验证");
+
+            // Unlock clears disk record, MetadataSyncedAtUtc, QuotaRequestGuard, AND in-memory CachedByKey
+            Assert(AntigravitySwitchCoordinator.UnlockAccountForRetry(valRec.AccountKey, valDir.Root), "网页验证账号解锁应成功");
+            var valAfterUnlock = AntigravityVault.LoadAccount(valRec.AccountKey, valDir.Root)!;
+            var cachedAfterUnlock = AntigravityQuotaService.GetCachedQuota(valRec.AccountKey);
+            Assert(!valAfterUnlock.IsForbidden && !valAfterUnlock.AuthLocked && string.IsNullOrWhiteSpace(valAfterUnlock.ValidationUrl),
+                "解锁后磁盘记录不得残留 IsForbidden / AuthLocked / ValidationUrl");
+            Assert(valAfterUnlock.MetadataSyncedAtUtc is null, "解锁后应清空 MetadataSyncedAtUtc 以便重新探测资格");
+            Assert(cachedAfterUnlock is null || (!cachedAfterUnlock.IsForbidden && string.IsNullOrWhiteSpace(cachedAfterUnlock.ValidationUrl)),
+                "解锁后内存 CachedByKey 不得残留 IsForbidden 或 ValidationUrl");
+            var vmAfterUnlock = AccountManagerForm.BuildAntigravityViewModel(valAfterUnlock, cachedAfterUnlock ?? valAfterUnlock.PersistedQuota, isActive: true);
+            Assert(!vmAfterUnlock.NeedsWebValidation && !vmAfterUnlock.IsForbidden && !vmAfterUnlock.AuthLocked,
+                "解锁后卡片视图不得再显示需网页验证或熔断锁定");
+
+            // Re-authorizing via CompleteTokenImportAsync must NOT inherit old IsForbidden/ValidationUrl when live quota probe returns empty/null
+            valAfterUnlock.IsForbidden = true;
+            valAfterUnlock.ValidationUrl = valUrl;
+            valAfterUnlock.PersistedQuota = valQuota;
+            AntigravityVault.SaveAccount(valAfterUnlock, valDir.Root);
+            AntigravityQuotaService.UpdateCachedQuota(valAfterUnlock.AccountKey, valQuota);
+            QuotaRequestGuard.RecordHardLock("antigravity", valAfterUnlock.AccountKey, "需要网页验证");
+
+            AntigravityOAuthService.TestHttpHandlerOverride = (req, _) =>
+            {
+                if (req.RequestUri!.AbsoluteUri.Contains("userinfo", StringComparison.OrdinalIgnoreCase))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"email\":\"verified-user@gmail.com\",\"name\":\"Verified\"}", Encoding.UTF8, "application/json")
+                    });
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+            };
+            AntigravityQuotaService.TestHttpHandlerOverride = (_, _) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+
+            var reauthTok = new AntigravityTokenResponse(
+                AccessToken: "ya29.fresh-reauth-token",
+                ExpiresInSeconds: 3600,
+                TokenType: "Bearer",
+                RefreshToken: "1//0eVerifiedNew22222222222222",
+                IdToken: null,
+                ClientKey: AntigravityOAuthService.StandardClientKey,
+                GrantedScopes: "openid email");
+            var (reauthAcc, _) = AntigravitySwitchCoordinator.CompleteTokenImportAsync(
+                reauthTok, "verified-user@gmail.com", AntigravityOAuthService.StandardClientKey,
+                new SwitcherSettings(), valDir.Root, CancellationToken.None).GetAwaiter().GetResult();
+            Assert(reauthAcc is not null, "重新授权保存账号不应失败");
+            Assert(!reauthAcc!.IsForbidden && !reauthAcc.AuthLocked && string.IsNullOrWhiteSpace(reauthAcc.ValidationUrl) && !reauthAcc.NeedsWebValidation,
+                "重新授权后即使首次配额探测失败也不得继承旧的需网页验证/熔断状态");
+            var reauthGuard = QuotaRequestGuard.GetAccountStateSnapshot("antigravity", reauthAcc.AccountKey);
+            Assert(!reauthGuard.IsHardLocked, "重新授权后必须解除 QuotaRequestGuard 硬熔断");
+            var reauthCached = AntigravityQuotaService.GetCachedQuota(reauthAcc.AccountKey);
+            Assert(reauthCached is null || (!reauthCached.IsForbidden && string.IsNullOrWhiteSpace(reauthCached.ValidationUrl)),
+                "重新授权后内存配额缓存不得残留旧的 IsForbidden 或 ValidationUrl");
         }
         finally
         {

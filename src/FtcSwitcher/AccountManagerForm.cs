@@ -1073,11 +1073,16 @@ internal sealed class AccountManagerForm : ModernFormBase
             switch (hit.Kind)
             {
                 case "card_switch": _owner.TriggerPrimaryCardAction(vm); break;
-                case "card_refresh": _ = _owner.RefreshSingleAccountAsync(vm); break;
+                case "card_refresh":
+                    _ = vm.Platform == AccountManagerPlatform.Antigravity
+                        && (vm.NeedsWebValidation || vm.IsForbidden || vm.AuthLocked || (vm.BackoffUntilUtc.HasValue && vm.BackoffUntilUtc.Value > QuotaRequestGuard.UtcNow))
+                        ? _owner.UnlockAndRetryAccountAsync(vm)
+                        : _owner.RefreshSingleAccountAsync(vm);
+                    break;
                 case "card_detail": _owner.ShowDetails(vm); break;
                 case "card_delete": _owner.DeleteAccount(vm); break;
-                case "card_web_verify": if (!string.IsNullOrWhiteSpace(vm.ValidationUrl)) try { Process.Start(new ProcessStartInfo(vm.ValidationUrl) { UseShellExecute = true }); _owner.SetTransientStatus("已打开验证页。"); } catch { } break;
-                case "card_copy_verify": if (!string.IsNullOrWhiteSpace(vm.ValidationUrl)) try { Clipboard.SetText(vm.ValidationUrl); _owner.SetTransientStatus("已复制验证链接。"); } catch { } break;
+                case "card_web_verify": if (!string.IsNullOrWhiteSpace(vm.ValidationUrl)) try { Process.Start(new ProcessStartInfo(vm.ValidationUrl) { UseShellExecute = true }); _owner.SetTransientStatus("已打开验证页，验证完成后直接点击卡片右下角 ↻ 刷新即可解锁复检。"); } catch { } break;
+                case "card_copy_verify": if (!string.IsNullOrWhiteSpace(vm.ValidationUrl)) try { Clipboard.SetText(vm.ValidationUrl); _owner.SetTransientStatus("已复制验证链接，验证完成后点击卡片 ↻ 刷新即可复检。"); } catch { } break;
             }
         }
 

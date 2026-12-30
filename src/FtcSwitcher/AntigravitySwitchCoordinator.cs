@@ -72,6 +72,8 @@ internal static class AntigravitySwitchCoordinator
                 // Never mix a stale desktop refresh token with a newer OAuth grant for the same email.
                 if (liveHasAt && (string.IsNullOrWhiteSpace(matchedActive.AccessToken) || liveExp > matchedActive.ExpiryTimestampSeconds))
                 {
+                    bool tokenReplaced = !string.Equals(matchedActive.RefreshToken, liveCred.RefreshToken, StringComparison.Ordinal)
+                        || !string.Equals(matchedActive.AccessToken, liveCred.AccessToken, StringComparison.Ordinal);
                     if (matchedActive.RefreshToken != liveCred.RefreshToken)
                     {
                         matchedActive.RefreshToken = liveCred.RefreshToken;
@@ -79,6 +81,10 @@ internal static class AntigravitySwitchCoordinator
                     }
                     matchedActive.AccessToken = liveCred.AccessToken!;
                     matchedActive.ExpiryTimestampSeconds = liveExp;
+                    if (tokenReplaced && (matchedActive.IsCircuitLocked || matchedActive.NeedsWebValidation))
+                    {
+                        ClearLocalLockAndValidationState(matchedActive);
+                    }
                     changed = true;
                 }
                 if (AntigravityVault.NormalizeProjectId(liveCred.ProjectId) is { } lp && string.IsNullOrWhiteSpace(matchedActive.ProjectId)) { matchedActive.ProjectId = lp; changed = true; }
@@ -158,12 +164,10 @@ internal static class AntigravitySwitchCoordinator
         return hasNewerToken;
     }
 
-    public static bool UnlockAccountForRetry(string accountKey, string? appDataOverride = null)
+    private static void ClearLocalLockAndValidationState(AntigravityAccountRecord acc)
     {
-        if (string.IsNullOrWhiteSpace(accountKey)) return false;
-        QuotaRequestGuard.UnlockAccount("antigravity", accountKey);
-        var acc = AntigravityVault.LoadAccount(accountKey, appDataOverride);
-        if (acc is null) return false;
+        QuotaRequestGuard.UnlockAccount("antigravity", acc.AccountKey);
+        AntigravityQuotaService.ClearCachedForbiddenState(acc.AccountKey);
         acc.AuthLocked = false;
         acc.AuthLockReason = null;
         acc.AuthLockedAtUtc = null;
@@ -172,8 +176,19 @@ internal static class AntigravitySwitchCoordinator
         acc.ValidationUrl = null;
         acc.LastQuotaError = null;
         acc.LastQuotaErrorAtUtc = null;
-        if (acc.PersistedQuota is { IsForbidden: true } pq)
+        acc.MetadataSyncedAtUtc = null;
+        if (acc.PersistedQuota is { } pq && (pq.IsForbidden || !string.IsNullOrWhiteSpace(pq.ValidationUrl)))
             acc.PersistedQuota = pq with { IsForbidden = false, ForbiddenReason = null, ValidationUrl = null };
+    }
+
+    public static bool UnlockAccountForRetry(string accountKey, string? appDataOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey)) return false;
+        QuotaRequestGuard.UnlockAccount("antigravity", accountKey);
+        AntigravityQuotaService.ClearCachedForbiddenState(accountKey);
+        var acc = AntigravityVault.LoadAccount(accountKey, appDataOverride);
+        if (acc is null) return false;
+        ClearLocalLockAndValidationState(acc);
         AntigravityVault.SaveAccount(acc, appDataOverride);
         return true;
     }
@@ -218,6 +233,7 @@ internal static class AntigravitySwitchCoordinator
                 var merged = MergeQuotaPreservingLastSuccess(cli.Snapshot, acc.PersistedQuota ?? cachedQuota, acc.Email);
                 acc.IsForbidden = merged.IsForbidden;
                 acc.ForbiddenReason = merged.ForbiddenReason;
+                acc.ValidationUrl = merged.IsForbidden ? (merged.ValidationUrl ?? acc.ValidationUrl) : null;
                 acc.AuthLocked = false;
                 acc.AuthLockReason = null;
                 acc.AuthLockedAtUtc = null;
@@ -524,7 +540,10 @@ internal static class AntigravitySwitchCoordinator
         var q = await AntigravityQuotaService.ProbeLiveQuotaAsync(tok.AccessToken, null, null, quotaTimeout.Token).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         var ex = AntigravityVault.FindByEmail(email, appDataOverride) ?? AntigravityVault.FindByRefreshToken(tok.RefreshToken, appDataOverride);
-        var mq = q is not null ? MergeQuotaPreservingLastSuccess(q, ex?.PersistedQuota, email) : ex?.PersistedQuota;
+        var sanitizedPrevQuota = ex?.PersistedQuota is { } prevQ
+            ? prevQ with { IsForbidden = false, ForbiddenReason = null, ValidationUrl = null }
+            : null;
+        var mq = q is not null ? MergeQuotaPreservingLastSuccess(q, sanitizedPrevQuota, email) : sanitizedPrevQuota;
 
         var rec = new AntigravityAccountRecord
         {
@@ -533,15 +552,16 @@ internal static class AntigravitySwitchCoordinator
             ProjectId = AntigravityVault.NormalizeProjectId(mq?.ProjectId ?? ex?.ProjectId), SubscriptionTier = mq?.SubscriptionTier ?? ex?.SubscriptionTier,
             IsGcpTos = mq?.IsGcpTos ?? AntigravityOAuthService.IsGcpEnterpriseClient(clientKey), IsGcpTosProbed = mq?.IsGcpTos.HasValue == true || (ex?.IsGcpTosProbed ?? false),
             OAuthClientKey = tok.ClientKey, GrantedScopes = tok.GrantedScopes ?? ex?.GrantedScopes, IsForbidden = mq?.IsForbidden ?? false, ForbiddenReason = mq?.ForbiddenReason,
-            ValidationUrl = mq?.ValidationUrl, Notes = ex?.Notes, Tags = ex?.Tags is { Count: > 0 } ? [.. ex.Tags] : [],
+            ValidationUrl = mq?.IsForbidden == true ? mq.ValidationUrl : null, Notes = ex?.Notes, Tags = ex?.Tags is { Count: > 0 } ? [.. ex.Tags] : [],
             LastQuotaError = mq?.IsForbidden == true ? mq.ForbiddenReason : null, LastQuotaErrorAtUtc = mq?.IsForbidden == true ? DateTime.UtcNow : null,
             AvailableAiCredits = mq?.AvailableAiCredits ?? ex?.AvailableAiCredits, PersistedQuota = mq,
-            MetadataSyncedAtUtc = q is not null ? QuotaRequestGuard.UtcNow : ex?.MetadataSyncedAtUtc,
+            MetadataSyncedAtUtc = q is not null ? QuotaRequestGuard.UtcNow : null,
             AuthLocked = false, AuthLockReason = null, AuthLockedAtUtc = null,
             AddedAtUtc = ex?.AddedAtUtc ?? DateTime.UtcNow, LastUsedAtUtc = ex?.LastUsedAtUtc
         };
         if (!string.IsNullOrWhiteSpace(ui?.Email)) rec.MarkIdentityVerified();
         QuotaRequestGuard.UnlockAccount("antigravity", rec.AccountKey);
+        AntigravityQuotaService.ClearCachedForbiddenState(rec.AccountKey);
         AntigravityVault.SaveAccount(rec, appDataOverride);
         if (mq is not null) AntigravityQuotaService.UpdateCachedQuota(rec.AccountKey, mq);
         settings.SelectedAntigravityAccountKey = rec.AccountKey; settings.TrySave(appDataOverride);

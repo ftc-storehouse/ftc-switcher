@@ -83,6 +83,13 @@ internal static class TestProgram
         if (args is ["--test-p6-extensions"]) return OptionalExtensionsTests.RunCli();
         if (args is ["--test-aether-ui"]) return AetherControlCenterTests.RunCli();
         if (args is ["--test-companion-runtime"]) return CompanionRuntimeOrchestratorTests.RunCli();
+        if (args is ["--test-quota-gov"])
+        {
+            QuotaGovernanceTests.RunComplianceThrottlingAndGuardTest();
+            QuotaGovernanceTests.RunAmplificationCircuitBreakerAndOfficialCliTest();
+            Console.WriteLine("QUOTA_GOVERNANCE_TESTS_PASS");
+            return 0;
+        }
         if (args is ["--test-performance"])
         {
             PerformanceTests.Run();
